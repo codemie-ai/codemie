@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-13210_enable-assistants-to-process-excel-attachments",
+  "head": "1cc8cdf6e5c89667c40255afa288bce30eb89fc1",
+  "runner": "custom",
+  "started_at": "2026-12-15T21:36:00Z",
+  "completed_at": "2026-12-15T22:20:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 26824,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "Ran under WSL (Ubuntu). First attempt failed (exit 2) on permission denied writing root-owned .ruff_cache on /mnt/c; passed with RUFF_CACHE_DIR=/tmp/ruff_cache. lint-imports: 3 kept, 0 broken. No files modified."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 495977,
+      "command": "make build",
+      "exit_code": 0,
+      "notes": "Ran under WSL (Ubuntu). "
+    },
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 73557,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Ran under WSL (Ubuntu). 4530 files, 0 missing headers"
+    },
+    {
+      "id": "secret-scan",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 58000,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Ran under WSL (Ubuntu). Docker available in WSL; no leaks found"
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 1777870,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "Ran under WSL (Ubuntu). 104 failed, 381 errors, 49063 passed. None of the failing/erroring test files (174 files) are in git diff origin/main...HEAD (34 changed files). Many look environmental (rest_api app startup, redis, marketplace router fixtures, frontend contract fetch). Not compared with origin/main baseline."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make coverage",
+      "notes": "Skip if: user did not request coverage"
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make sonar-local",
+      "notes": "Sonar credentials/network not verified; pre-push hook runs it; only CI settles"
+    },
+    {
+      "id": "postgres-tests",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-pg",
+      "notes": "No migrations or PG-only SQL in diff"
+    },
+    {
+      "id": "acs-tests",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make test-acs",
+      "notes": "No changes under src/codemie_acs or migrations"
+    },
+    {
+      "id": "full-verification",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make verify",
+      "notes": "Composed of gates already run individually"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "notes": "needs the running app"
+    }
+  ],
+  "failures": {
+    "tests": "104 failed, 381 errors, 49063 passed (WSL). First failing entries:\nFAILED tests/codemie/configs/test_customer_config.py::TestCustomerConfig::test_get_enabled_components\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_disabled_runtime_features_excluded_like_yaml\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_enterprise_installed\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_enterprise_not_installed\nFAILED tests/codemie/configs/test_customer_config.py::TestRuntimeFeatures::test_runtime_features_override_yaml\nFAILED tests/codemie/rest_api/routers/test_oauth_redis_lazy_init.py::test_app_starts_without_redis_package_when_pkce_disabled\nFAILED tests/codemie/core/test_a2ui_frontend_contract.py::TestVendoredManifestIsFresh::test_vendored_copy_matches_frontend_repository\nFAILED tests/codemie/rest_api/routers/test_user_settings_crud.py::test_update_user_setting_does_not_move_when_update_settings_fails\nFAILED tests/codemie/service/codeminions/test_loop_guard.py::test_a_service_coroutines_checkout_on_the_loop_is_recorded_with_its_stack\nFAILED tests/codemie/service/codeminions/test_loop_guard.py::test_an_async_test_double_awaited_by_a_service_coroutine_is_not_recorded\nFAILED tests/codemie/service/codeminions/test_loop_guard.py::test_a_hit_swallowed_by_the_service_still_fails_at_teardown\nFAILED tests/codemie/rest_api/security/test_idp_sync_guard_routes.py::test_sync_account_is_refused_on_every_authenticated_route_outside_its_api\nFAILED tests/codemie/rest_api/test_integration_gateway_audit_retention.py::test_retention_scheduler_lives_outside_main\nFAILED tests/codemie/rest_api/test_integration_gateway_listener.py::test_main_app_has_no_gateway_route\nFAILED tests/codemie/rest_api/test_integration_gateway_listener.py::test_lifespan_helpers_store_and_stop_the_listener\nFAILED tests/codemie/rest_api/test_integration_gateway_listener.py::test_lifespan_helper_survives_a_raising_start\nFAILED tests/codemie/rest_api/test_integration_gateway_listener.py::test_lifespan_helper_survives_a_listener_module_import_failure\nFAILED tests/codemie/rest_api/test_main_brand_startup.py::test_invalid_brand_aborts_before_database_init\nFAILED tests/codemie/rest_api/test_main_brand_startup.py::test_valid_or_absent_brand_proceeds_and_is_cached\nFAILED tests/codemie/rest_api/test_main_brand_startup.py::test_template_error_aborts_startup_naming_message\n...\n= 104 failed, 49063 passed, 1783 skipped, 6 xfailed, 514 warnings, 381 errors in 1777.87s (0:29:37) =\nmake: *** [Makefile:43: test] Error 1"
+  }
+}

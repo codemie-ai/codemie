@@ -57,3 +57,49 @@ class TestToolkitServiceAddFileTools:
         mock_get_toolkit.assert_called_once()
         call_kwargs = mock_get_toolkit.call_args.kwargs
         assert call_kwargs["preconverted_content"] == {"doc.html": "# Cached"}
+
+
+class TestToolkitServiceStoredFileTool:
+    """The stored-file analysis tool rides with the Jira tool, whatever File Analysis the assistant has."""
+
+    @staticmethod
+    def _jira_tool():
+        from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+
+        return MagicMock(spec=GenericJiraIssueTool)
+
+    def test_added_with_jira_tool_and_conversation_without_file_analysis_toolkit(self):
+        from codemie.service.tools.toolkit_service import ToolkitService
+        from codemie_tools.file_analysis.stored_file_tool import StoredFileAnalysisTool
+
+        tools = [self._jira_tool()]
+        result = ToolkitService._append_stored_file_tool_if_needed(tools, "user-1", "conv-1")
+
+        stored = [t for t in result if isinstance(t, StoredFileAnalysisTool)]
+        assert len(stored) == 1
+        assert stored[0].generated_files is not None
+
+    def test_absent_without_conversation(self):
+        from codemie.service.tools.toolkit_service import ToolkitService
+
+        result = ToolkitService._append_stored_file_tool_if_needed([self._jira_tool()], "user-1", None)
+
+        assert not any(getattr(t, "name", "") == "stored_file_analysis" for t in result)
+
+    def test_absent_without_jira_tool(self):
+        from codemie.service.tools.toolkit_service import ToolkitService
+
+        result = ToolkitService._append_stored_file_tool_if_needed([MagicMock()], "user-1", "conv-1")
+
+        assert not any(getattr(t, "name", "") == "stored_file_analysis" for t in result)
+
+    def test_passes_configured_uncompressed_limit(self, mocker):
+        from codemie.service.tools.toolkit_service import ToolkitService
+        from codemie_tools.file_analysis.stored_file_tool import StoredFileAnalysisTool
+
+        mocker.patch("codemie.service.tools.toolkit_service.config.JIRA_ATTACHMENT_MAX_UNCOMPRESSED_BYTES", 12345)
+
+        result = ToolkitService._append_stored_file_tool_if_needed([self._jira_tool()], "user-1", "conv-1")
+
+        stored = next(t for t in result if isinstance(t, StoredFileAnalysisTool))
+        assert stored.max_uncompressed_bytes == 12345

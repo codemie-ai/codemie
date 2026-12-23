@@ -28,6 +28,7 @@ from codemie_tools.base.artifact_publishing import ArtifactPublisher, PublishCon
 from codemie_tools.base.execution_timing import SandboxRunReport, report_sandbox_run
 from codemie_tools.base.codemie_tool import CodeMieTool
 from codemie_tools.base.file_object import FileObject
+from codemie_tools.base.generated_files import GeneratedFileSource
 from codemie_tools.data_management.code_executor.batch_job_runner import run_via_jobs
 from codemie_tools.data_management.code_executor.run_observer import (
     RunOutcome,
@@ -81,6 +82,8 @@ _DENIAL_EVENT_FIELD_LIMITS: dict[str, int] = {
     "reason": 128,
 }
 _DENIAL_EVENT_SAMPLE_PATHS = 3
+MAX_STORED_FILE_PATHS = 10
+MAX_STORED_FILES_TOTAL_BYTES = 100 * 1024 * 1024
 
 _BLOCKED_EXPORT_PATH_PREFIXES: frozenset[str] = frozenset(
     {
@@ -170,6 +173,14 @@ def get_code_executor_input_schema(
             default=None,
             description="List of file paths to export after code execution. Files will be stored using file_repository.",
         )
+        stored_file_paths: list[str] | None = Field(
+            default=None,
+            description=(
+                "Workspace paths of stored files, exactly as the retrieval returned them (workspace_path, shaped "
+                "'attachments/<id>/<uuid>/<name>'; never build a path yourself), to make available in the working "
+                "directory under their file name."
+            ),
+        )
 
     return CodeExecutorInput
 
@@ -206,6 +217,8 @@ class CodeExecutorTool(CodeMieTool):
     # Runtime-only: set by the workflow ToolNode (pass_user_input); never part of the agent-facing schema.
     user_input: str | None = Field(default=None, exclude=True)
     security_policy: SecurityPolicy = None
+    # Bound per request by the platform; reads stored workspace files for `stored_file_paths`.
+    generated_files: GeneratedFileSource | None = Field(default=None, exclude=True)
 
     def __init__(  # noqa: PLR0913 - tool dependencies injected by the toolkit
         self,
@@ -297,7 +310,9 @@ class CodeExecutorTool(CodeMieTool):
             return f"{self.config.workdir_base}/{safe_user_id}"
         return self.config.workdir_base
 
-    def execute(self, code: str, export_files: list[str] | None = None) -> str:
+    def execute(
+        self, code: str, export_files: list[str] | None = None, stored_file_paths: list[str] | None = None
+    ) -> str:
         """
         Execute Python code in a dedicated sandbox Job.
 
@@ -310,6 +325,7 @@ class CodeExecutorTool(CodeMieTool):
         Args:
             code: The Python code to execute
             export_files: List of file paths to export after execution
+            stored_file_paths: Workspace paths of stored files to upload by name next to the input files
 
         Returns:
             Execution result including stdout, stderr, and exit code.
@@ -327,7 +343,7 @@ class CodeExecutorTool(CodeMieTool):
         sandbox_run = SandboxRunObserver()
         started = time.monotonic()
         try:
-            return self._execute_sandbox(code, export_files, sandbox_run)
+            return self._execute_sandbox(code, export_files, sandbox_run, stored_file_paths)
         except BaseException as error:  # a cancelled run is an ended run too: its outcome must say so
             sandbox_run.fail(error)
             raise
@@ -348,7 +364,11 @@ class CodeExecutorTool(CodeMieTool):
         )
 
     def _execute_sandbox(
-        self, code: str, export_files: list[str] | None = None, sandbox_run: SandboxRunObserver | None = None
+        self,
+        code: str,
+        export_files: list[str] | None = None,
+        sandbox_run: SandboxRunObserver | None = None,
+        stored_file_paths: list[str] | None = None,
     ) -> str:
         """
         Execute Python code in isolated Kubernetes sandbox environment.
@@ -383,7 +403,7 @@ class CodeExecutorTool(CodeMieTool):
             return run_via_jobs(
                 self.config,
                 guarded_code,
-                self._read_input_file_bytes(self.input_files),
+                self._upload_inputs(stored_file_paths),
                 export_files,
                 user_workdir,
                 self._format_execution_result,
@@ -602,6 +622,46 @@ class CodeExecutorTool(CodeMieTool):
                 ).bytes_content()
             out[relative_path.as_posix()] = content
         return out
+
+    def _upload_inputs(self, stored_file_paths: list[str] | None) -> dict[str, bytes]:
+        """Every file the run uploads: request inputs plus the stored workspace files, by file name."""
+        inputs = self._read_input_file_bytes(self.input_files)
+        for name, content in self._resolve_stored_inputs(stored_file_paths):
+            if name in inputs:
+                raise ToolException(
+                    f"Cannot upload stored file '{name}': a file with this name is already provided to the sandbox. "
+                    "Rename one of the files."
+                )
+            inputs[name] = content
+        return inputs
+
+    def _resolve_stored_inputs(self, paths: list[str] | None) -> list[tuple[str, bytes]]:
+        """Resolve stored workspace paths to (file name, bytes) through the bound reader; names must be unique."""
+        if not paths:
+            return []
+        if self.generated_files is None:
+            raise ToolException(
+                "stored_file_paths cannot be used: no stored files are available in this run "
+                "(they need a conversation)."
+            )
+        if len(paths) > MAX_STORED_FILE_PATHS:
+            raise ToolException(f"At most {MAX_STORED_FILE_PATHS} stored files can be passed in one call.")
+        resolved: list[tuple[str, bytes]] = []
+        seen: set[str] = set()
+        total = 0
+        for path in paths:
+            name, content = self.generated_files.read_stored(path)
+            total += len(content)
+            if total > MAX_STORED_FILES_TOTAL_BYTES:
+                raise ToolException("The stored files are too large to upload to the sandbox in one call.")
+            if name in seen:
+                raise ToolException(
+                    f"Two stored files have the name '{name}'; the sandbox keeps one file per name. "
+                    "Pass only one of them."
+                )
+            seen.add(name)
+            resolved.append((name, content))
+        return resolved
 
     def _store_exported_bytes(self, exported: dict[str, bytes]) -> List[str]:
         """Persist already-pulled file bytes via FileExportService, return sandbox URLs."""

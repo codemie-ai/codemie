@@ -108,6 +108,7 @@ class TestServiceRefusal:
     def service(self) -> AgentWorkspaceService:
         svc = AgentWorkspaceService.__new__(AgentWorkspaceService)
         svc.repository = MagicMock()
+        svc.repository.get_folder_owner.return_value = None
         svc.file_repository = MagicMock()
         svc.get_workspace = MagicMock(return_value=MagicMock(id=WORKSPACE_ID))  # type: ignore[method-assign]
         svc.repository.get_file.return_value = _row()

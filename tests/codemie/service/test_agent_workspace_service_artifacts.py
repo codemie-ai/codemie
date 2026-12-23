@@ -72,6 +72,12 @@ class _FakeRepository:
     def get_file(self, workspace_id, path, include_deleted=False):
         return next((f for f in self.files if f.path == path), None)
 
+    def get_folder_owner(self, workspace_id, source_kind, source_id):
+        return None
+
+    def list_folder_owners(self, source_kind, workspace_id=None):
+        return []
+
     def save_file(self, workspace_file):
         if workspace_file not in self.files:
             self.files.append(workspace_file)

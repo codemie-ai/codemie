@@ -65,6 +65,10 @@ CODE_EXECUTOR_TOOL = ToolMetadata(
     - Available in working directory - use directly by shown name
     - Example: If shown '[Video] Template.pptx', use that exact string, NOT 'Video Template.pptx'
 
+    STORED FILES: To analyze a file already stored in the conversation workspace (for example a Jira attachment
+    retrieved earlier), pass its workspace_path from the retrieval in stored_file_paths, exactly as returned
+    (shaped 'attachments/<id>/<uuid>/<name>'; never build it). It appears in the working directory under its file name.
+
     LIBRARIES: {', '.join(COMMON_SANDBOX_LIBRARIES)}
     STDLIB MODULES: {SAFE_STDLIB_MODULES}
     SYSTEM TOOLS: {', '.join(COMMON_SANDBOX_SYSTEM_TOOLS)}

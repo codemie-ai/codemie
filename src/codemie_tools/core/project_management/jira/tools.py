@@ -17,7 +17,9 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable
 from typing import Type, Optional, Any, Dict, Union
+from urllib.parse import unquote
 
 from atlassian import Jira
 from pydantic import BaseModel, Field, PrivateAttr
@@ -32,10 +34,14 @@ from codemie_tools.base.file_tool_mixin import FileToolMixin
 from codemie_tools.base.http_result import HttpResult
 from codemie_tools.base.image_constants import IMAGE_MIME_TYPES, MAX_IMAGE_SIZE_BYTES
 from codemie_tools.base.script_result import ScriptResult
+from codemie_tools.base.stored_file_types import lookup
 from codemie_tools.core.project_management.jira import core_target
+from codemie_tools.core.project_management.jira import attachment_download
 from codemie_tools.core.project_management.jira.attachment_mixin import JiraAttachmentMixin
 from codemie_tools.core.project_management.jira.models import JiraConfig
 from codemie_tools.core.project_management.jira.tools_vars import (
+    DEFAULT_ATTACHMENT_MAX_BYTES,
+    DEFAULT_ATTACHMENT_MAX_UNCOMPRESSED_BYTES,
     GENERIC_JIRA_TOOL,
     get_jira_tool_description,
 )
@@ -51,7 +57,26 @@ JIRA_TEST_URL: str = "/rest/api/2/myself"
 JIRA_ERROR_MSG: str = "Access denied"
 
 MAX_IMAGES_PER_RESPONSE: int = 5
-SINGLE_ISSUE_PATTERN: str = r"/rest/api/\d+/issue/[A-Za-z]+-\d+$"
+# Ordinary reads keep their original, narrower matcher for inline images (no digits in a project key, no ids).
+IMAGE_ISSUE_PATTERN: str = r"/rest/api/\d+/issue/[A-Za-z]+-\d+$"
+# A single issue for download_attachment: a project key with letters, digits or underscores after its first letter
+# (TEAM2-123), or a numeric id.
+SINGLE_ISSUE_PATTERN: str = r"/rest/api/(?:\d+|latest)/issue/(?:[A-Za-z][A-Za-z0-9_]*-\d+|\d+)$"
+# Attachment content links and thumbnails: binary bodies the generic GET must never turn into text for the model.
+ATTACHMENT_CONTENT_PATTERN: str = (
+    r"/(?:secure/(?:attachment|thumbnail)|rest/api/[^/]+/attachment/(?:content|thumbnail))/"
+)
+TEXT_CONTENT_TYPES: tuple[str, ...] = (
+    "application/xml",
+    "application/javascript",
+    "application/x-www-form-urlencoded",
+)
+HTTP_OK: int = 200
+BINARY_GET_REFUSAL: str = (
+    "This Jira link returns a binary attachment, which is never returned as text. To analyze a pptx, docx, xlsx, "
+    "xlsb, pdf or csv attachment, GET its issue (/rest/api/2/issue/KEY-123) with download_attachment set to the "
+    "attachment id or exact file name, then open the stored file with the file analysis or Code Executor tool."
+)
 
 
 class JiraMultimodalResponse(BaseModel):
@@ -121,12 +146,35 @@ class JiraInput(BaseModel):
         - NOTE: Status names are case-sensitive. Use "Closed", "Done" (not "CLOSED", "DONE"). For updated field use relative dates like -7d, -30d
         """,
     )
+    download_attachment: str | None = Field(
+        default=None,
+        description="""
+        Optional, single-issue GET only (relative_url ending in /issue/KEY-123): the id or exact file name of one
+        non-image attachment (pptx, docx, xlsx, xlsb, pdf, csv) to retrieve into the conversation workspace.
+        The result is JSON with name, workspace_path and size, never the file content. Use it only when the user
+        asks to analyze a file attached to the issue; omit it for ordinary reads and searches.
+        """.strip(),
+    )
 
 
 # Paths of the calls written_refs recognises, after it normalises the URL (EPMCDME-16835)
 _SEARCH_PATH = r"/rest/api/(\d+|latest)/search(/jql)?/?$"
 _ISSUE_CREATE_PATH = r"/rest/api/(\d+|latest)/issue/?$"
 _BULK_CREATE_PATH = r"/rest/api/(\d+|latest)/issue/bulk/?$"
+
+
+def _has_binary_filename(path: str) -> bool:
+    stored = lookup(unquote(path.rstrip("/").rsplit("/", 1)[-1]))
+    return stored is not None and not stored.mime.startswith("text/")
+
+
+def _is_text_body(response) -> bool:
+    text = getattr(response, "text", None)
+    return isinstance(text, str) and "\x00" not in text and "�" not in text
+
+
+def _is_text_media_type(media_type: str) -> bool:
+    return media_type.startswith("text/") or media_type.endswith(("json", "+xml")) or media_type in TEXT_CONTENT_TYPES
 
 
 class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
@@ -141,8 +189,25 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
     response_format: str = "content_and_artifact"
     # Two first calls at once (a script's parallel tool calls) must build the client once.
     _client_lock: threading.Lock = PrivateAttr(default_factory=threading.Lock)
+    # Host policy, supplied at tool assembly (this package does not read host settings); 0 or less means no limit.
+    attachment_max_bytes: int = DEFAULT_ATTACHMENT_MAX_BYTES
+    attachment_max_uncompressed_bytes: int = DEFAULT_ATTACHMENT_MAX_UNCOMPRESSED_BYTES
+    # Storage reaches the tool only through this callable, bound per request and None without a conversation.
+    _attachment_writer: Callable[[str, bytes, str], str] | None = PrivateAttr(default=None)
+
+    # The user whose workspace receives an attachment: the one running the tool, who may not be the user whose pinned
+    # OAuth integration built it (a shared workflow).
+    _attachment_user_id: str | None = PrivateAttr(default=None)
+
+    def bind_attachment_operations(
+        self, writer: Callable[[str, bytes, str], str] | None, acting_user_id: str | None = None
+    ) -> None:
+        self._attachment_writer = writer
+        self._attachment_user_id = acting_user_id
 
     def is_safe(self, args: dict) -> bool:
+        if args.get("download_attachment"):
+            return False
         return core_target.is_safe(self.config, args)
 
     def written_refs(self, args: dict, output: str) -> tuple[str, ...] | None:
@@ -153,6 +218,8 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
         A create whose response body cannot be read, or a POST to an endpoint not recognised here that names no
         key, returns None, so the caller falls back to the output itself.
         """
+        if args.get("download_attachment"):
+            return self._downloaded_refs(output)
         if self.is_safe(args):
             return ()
         # The URL as the model may send it: with or without the leading slash, `latest` for the version, a query
@@ -160,19 +227,34 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
         if re.match(_SEARCH_PATH, path):
             return ()
         method = str(args.get("method") or "").strip().upper()
-        body = self._response_body(output)
         if method == "POST" and re.match(_ISSUE_CREATE_PATH, path):
-            key = body.get("key") if isinstance(body, dict) else None
-            # A create whose response cannot be read may still have created an issue: cannot tell, not "nothing"
-            return (key,) if isinstance(key, str) and key else None
+            return self._created_refs(self._response_body(output))
         if method == "POST" and re.match(_BULK_CREATE_PATH, path):
-            issues = body.get("issues") if isinstance(body, dict) else None
-            if not isinstance(issues, list):
-                return None
-            keys = [issue.get("key") for issue in issues if isinstance(issue, dict)]
-            return tuple(key for key in keys if isinstance(key, str) and key)
+            return self._bulk_created_refs(self._response_body(output))
         keys = tuple(dict.fromkeys(re.findall(r"\b[A-Z][A-Z0-9_]+-\d+\b", path)))
         return None if not keys and method == "POST" else keys
+
+    @staticmethod
+    def _downloaded_refs(output: str) -> tuple[str, ...] | None:
+        try:
+            path = json.loads(output)["workspace_path"]
+        except (TypeError, ValueError, KeyError):
+            return None
+        return (path,) if isinstance(path, str) and path else None
+
+    @staticmethod
+    def _created_refs(body: Any) -> tuple[str, ...] | None:
+        key = body.get("key") if isinstance(body, dict) else None
+        # A create whose response cannot be read may still have created an issue: cannot tell, not "nothing"
+        return (key,) if isinstance(key, str) and key else None
+
+    @staticmethod
+    def _bulk_created_refs(body: Any) -> tuple[str, ...] | None:
+        issues = body.get("issues") if isinstance(body, dict) else None
+        if not isinstance(issues, list):
+            return None
+        keys = [issue.get("key") for issue in issues if isinstance(issue, dict)]
+        return tuple(key for key in keys if isinstance(key, str) and key)
 
     @staticmethod
     def _response_body(output: str) -> Any:
@@ -220,6 +302,21 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
         validate_jira_creds(jira)
         return jira
 
+    def _attachment_client(self) -> Jira:
+        """The client that reads an issue and fetches its attachment for the user the file is stored for.
+
+        An OAuth tool built from another user's pinned integration (a shared workflow) would otherwise open the issue
+        with that user's access and copy the file into the runner's workspace; here the runner's own connection is
+        used, and the retrieval fails when they have none.
+        """
+        runner = self._attachment_user_id
+        if self.config.auth_type != "oauth" or not runner or runner == self.config.acting_user_id:
+            return self._ensure_client()
+        access_token, base_url = self._resolve_oauth(runner)
+        jira = Jira(url=base_url, token=access_token, cloud=True)
+        validate_jira_creds(jira)
+        return jira
+
     def _ensure_client(self) -> Jira:
         """Build the Jira client on first use so per-user OAuth token resolution (and its connect
         gate) happens lazily at execution time, not at tool construction."""
@@ -229,11 +326,11 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
                     self.jira = self._create_client()
         return self.jira
 
-    def _resolve_oauth(self) -> tuple[str, str]:
+    def _resolve_oauth(self, acting_user_id: str | None = None) -> tuple[str, str]:
         """Return (access_token, api_base_url) for an OAuth-backed Jira integration.
 
         Consults the Jira OAuth token manager so a rotated/refreshed token is picked up, and builds
-        the Atlassian Cloud base URL from the acting user's cloud_id.
+        the Atlassian Cloud base URL from the acting user's cloud_id. ``acting_user_id`` replaces the configured one.
         """
         from langchain_core.tools import ToolException
 
@@ -243,30 +340,48 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
         from codemie.service.jira_oauth.token_manager import JiraOAuthTokenManager
 
         manager = JiraOAuthTokenManager()
-        access_token = manager.get_valid_access_token(self.config.integration_id, self.config.acting_user_id)
-        cloud_id = self.config.cloud_id or manager.get_cloud_id(self.config.integration_id, self.config.acting_user_id)
+        acting_user_id = acting_user_id or self.config.acting_user_id
+        access_token = manager.get_valid_access_token(self.config.integration_id, acting_user_id)
+        cloud_id = self.config.cloud_id or manager.get_cloud_id(self.config.integration_id, acting_user_id)
         if not cloud_id:
             raise ToolException("Jira OAuth: no Atlassian site (cloud_id) is available for this account.")
         return access_token, jira_api_base_url(cloud_id)
 
-    def execute(self, method: str, relative_url: str, params: Optional[str] = "", *args):
-        return self._perform(method, relative_url, params, raise_for_status=True)
+    def execute(
+        self, method: str, relative_url: str, params: Optional[str] = "", *args, download_attachment: str | None = None
+    ):
+        return self._perform(
+            method, relative_url, params, raise_for_status=True, download_attachment=download_attachment
+        )
 
-    def _execute_for_script(self, method: str, relative_url: str, params: Optional[str] = "", *args):
-        """Script path: a non-2xx Jira response is returned as data with its ``http.status``, not raised."""
-        return self._perform(method, relative_url, params, raise_for_status=False)
+    def _execute_for_script(
+        self, method: str, relative_url: str, params: Optional[str] = "", *args, download_attachment: str | None = None
+    ):
+        """Script path: a non-2xx Jira response is returned as data with its ``http.status``, not raised.
 
-    def _perform(self, method: str, relative_url: str, params: Optional[str], *, raise_for_status: bool):
+        Exception: with ``download_attachment`` a 401/403 or any other failure raises, as on the model path.
+        """
+        return self._perform(
+            method, relative_url, params, raise_for_status=False, download_attachment=download_attachment
+        )
+
+    def _perform(
+        self,
+        method: str,
+        relative_url: str,
+        params: Optional[str],
+        *,
+        raise_for_status: bool,
+        download_attachment: str | None = None,
+    ):
         """The request itself; ``raise_for_status`` says whether a non-2xx answer is an error (the model path)."""
         relative_url = self._checked_url(relative_url)
+        if download_attachment:
+            return self._retrieve_attachment(method, relative_url, download_attachment)
         self._ensure_client()
-        if self._is_attachment_operation(relative_url):
-            all_files = self._resolve_files()
-            if all_files:
-                payload_params = parse_payload_params(params)
-                requested_files = self._filter_requested_files(all_files, payload_params)
-                if requested_files:
-                    return self._handle_file_attachments(relative_url, params, requested_files)
+        attached = self._attach_requested_files(relative_url, params)
+        if attached is not None:
+            return attached
 
         payload_params = parse_payload_params(params)
 
@@ -302,19 +417,9 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
             and response.status_code in (200, 201)
             and self._is_issue_create_request(relative_url)
         ):
-            new_issue_key = self._extract_created_issue_key(response_text)
-            if new_issue_key:
-                copy_results = self.copy_attachments_from_issue(source_issue_key, new_issue_key, run_ocr=ocr_images)
-                if copy_results:
-                    copied = sum(1 for r in copy_results if r["status"] == "copied")
-                    ocr_count = sum(1 for r in copy_results if r.get("ocr_text"))
-                    http_result = http_result.with_suffix(
-                        f"\nAttachment transfer: {copied}/{len(copy_results)} copied."
-                    )
-                    if ocr_images:
-                        http_result = http_result.with_suffix(f" {ocr_count} image(s) OCR'd.")
+            http_result = self._with_attachment_transfer(http_result, response_text, source_issue_key, ocr_images)
 
-        if method == "GET" and self._is_single_issue_request(relative_url):
+        if method == "GET" and re.match(IMAGE_ISSUE_PATTERN, relative_url):
             image_attachments = self._extract_image_attachments(response)
             if image_attachments:
                 multimodal = JiraMultimodalResponse(text=str(http_result), image_attachments=image_attachments)
@@ -322,6 +427,61 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
                 return multimodal
 
         return http_result
+
+    def _attach_requested_files(self, relative_url: str, params: str | None) -> str | None:
+        """Upload the workspace files the call names to the issue; None when this is not such a call."""
+        if not self._is_attachment_operation(relative_url):
+            return None
+        all_files = self._resolve_files()
+        if not all_files:
+            return None
+        requested_files = self._filter_requested_files(all_files, parse_payload_params(params))
+        if not requested_files:
+            return None
+        return self._handle_file_attachments(relative_url, params, requested_files)
+
+    def _with_attachment_transfer(
+        self, http_result: HttpResult, response_text: str, source_issue_key: str, ocr_images: bool
+    ) -> HttpResult:
+        """Copy the source issue's attachments to the issue the response created and say how it went."""
+        new_issue_key = self._extract_created_issue_key(response_text)
+        if not new_issue_key:
+            return http_result
+        copy_results = self.copy_attachments_from_issue(source_issue_key, new_issue_key, run_ocr=ocr_images)
+        if not copy_results:
+            return http_result
+        copied = sum(1 for r in copy_results if r["status"] == "copied")
+        ocr_count = sum(1 for r in copy_results if r.get("ocr_text"))
+        http_result = http_result.with_suffix(f"\nAttachment transfer: {copied}/{len(copy_results)} copied.")
+        if ocr_images:
+            http_result = http_result.with_suffix(f" {ocr_count} image(s) OCR'd.")
+        return http_result
+
+    def _retrieve_attachment(self, method: str, relative_url: str, selector: str) -> str:
+        """Store one non-image attachment of a single issue in the conversation workspace; JSON name/path/size."""
+        if method.upper() != "GET" or not self._is_single_issue_request(relative_url):
+            raise ToolException("download_attachment works only on a single-issue GET (/rest/api/N/issue/KEY-123).")
+        client = self._attachment_client()
+        response = client.request(
+            method="GET",
+            path=relative_url,
+            params={"fields": "attachment"},
+            advanced_mode=True,
+            headers={"content-type": "application/json"},
+        )
+        attachment_download.raise_for_issue_response(response)
+        try:
+            issue_json = response.json()
+        except ValueError as e:
+            raise attachment_download.TransferFailed("(Jira returned an unreadable issue response).") from e
+        policy = attachment_download.AttachmentPolicy.of(
+            [base for base in (client.url, self.config.url) if base],
+            self.attachment_max_bytes,
+            self.attachment_max_uncompressed_bytes,
+            cloud=self.config.auth_type == "oauth" or bool(self.config.cloud),
+        )
+        result = attachment_download.download_attachment(client, issue_json, selector, self._attachment_writer, policy)
+        return json.dumps(result)
 
     def _checked_url(self, relative_url: str) -> str:
         """The URL to send: refuses an absolute URL on a foreign origin (a PAT setting; 3LO keeps its handling)."""
@@ -349,11 +509,39 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
         )
         if raise_for_status:
             self.jira.raise_for_status(response)
+        if self._is_binary_response(relative_url, response) and (
+            attachment_download.HTTP_OK_MIN <= response.status_code <= attachment_download.HTTP_OK_MAX
+        ):
+            if re.search(ATTACHMENT_CONTENT_PATTERN, relative_url.split("?", 1)[0]) and attachment_download.is_web_page(
+                response
+            ):
+                raise attachment_download.AuthenticationFailed(
+                    "Jira returned a web page for this attachment link, usually a sign-in page."
+                )
+            raise ToolException(BINARY_GET_REFUSAL)
         if re.match(self.issue_search_pattern, relative_url):
             response_text = process_search_response(self.jira.url, response, payload_params)
         else:
             response_text = response.text
         return response_text, response
+
+    @staticmethod
+    def _is_binary_response(relative_url: str, response) -> bool:
+        """Whether the GET answered with an attachment body. A link to an attachment is binary unless its response is
+        declared text (not HTML), its filename is not a binary document type, and its body is text; any other link is
+        binary when its content type is not text."""
+        content_type = response.headers.get("Content-Type") if getattr(response, "headers", None) else None
+        has_type = isinstance(content_type, str) and bool(content_type.strip())
+        media_type = content_type.split(";", 1)[0].strip().lower() if has_type else ""
+        path = relative_url.split("?", 1)[0]
+        is_text = _is_text_media_type(media_type)
+        if re.search(ATTACHMENT_CONTENT_PATTERN, path):
+            # A web page is how a sign-in or error page answers an attachment link, so it is never returned as text.
+            is_attachment_text = is_text and media_type != "text/html"
+            return not is_attachment_text or _has_binary_filename(path) or not _is_text_body(response)
+        if not has_type:
+            return False
+        return not is_text
 
     def _handle_non_get_request(self, method, relative_url, payload_params, raise_for_status: bool = True):
         response = self.jira.request(method=method, path=relative_url, data=payload_params, advanced_mode=True)
@@ -530,7 +718,7 @@ class GenericJiraIssueTool(CodeMieTool, FileToolMixin, JiraAttachmentMixin):
                 advanced_mode=True,
                 absolute=True,
             )
-            if response.status_code == 200 and response.content:
+            if response.status_code == HTTP_OK and response.content:
                 return base64.b64encode(response.content).decode("utf-8")
         except Exception as e:
             logger.warning(f"Failed to download Jira attachment {content_url}: {e}")

@@ -210,3 +210,107 @@ def test_find_tool_from_config_sequential_bare_tool_states_share_conversation_id
     assert first_kwargs["conversation_id"] == "exec_123"
     assert second_kwargs["conversation_id"] == "exec_123"
     assert first_kwargs["conversation_id"] == second_kwargs["conversation_id"]
+
+
+def _core_tool(spec, name):
+    tool = MagicMock(spec=spec)
+    tool.name = name
+    return tool
+
+
+@patch("codemie.service.tools.ToolkitService.get_core_tools")
+@patch("codemie.service.tools.tool_service.ToolsService.get_toolkit_from_workflow_tool_config")
+def test_dedicated_jira_step_then_code_executor_step_share_the_execution_workspace(
+    mock_get_toolkit_config: MagicMock, mock_get_core_tools: MagicMock, mock_assistant, mock_user
+) -> None:
+    """A dedicated Jira download step stores into the execution's workspace; a dedicated Code Executor step reads it."""
+    from codemie.service.generated_files_reader import WorkspaceGeneratedFiles
+    from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+    from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
+
+    jira = _core_tool(GenericJiraIssueTool, "generic_jira_tool")
+    executor = _core_tool(CodeExecutorTool, "code_executor")
+    mock_get_toolkit_config.return_value = _toolkit_details()
+    mock_get_core_tools.side_effect = [[jira], [executor]]
+
+    jira_step = MagicMock(tool="generic_jira_tool")
+    executor_step = MagicMock(tool="code_executor")
+    with patch("codemie.service.stored_file_service.save_stored_file", return_value="attachments/1/u/a.xlsx") as save:
+        found_jira = ToolsService.find_tool_from_config(
+            jira_step, {}, mock_assistant, mock_user, "test-project", execution_id="exec_9"
+        )
+        writer = found_jira.bind_attachment_operations.call_args.args[0]
+        assert writer("attachments/1/u/a.xlsx", b"PK", "mime") == "attachments/1/u/a.xlsx"
+    write = save.call_args.args[0]
+    assert (write.conversation_id, write.user) == ("exec_9", mock_user)
+
+    found_executor = ToolsService.find_tool_from_config(
+        executor_step, {}, mock_assistant, mock_user, "test-project", execution_id="exec_9"
+    )
+    reader = found_executor.generated_files
+    assert isinstance(reader, WorkspaceGeneratedFiles)
+    assert (reader._conversation_id, reader._user_id) == ("exec_9", mock_user.id)
+
+
+@patch("codemie.service.tools.ToolkitService.get_core_tools")
+@patch("codemie.service.tools.tool_service.ToolsService.get_toolkit_from_workflow_tool_config")
+def test_dedicated_steps_without_an_execution_get_no_stored_file_binding(
+    mock_get_toolkit_config: MagicMock, mock_get_core_tools: MagicMock, mock_assistant, mock_user
+) -> None:
+    from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+
+    jira = _core_tool(GenericJiraIssueTool, "generic_jira_tool")
+    mock_get_toolkit_config.return_value = _toolkit_details()
+    mock_get_core_tools.return_value = [jira]
+
+    ToolsService.find_tool_from_config(
+        MagicMock(tool="generic_jira_tool"), {}, mock_assistant, mock_user, "test-project"
+    )
+
+    assert jira.bind_attachment_operations.call_args.args == (None, mock_user.id)
+
+
+@patch("codemie.service.tools.ToolkitService.get_core_tools")
+@patch("codemie.service.tools.tool_service.ToolsService.get_toolkit_from_workflow_tool_config")
+def test_file_system_fallback_code_executor_gets_the_stored_file_reader(
+    mock_get_toolkit_config: MagicMock, mock_get_core_tools: MagicMock, mock_assistant, mock_user
+) -> None:
+    from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
+
+    executor = _core_tool(CodeExecutorTool, "code_executor")
+    mock_get_toolkit_config.return_value = _toolkit_details("FileSystem")
+    mock_get_core_tools.return_value = []
+    toolkits = {"FileSystem": lambda assistant, user, llm, request_uuid, request: [executor]}
+
+    found = ToolsService.find_tool_from_config(
+        MagicMock(tool="code_executor"), toolkits, mock_assistant, mock_user, "test-project", execution_id="exec_7"
+    )
+
+    assert found.generated_files._conversation_id == "exec_7"
+
+
+@patch("codemie.service.tools.ToolkitService.get_core_tools")
+@patch("codemie.service.tools.tool_service.ToolsService.get_toolkit_from_workflow_tool_config")
+def test_shared_workflow_jira_step_binds_the_runner_not_the_workflow_owner(
+    mock_get_toolkit_config: MagicMock, mock_get_core_tools: MagicMock, mock_assistant, mock_user
+) -> None:
+    """The tool is built from the owner's pinned integration, but the attachment is fetched for the runner."""
+    from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+
+    jira = _core_tool(GenericJiraIssueTool, "generic_jira_tool")
+    mock_get_toolkit_config.return_value = _toolkit_details()
+    mock_get_core_tools.return_value = [jira]
+
+    ToolsService.find_tool_from_config(
+        MagicMock(tool="generic_jira_tool"),
+        {},
+        mock_assistant,
+        mock_user,
+        "test-project",
+        owner_user_id="workflow-owner",
+        execution_id="exec_9",
+    )
+
+    assert mock_get_core_tools.call_args.kwargs["user_id"] == "workflow-owner"
+    assert jira.bind_attachment_operations.call_args.args[1] == mock_user.id
+    assert jira.bind_attachment_operations.call_args.args[1] != "workflow-owner"

@@ -238,7 +238,7 @@ def test_sharepoint_download_runs_after_confirmation_for_each_policy(policy):
         workspace = service_class.return_value
         workspace.get_or_create_workspace_for_conversation.return_value.id = "workspace"
         workspace.upsert_binary_file.side_effect = lambda _wid, path, *_args, **_kwargs: Mock(path=path)
-        workspace.download_file.return_value.bytes_content.return_value = b"data"
+        workspace.download_raw_bytes.return_value = b"data"
         ToolkitService._bind_sharepoint_file_operations(tools, user, "conversation", "model", "request", "project")
         running = graph()
         _run(running, {"messages": [HumanMessage("download")]}, _cfg(thread))

@@ -70,6 +70,9 @@ class _FakeRepository:
             None,
         )
 
+    def get_folder_owner(self, workspace_id, source_kind, source_id):
+        return None
+
     def save_file(self, workspace_file):
         if workspace_file not in self.files:
             self.files.append(workspace_file)

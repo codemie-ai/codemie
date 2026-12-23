@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "task": "Let CodeMie assistants retrieve non-image Jira attachments (PPTX, DOCX, XLSX, XLSB, PDF, CSV) via the Generic Jira Tool, store them per conversation behind a file reference, make File Analysis and Code Executor able to read them in the same turn, and return distinct auth/authorization/unsupported/transfer errors without changing existing Jira or image behavior.",
+  "generated": "2026-12-08T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four-plus components in one repo (codemie): the Jira tool and attachment mixin, tool description vars, a new Jira workspace writer service bound in ToolkitService, plus the File Analysis toolkit and Code Executor consumption routes. A new shared origin-check/download abstraction is implied because the existing origin check is inline in the copy flow only." },
+    { "dimension": "requirements_clarity", "reason": "ACs are defined, but the core handoff design is open. File Analysis and CodeExecutorTool take request-time FileObjects, and File Analysis has no workspace read path, so reading a mid-turn file has no existing route. The size ceiling for non-image files, the MIME/extension routing for six formats, and the behavior without a conversation_id are also undecided. The story was also widened from Excel-only." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is SharePoint download_to_workspace (authenticated download, injected writer, path-only result, typed errors). It does not cover the Jira-specific SSRF/origin check, since the image path has none and the copy flow only returns status strings. It also does not cover OAuth-gateway vs jira.url host differences, a GET that writes storage under a read-only is_safe classification, or a mid-turn file reaching File Analysis. Access control per conversation and secure storage are security-sensitive. The AC enumerates four error classes and six formats, and there is no existing 401/403/transfer test template for Jira." },
+    { "dimension": "file_change_estimate", "reason": "About 8-10 modified (jira/tools.py, tools_vars.py, attachment_mixin.py, toolkit_service.py, file analysis toolkit or file_tool_mixin, agent_workspace_service, workspace/code executor input path, config.py) and 3-4 new (Jira workspace writer service, error types, test modules) across 3+ directories." },
+    { "dimension": "affected_layers", "reason": "Service/tool, DB-Persistence (workspace tables and blob storage), External (Jira REST with SSO/OAuth), and Infrastructure (Code Executor sandbox pod input). No schema migration and no UI/API change; codemie-ui, sdk and CLI are not affected." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk raised to XL: security-sensitive work (authenticated download, origin/SSRF check, per-conversation access control), and the SharePoint precedent does not cover the origin check or the File Analysis handoff (auto-bump on security-sensitive divergence)",
+    "Technical Risk: AC enumerates four error classes and six formats with no existing Jira defensive test template (error-path assertions)",
+    "Affects authorization (access control preserved, 401/403 distinction): Technical Risk bump"
+  ],
+  "split_recommendation": null
+}

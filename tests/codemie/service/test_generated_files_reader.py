@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import hashlib
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -19,13 +20,17 @@ from unittest.mock import MagicMock
 import pytest
 from langchain_core.tools import ToolException
 
+from codemie.service.file_service.workspace_path_rules import stored_file_folder
 from codemie.service.generated_files_reader import WorkspaceGeneratedFiles
 from codemie_tools.data_management.code_executor.reserved_paths import RUNTIME_SDK_FILE_NAME
 from codemie_tools.data_management.code_executor.runtime_sdk.codemie_runtime_sdk import BRIDGE_DIR_NAME
 
+RAW = "application/octet-stream"
+
 
 def _row(path, size=3, blob="b", checksum="sum"):
     return SimpleNamespace(
+        workspace_id="ws",
         path=path,
         size=size,
         update_date=datetime(2026, 1, 1),
@@ -36,7 +41,7 @@ def _row(path, size=3, blob="b", checksum="sum"):
     )
 
 
-def _repo(rows, workspace_for=("conv", "u")):
+def _repo(rows, workspace_for=("conv", "u"), stored=("attachments/1001/report.xlsx",), digest=None):
     repo = MagicMock()
 
     def get(conversation_id, user_id):
@@ -44,6 +49,9 @@ def _repo(rows, workspace_for=("conv", "u")):
 
     repo.get_by_conversation_for_user.side_effect = get
     repo.list_files.return_value = rows
+    repo.list_folder_owners.return_value = [
+        SimpleNamespace(source_id=key, folder=stored_file_folder(key, digest) if digest else key) for key in stored
+    ]
     return repo
 
 
@@ -89,7 +97,7 @@ def test_read_nested_file_by_info():
     files.read_file.return_value = SimpleNamespace(content=b"{}")
     src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
     assert src.read_generated(src.list_generated()[0]) == b"{}"
-    files.read_file.assert_called_once_with(file_name="blob2", owner="o", mime_type="application/json")
+    files.read_file.assert_called_once_with(file_name="blob2", owner="o", mime_type=RAW)
 
 
 def test_other_conversation_returns_empty():
@@ -127,4 +135,115 @@ def test_read_returns_bytes():
     files.read_file.return_value = SimpleNamespace(content=b'{"a":1}')
     src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
     assert src.read_generated(src.list_generated()[0]) == b'{"a":1}'
-    files.read_file.assert_called_once_with(file_name="blob1", owner="o", mime_type="application/json")
+    files.read_file.assert_called_once_with(file_name="blob1", owner="o", mime_type=RAW)
+
+
+def test_read_stored_returns_filename_and_bytes_of_own_attachment():
+    repo = _repo([_row("attachments/1001/report.xlsx", blob="blob9")], digest=hashlib.sha256(b"PK").hexdigest())
+    files = MagicMock()
+    files.read_file.return_value = SimpleNamespace(content=b"PK")
+    src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
+    assert src.read_stored("attachments/1001/report.xlsx") == ("report.xlsx", b"PK")
+    files.read_file.assert_called_once_with(file_name="blob9", owner="o", mime_type=RAW)
+
+
+def test_read_stored_refuses_a_file_without_stored_identity_even_under_attachments():
+    repo = _repo([_row("attachments/ordinary.txt")], stored=())
+    files = MagicMock()
+    src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
+    with pytest.raises(ToolException, match="not a stored file"):
+        src.read_stored("attachments/ordinary.txt")
+    files.read_file.assert_not_called()
+
+
+def test_read_stored_accepts_identity_in_any_case():
+    repo = _repo(
+        [_row("attachments/1001/Report.XLSX")],
+        stored=("attachments/1001/report.xlsx",),
+        digest=hashlib.sha256(b"PK").hexdigest(),
+    )
+    files = MagicMock()
+    files.read_file.return_value = SimpleNamespace(content=b"PK")
+    src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
+    assert src.read_stored("attachments/1001/Report.XLSX") == ("Report.XLSX", b"PK")
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["attachments/../x", "attachments/1001/../../x", "sharepoint/x.xlsx", "note.txt", "/attachments/1/a.xlsx", ""],
+)
+def test_read_stored_refuses_unknown_or_traversal_path(path):
+    repo = _repo([_row("attachments/1001/report.xlsx"), _row("sharepoint/x.xlsx"), _row("note.txt")])
+    files = MagicMock()
+    src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
+    with pytest.raises(ToolException):
+        src.read_stored(path)
+    files.read_file.assert_not_called()
+
+
+def test_read_stored_refuses_other_conversation_and_user():
+    repo = _repo([_row("attachments/1001/report.xlsx")])
+    files = MagicMock()
+    for conversation, user in (("other", "u"), ("conv", "intruder")):
+        src = WorkspaceGeneratedFiles(conversation, user, repository=repo, file_repository=files)
+        with pytest.raises(ToolException):
+            src.read_stored("attachments/1001/report.xlsx")
+    files.read_file.assert_not_called()
+
+
+def test_read_stored_refuses_missing_file():
+    repo = _repo([_row("attachments/1001/report.xlsx")])
+    src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=MagicMock())
+    with pytest.raises(ToolException):
+        src.read_stored("attachments/1002/report.xlsx")
+
+
+def _stored_source(content: bytes, recorded: bytes | None):
+    digest = hashlib.sha256(recorded).hexdigest() if recorded is not None else None
+    repo = _repo([_row("attachments/1001/report.xlsx", blob="blob9")], digest=digest)
+    files = MagicMock()
+    files.read_file.return_value = SimpleNamespace(content=content)
+    return WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
+
+
+def test_read_stored_accepts_the_bytes_that_were_verified_on_save():
+    src = _stored_source(b"PK-original", recorded=b"PK-original")
+    assert src.read_stored("attachments/1001/report.xlsx") == ("report.xlsx", b"PK-original")
+
+
+def test_read_stored_refuses_a_replaced_file_for_every_consumer():
+    src = _stored_source(b"PK-uploaded-over-it", recorded=b"PK-original")
+    with pytest.raises(ToolException, match="replaced after the retrieval"):
+        src.read_stored("attachments/1001/report.xlsx")
+
+
+def test_read_stored_refuses_a_record_without_a_digest():
+    src = _stored_source(b"PK-anything", recorded=None)
+    with pytest.raises(ToolException, match="Retrieve the attachment again"):
+        src.read_stored("attachments/1001/report.xlsx")
+
+
+@pytest.mark.parametrize("suffix", ["#sha256=", "#sha256=abc", "#sha256=" + "z" * 64, "#sha256=" + "a" * 65])
+def test_read_stored_refuses_a_record_with_a_malformed_digest(suffix):
+    repo = _repo([_row("attachments/1001/report.xlsx")])
+    repo.list_folder_owners.return_value = [
+        SimpleNamespace(source_id="attachments/1001/report.xlsx", folder="attachments/1001/report.xlsx" + suffix)
+    ]
+    files = MagicMock()
+    files.read_file.return_value = SimpleNamespace(content=b"PK-anything")
+    src = WorkspaceGeneratedFiles("conv", "u", repository=repo, file_repository=files)
+    with pytest.raises(ToolException, match="Retrieve the attachment again"):
+        src.read_stored("attachments/1001/report.xlsx")
+
+
+def test_file_analysis_and_code_executor_both_fail_on_a_replaced_stored_file():
+    from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
+    from codemie_tools.file_analysis.stored_file_tool import StoredFileAnalysisTool
+
+    path = "attachments/1001/report.xlsx"
+    src = _stored_source(b"PK-uploaded-over-it", recorded=b"PK-original")
+
+    with pytest.raises(ToolException, match="replaced after the retrieval"):
+        StoredFileAnalysisTool(generated_files=src).execute(path)
+    with pytest.raises(ToolException, match="replaced after the retrieval"):
+        CodeExecutorTool._resolve_stored_inputs(SimpleNamespace(generated_files=src), [path])

@@ -248,6 +248,61 @@ class AgentWorkspaceRepository:
             )
             return session.exec(statement).first()
 
+    def claim_folder_owner(self, workspace_id: str, source_kind: str, source_id: str, folder: str) -> bool:
+        """Record ``source_id`` as owner of ``folder``; True when this call created the record."""
+        now = _utcnow()
+        with Session(AgentWorkspaceFolderOwner.get_engine()) as session:
+            claimed = session.execute(
+                dialect_insert(session, AgentWorkspaceFolderOwner.__table__)
+                .values(
+                    id=str(uuid4()),
+                    date=now,
+                    update_date=now,
+                    workspace_id=workspace_id,
+                    source_kind=source_kind,
+                    source_id=source_id,
+                    folder=folder,
+                )
+                .on_conflict_do_nothing()
+            )
+            session.commit()
+            return claimed.rowcount > 0
+
+    def release_folder_owner(self, workspace_id: str, source_kind: str, source_id: str) -> None:
+        with Session(AgentWorkspaceFolderOwner.get_engine()) as session:
+            session.execute(
+                delete(AgentWorkspaceFolderOwner).where(
+                    AgentWorkspaceFolderOwner.workspace_id == workspace_id,
+                    AgentWorkspaceFolderOwner.source_kind == source_kind,
+                    AgentWorkspaceFolderOwner.source_id == source_id,
+                )
+            )
+            session.commit()
+
+    def list_folder_owners(self, source_kind: str, workspace_id: str | None = None) -> list[AgentWorkspaceFolderOwner]:
+        """Owner records of one kind, for one workspace or (``workspace_id=None``) for every workspace."""
+        with Session(AgentWorkspaceFolderOwner.get_engine()) as session:
+            statement = select(AgentWorkspaceFolderOwner).where(AgentWorkspaceFolderOwner.source_kind == source_kind)
+            if workspace_id is not None:
+                statement = statement.where(AgentWorkspaceFolderOwner.workspace_id == workspace_id)
+            return list(session.exec(statement).all())
+
+    def soft_delete_file_by_id(self, workspace_id: str, file_id: str, deleted_at: datetime) -> bool:
+        """Soft-delete one live row by its id; False when it is missing or already deleted."""
+        return self._try_transition(
+            file_id,
+            [AgentWorkspaceFile.workspace_id == workspace_id, AgentWorkspaceFile.deleted_at.is_(None)],
+            {"deleted_at": deleted_at},
+        )
+
+    def restore_file_by_id(self, workspace_id: str, file_id: str, deleted_at: datetime) -> bool:
+        """Undelete one row by its id only while it still carries exactly this ``deleted_at``."""
+        return self._try_transition(
+            file_id,
+            [AgentWorkspaceFile.workspace_id == workspace_id, AgentWorkspaceFile.deleted_at == deleted_at],
+            {"deleted_at": None},
+        )
+
     def user_references_blob(self, user_id: str, blob_owner: str, blob_name: str) -> bool:
         """True when a live file row in a workspace owned by ``user_id`` points at this blob."""
         with Session(AgentWorkspaceFile.get_engine()) as session:

@@ -63,6 +63,9 @@ class _FakeRepository:
     def get_file(self, workspace_id: str, path: str, include_deleted: bool = False) -> AgentWorkspaceFile | None:
         return next((f for f in self.files if f.workspace_id == workspace_id and f.path == path), None)
 
+    def get_folder_owner(self, workspace_id: str, source_kind: str, source_id: str) -> None:
+        return None
+
     def save_file(self, workspace_file: AgentWorkspaceFile) -> AgentWorkspaceFile:
         if workspace_file not in self.files:
             self.files.append(workspace_file)

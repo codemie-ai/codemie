@@ -53,6 +53,15 @@ class GeneratedFileSource(Protocol):
 
     def read_generated(self, info: GeneratedFileInfo) -> bytes: ...
 
+    def read_stored(self, path: str) -> tuple[str, bytes]:
+        """Read one stored document (Jira attachment) of the bound conversation by workspace path.
+
+        Returns ``(filename, content)``, where filename is the basename of the path. Raises ToolException for a
+        path outside the stored-file area, a path with traversal, or a file that is not in this conversation
+        of this user.
+        """
+        ...
+
 
 @dataclass(frozen=True)
 class AttachmentCandidate:

@@ -45,6 +45,7 @@ def _skill_row() -> AgentWorkspaceFile:
 def service() -> AgentWorkspaceService:
     svc = AgentWorkspaceService.__new__(AgentWorkspaceService)
     svc.repository = MagicMock()
+    svc.repository.get_folder_owner.return_value = None
     svc.file_repository = MagicMock()
     svc.repository.get_file.return_value = _skill_row()
     svc.repository.save_file.side_effect = lambda workspace_file: workspace_file

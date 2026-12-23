@@ -14,12 +14,14 @@
 
 import io
 import logging
-from urllib.parse import urlparse
 
 from codemie.configs import config
+from codemie_tools.core.project_management.jira.origin import same_host
 from codemie_tools.utils.image_processor import ImageProcessor
 
 logger = logging.getLogger(__name__)
+
+HTTP_OK = 200
 
 IMAGE_MIME_TYPES: set[str] = {"image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp"}
 _JIRA_MARKUP_ESCAPE = str.maketrans({"*": r"\*", "{": r"\{", "[": r"\[", "|": r"\|", "~": r"\~"})
@@ -60,11 +62,8 @@ class JiraAttachmentMixin:
             logger.warning("Failed to fetch attachments from %s: %s", issue_key, e)
             return []
 
-    def _copy_single_attachment(self, attachment_meta: dict, target_key: str) -> tuple[bytes | None, str]:
-        """Download one attachment from Jira and upload it to target_key.
-
-        Returns (content_bytes, status) where status is 'copied', 'failed', or 'skipped'.
-        """
+    def _download_for_copy(self, attachment_meta: dict) -> tuple[bytes | None, str]:
+        """Download one attachment's bytes; (bytes, "ok") or (None, "failed" | "skipped")."""
         filename = attachment_meta["filename"]
         size = attachment_meta["size"]
         content_url = attachment_meta["content_url"]
@@ -79,16 +78,9 @@ class JiraAttachmentMixin:
             )
             return None, "skipped"
 
-        # Validate URL origin to prevent SSRF via crafted attachment metadata.
-        # startswith() is unsafe: "https://jira.example.com".startswith(same) also matches
-        # https://jira.example.com.attacker.com/... Compare parsed (scheme, netloc) instead.
-        try:
-            content_origin = urlparse(content_url)
-            jira_origin = urlparse(self.jira.url)
-        except ValueError:
-            logger.warning("Skipping %s: content URL is not parseable", filename)
-            return None, "failed"
-        if (content_origin.scheme, content_origin.netloc) != (jira_origin.scheme, jira_origin.netloc):
+        # Validate URL origin to prevent SSRF via crafted attachment metadata. Only scheme and host are compared
+        # here (as before the retrieval operation existed); the stricter path rules belong to that operation.
+        if not same_host(content_url, [self.jira.url]):
             logger.warning("Skipping %s: content URL does not match Jira base URL", filename)
             return None, "failed"
 
@@ -99,29 +91,39 @@ class JiraAttachmentMixin:
                 advanced_mode=True,
                 absolute=True,
             )
-            if response.status_code != 200:
+            if response.status_code != HTTP_OK:
                 logger.warning("Failed to download %s: HTTP %d", filename, response.status_code)
                 return None, "failed"
             content_bytes = response.content
-            if max_bytes != -1 and len(content_bytes) > max_bytes:
-                logger.warning(
-                    "Skipping %s: actual %d bytes exceeds JIRA_COPY_MAX_ATTACHMENT_BYTES=%d",
-                    filename,
-                    len(content_bytes),
-                    max_bytes,
-                )
-                return None, "skipped"
         except Exception as e:
             logger.warning("Failed to download %s: %s", filename, e)
             return None, "failed"
+        if max_bytes != -1 and len(content_bytes) > max_bytes:
+            logger.warning(
+                "Skipping %s: actual %d bytes exceeds JIRA_COPY_MAX_ATTACHMENT_BYTES=%d",
+                filename,
+                len(content_bytes),
+                max_bytes,
+            )
+            return None, "skipped"
+        return content_bytes, "ok"
+
+    def _copy_single_attachment(self, attachment_meta: dict, target_key: str) -> tuple[bytes | None, str]:
+        """Download one attachment from Jira and upload it to target_key.
+
+        Returns (content_bytes, status) where status is 'copied', 'failed', or 'skipped'.
+        """
+        content_bytes, status = self._download_for_copy(attachment_meta)
+        if content_bytes is None:
+            return None, status
 
         try:
             buf = io.BytesIO(content_bytes)
-            buf.name = filename
+            buf.name = attachment_meta["filename"]
             self.jira.add_attachment_object(target_key, buf)
             return content_bytes, "copied"
         except Exception as e:
-            logger.warning("Failed to upload %s to %s: %s", filename, target_key, e)
+            logger.warning("Failed to upload %s to %s: %s", attachment_meta["filename"], target_key, e)
             return None, "failed"
 
     def _run_ocr(self, filename: str, content_bytes: bytes, mime_type: str) -> str | None:

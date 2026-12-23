@@ -35,6 +35,15 @@ class TestGetJiraToolDescription:
         assert "'/rest/api/3/...'" in description
         assert "/rest/api/3/search/jql" in description
 
+    @pytest.mark.parametrize("api_version", [2, 3])
+    def test_description_documents_attachment_retrieval(self, api_version):
+        description = get_jira_tool_description(api_version=api_version)
+
+        assert "download_attachment" in description
+        assert "stored_file_analysis" in description
+        assert "Code Executor" in description
+        assert "pptx, docx, xlsx, xlsb, pdf, csv" in description
+
     def test_invalid_api_version(self):
         """Test with invalid API version."""
         with pytest.raises(ValueError) as excinfo:

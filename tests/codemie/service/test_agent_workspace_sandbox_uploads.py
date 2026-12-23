@@ -63,6 +63,7 @@ def _row(**overrides) -> AgentWorkspaceFile:
 def service() -> AgentWorkspaceService:
     svc = AgentWorkspaceService.__new__(AgentWorkspaceService)
     svc.repository = MagicMock()
+    svc.repository.get_folder_owner.return_value = None
     svc.file_repository = MagicMock()
     svc.get_workspace = MagicMock(  # type: ignore[method-assign]
         return_value=MagicMock(id=WORKSPACE_ID, conversation_id=CONVERSATION_ID)

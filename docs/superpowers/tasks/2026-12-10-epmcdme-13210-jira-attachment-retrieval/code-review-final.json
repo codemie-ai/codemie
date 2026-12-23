@@ -1,0 +1,449 @@
+{
+  "decision": "request-changes",
+  "rationale": "Five blocking findings: workspace write/edit/delete tools can overwrite stored attachments, read guard may be bypassed by leading-slash paths, zip size check trusts forged directory sizes, filename validator duplicated (spec partial), and the core-tools wiring has no test. 2.3 reachability was partial (guards read for the top candidates). 11 advisory in findings, 0 deferred, 5 dismissed.",
+  "confidence": "medium",
+  "risk_flags": [
+    "security",
+    "auth",
+    "public-api"
+  ],
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "D1 opt-in download_attachment param on single-issue GET, stripped from payload",
+      "status": "pass",
+      "notes": "jira/tools.py _retrieve_attachment; tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 check order: conversation exists first, nothing stored before last step",
+      "status": "pass",
+      "notes": "writer None check precedes download"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 extension allow-list from single table, MIME not trusted, .xls unsupported",
+      "status": "pass",
+      "notes": "stored_file_types.lookup"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 filename passes FileUploadService rule through one shared validator",
+      "status": "partial",
+      "notes": "validate_stored_filename duplicates the rule; FileUploadService untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 declared size within JIRA_ATTACHMENT_MAX_BYTES (25 MB default)",
+      "status": "pass",
+      "notes": "config.py:196 and TooLarge check"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 link origin equals connected Jira or request base via shared helper",
+      "status": "pass",
+      "notes": "origin.same_origin used in download and mixin"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 reuse of attachments/<id>/<name> with declared size, digits-only id",
+      "status": "pass",
+      "notes": "stored_file_exists; isdigit check"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 streaming download, no cookies, timeouts, abort at cap+1, byte count equals declared",
+      "status": "pass",
+      "notes": "_request/_read_body"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 zip-based uncompressed sum within 100 MB ceiling, re-checked by File Analysis tool",
+      "status": "pass",
+      "notes": "present in both; see CR-003 on forged sizes"
+    },
+    {
+      "kind": "spec",
+      "item": "D1 write through injected writer",
+      "status": "pass",
+      "notes": "bound in ToolkitService"
+    },
+    {
+      "kind": "spec",
+      "item": "Redirect policy and auth-failed classification",
+      "status": "pass",
+      "notes": "tests for same-host, foreign, second redirect"
+    },
+    {
+      "kind": "spec",
+      "item": "Result JSON {name, workspace_path, size}; is_safe False; written_refs",
+      "status": "pass",
+      "notes": "tools.py hunks and tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Errors: neutral workspace_errors, SharePoint thin binding, five Jira error classes",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "Storage: shared writer with SHA-256 read-back; SharePoint delegates",
+      "status": "pass",
+      "notes": "write_verified_file"
+    },
+    {
+      "kind": "spec",
+      "item": "Reader: read_stored, BINARY_PROTECTED_PREFIXES used by reader, writer, ReadWorkspaceFileTool",
+      "status": "partial",
+      "notes": "write/edit/delete workspace tools do not apply the prefix (CR-005)"
+    },
+    {
+      "kind": "spec",
+      "item": "Stored-file File Analysis tool added when conversation exists and Jira tool present",
+      "status": "pass",
+      "notes": "_append_stored_file_tool_if_needed"
+    },
+    {
+      "kind": "spec",
+      "item": "CodeExecutorTool stored_file_paths via one resolver; name clash is an error",
+      "status": "pass",
+      "notes": "run_via_jobs only sandbox path"
+    },
+    {
+      "kind": "spec",
+      "item": "ReadWorkspaceFileTool refuses protected prefixes with pointer to the tools",
+      "status": "pass",
+      "notes": "workspace/tools.py:128 (see CR-004 on path forms)"
+    },
+    {
+      "kind": "spec",
+      "item": "Later turns: reader and tool rebound each request",
+      "status": "pass",
+      "notes": "bindings per request"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals NG1-NG7 respected",
+      "status": "pass",
+      "notes": "image/copy paths untouched"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1 explicit download_attachment retrieves xlsx with tool's own credentials",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1a reads and searches download nothing",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1b is_safe False and written_refs equals stored path",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2 result holds name, path, size only",
+      "status": "pass",
+      "notes": "json.dumps(result)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2a ReadWorkspaceFileTool on stored attachment returns no bytes",
+      "status": "pass",
+      "notes": "test present; leading-slash form unverified (CR-004)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3 stored-file tool reads xlsx in same turn",
+      "status": "pass",
+      "notes": "live run is Stage 7"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4 CodeExecutorTool stored_file_paths opens xlsx in sandbox",
+      "status": "pending-stage-7",
+      "notes": "needs live run"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5 assistant analyzes Excel attachment end to end",
+      "status": "pending-stage-7",
+      "notes": "live check EPMCDMETST-78137"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6 six formats stored and readable; xlsb macro MIME accepted",
+      "status": "pass",
+      "notes": "parametrized tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6a each format passable to Code Executor",
+      "status": "pending-stage-7",
+      "notes": "sandbox parsing is runtime evidence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6b image attachments behave as today",
+      "status": "pass",
+      "notes": "regression tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7 401, login redirect, HTML body give auth-failed",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8 403 gives access-denied",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9 unsupported type, oversize, uncompressed over ceiling refused",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10 404, 5xx, timeout, off-host redirect, short download give retrieval-failed",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11 other user or conversation refused",
+      "status": "pass",
+      "notes": "test present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12 issue read, search, upload, copy, image analysis unchanged",
+      "status": "pass",
+      "notes": "regression tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13 foreign-host link and redirect refused; Cloud gateway accepted",
+      "status": "pass",
+      "notes": "tests present"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14 later-turn read without re-download",
+      "status": "pass",
+      "notes": "live second turn is Stage 7"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 11 commit subjects in the range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New source files carry the Apache license header; new concerns are in their own modules; only thin wiring added to large files"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Guide .ai-run/guides/security/security-practices.md is absent from the repo, so there is no documented standard to adjudicate against."
+    }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/tools/toolkit_service.py",
+      "line": 692,
+      "title": "Core-tools wiring of attachment helpers untested",
+      "problem": "The three helpers (_bind_jira_attachment_operations, _bind_code_executor_stored_files, _append_stored_file_tool_if_needed) are tested only by direct calls; no test drives the core-tools init that calls them and assigns `tools = ...`. They also only apply to Jira/Code Executor tools present at that point in core-tool init; tools created elsewhere (workflows, sub-assistants) would lack bindings (reachability unconfirmed).",
+      "impact": "A dropped, reordered or unassigned call makes download_attachment fail with 'needs a conversation workspace' or leaves no tool able to read the file, while every helper test still passes.",
+      "recommendation": "Add a test that builds core tools for an assistant with Jira and Code Executor tools and a conversation_id, asserting the Jira tool has a writer, the executor has generated_files, and stored_file_analysis is in the list."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie_tools/base/stored_file_types.py",
+      "title": "Filename validator duplicated, not shared",
+      "problem": "Spec step 2 requires the filename to pass FileUploadService's rule through one shared validator; the diff adds a separate validate_stored_filename and leaves FileUploadService untouched, so the two rules can drift.",
+      "impact": "Partial on a required spec requirement: a filename accepted by one path may be refused by the other.",
+      "recommendation": "Extract the FileUploadService filename rule into one shared validator and call it from both places."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/core/project_management/jira/attachment_download.py",
+      "line": 148,
+      "title": "Zip ceiling trusts forged directory sizes",
+      "problem": "_check_uncompressed sums info.file_size from the zip central directory, which the archive author controls; an archive can under-declare sizes and pass. Same check is duplicated in file_analysis/stored_file_tool.py:48. Reachability of real over-decompression in openpyxl/python-pptx/docx unconfirmed.",
+      "impact": "A crafted attachment under 25 MB can exhaust memory or CPU in the parser or sandbox; the 100 MB ceiling is not a real bound.",
+      "recommendation": "Cap actual decompressed bytes while reading each entry (or check file_size against compress_size ratio and entry count), and share one implementation."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/workspace/tools.py",
+      "line": 128,
+      "title": "Read guard misses leading-slash and case variants",
+      "problem": "ReadWorkspaceFileTool uses normalize_relative_path (no validation), so '/attachments/1/a.pdf' keeps its leading slash and 'Attachments/...' differs in case; both skip the startswith check. Whether the downstream service resolves them to the stored file is unconfirmed.",
+      "impact": "If the service normalizes them, binary attachment bytes reach the LLM as base64 text, violating AC2a.",
+      "recommendation": "Use validate_relative_path(file_path, MAX_WORKSPACE_PATH_LENGTH) before the prefix check, as read_stored does."
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_tools/data_management/workspace/tools.py",
+      "line": 176,
+      "title": "Write, edit, delete tools can modify stored attachments",
+      "problem": "BINARY_PROTECTED_PREFIXES is applied only in ReadWorkspaceFileTool; WriteWorkspaceFileTool, EditWorkspaceFileTool and DeleteWorkspaceFileTool pass file_path through unchanged, although the constant's comment says text edit tools must refuse these paths.",
+      "impact": "The model can overwrite or corrupt a verified attachment; stored_file_exists then reuses it when sizes match and analysis reads altered bytes. No test covers it.",
+      "recommendation": "Refuse protected prefixes in write, edit and delete tools (shared helper) and add tests mirroring test_read_workspace_file.py."
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/configs/config.py",
+      "line": 196,
+      "title": "Attachment size settings lack unlimited semantics",
+      "problem": "JIRA_ATTACHMENT_MAX_BYTES and JIRA_ATTACHMENT_MAX_UNCOMPRESSED_BYTES are unvalidated, unlike JIRA_COPY_* where -1 means unlimited.",
+      "impact": "Only triggers when an operator sets -1 or 0; every attachment is then refused as TooLarge. Workaround: use a positive value.",
+      "recommendation": "Document or validate the settings, or treat <= 0 as unlimited."
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/stored_file_service.py",
+      "line": 129,
+      "title": "Stored-file reuse check is size-only and narrow",
+      "problem": "stored_file_exists compares path and size only, catches only ValidationException, and uses the un-normalized path.",
+      "impact": "A same-size stale copy is returned without re-download; a repository error aborts retrieval. Needs an unusual prior write or DB fault; path is built by code so normalization rarely matters.",
+      "recommendation": "Catch repository errors and return False; compare checksum where available."
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/base/workspace_errors.py",
+      "title": "Log format string built with f-string",
+      "problem": "workspace_error embeds vendor in an f-string used as a %-format string.",
+      "impact": "Only a vendor name containing % breaks log formatting; vendors are code constants.",
+      "recommendation": "Pass vendor as a log argument."
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/core/project_management/jira/attachment_download.py",
+      "title": "Empty attachment reported as transfer failure",
+      "problem": "`if not content or len(content) != declared` makes a declared-size-0 attachment fail with 'received 0 bytes'.",
+      "impact": "Misleading message for an uncommon empty upload; nothing stored either way.",
+      "recommendation": "Report empty files distinctly; only a short body is a transfer error."
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/core/project_management/jira/attachment_download.py",
+      "title": "Login redirect match too broad",
+      "problem": "_is_login_redirect matches 'login' and 'sso' as substrings anywhere in the redirect path.",
+      "impact": "A same-origin redirect such as .../sso-report.csv or .../glossary is reported as auth failure; rare path shape.",
+      "recommendation": "Match path segments or known login endpoints."
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/core/project_management/jira/origin.py",
+      "title": "Origin check ignores gateway path prefix",
+      "problem": "same_origin compares scheme and netloc only, so the cloud gateway base .../ex/jira/<cloud-id> admits other paths and cloud-ids on that host.",
+      "impact": "Links to another cloud-id on the same gateway would receive the tool's credentials; same-host and token-scoped, so narrow.",
+      "recommendation": "Also require the base path prefix when the allowed base has one."
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/core/project_management/jira/tools.py",
+      "title": "Non-JSON issue response unhandled",
+      "problem": "_retrieve_attachment calls response.json() unguarded and assumes dict entries in fields.attachment; _request also relies on the client's private _session attributes.",
+      "impact": "A non-JSON or malformed issue body surfaces as raw ValueError/AttributeError instead of a ToolException; unusual server answers only.",
+      "recommendation": "Catch ValueError and filter non-dict attachment entries."
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/core/project_management/jira/tools.py",
+      "title": "Script path docstring contradicts download behavior",
+      "problem": "_execute_for_script documents that non-2xx answers are returned as data, but with download_attachment it raises ToolException on 401/403.",
+      "impact": "Documentation mismatch only; no behavior consequence today.",
+      "recommendation": "Update the docstring or reconcile the behavior."
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/data_management/code_executor/code_executor_tool.py",
+      "title": "No cap on stored_file_paths upload volume",
+      "problem": "_resolve_stored_inputs applies no limit on number of paths or total bytes uploaded to the sandbox.",
+      "impact": "Many 25 MB attachments in one call raise memory and upload size; needs a model passing many paths.",
+      "recommendation": "Cap path count and total bytes."
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie_tools/file_analysis/stored_file_tool.py",
+      "title": "Query hint ignored for pdf, pptx, csv",
+      "problem": "StoredFileAnalysisTool advertises query but ignores it for pdf, pptx and csv; PDF and PPTX are parsed in full before truncation and csv returns 50 rows.",
+      "impact": "Wasted work and unfocused output on large documents; no incorrect data.",
+      "recommendation": "Honor query or drop it from the schema description for those formats."
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "test_stored_file_types.py",
+      "title": "Backslash rejection test uses wrong literal",
+      "problem": "test_validate_rejects_unsafe_names uses non-raw \"a\\b\", which is a plus a backspace character, so the backslash path is not tested.",
+      "impact": "The backslash rejection could regress unnoticed.",
+      "recommendation": "Use \"a\\\\b\" or a raw string."
+    }
+  ],
+  "deferred": [],
+  "reviewed_head": null
+}

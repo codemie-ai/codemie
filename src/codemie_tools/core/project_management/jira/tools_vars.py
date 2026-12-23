@@ -15,6 +15,10 @@
 from codemie_tools.base.models import ToolMetadata
 from codemie_tools.core.project_management.jira.models import JiraConfig
 
+# Fallbacks when the host supplies no limits (same as the host defaults); 0 or less means no limit.
+DEFAULT_ATTACHMENT_MAX_BYTES = 25 * 1024 * 1024
+DEFAULT_ATTACHMENT_MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+
 
 def get_jira_tool_description(api_version: int = 2):
     if api_version == 2:
@@ -56,6 +60,14 @@ def get_jira_tool_description(api_version: int = 2):
       the new issue. Both flags default to false and are stripped from the request before it reaches Jira.
       Do not add these params speculatively — omit them unless the user's request makes attachment copy
       (and, separately, image OCR) an explicit part of the ask.
+    - Document attachments (opt-in): To read a pptx, docx, xlsx, xlsb, pdf, csv attachment, send a single-issue GET
+      (e.g. relative_url='/rest/api/2/issue/PROJ-1') with the extra argument download_attachment set to the
+      attachment id or its exact file name (take both from fields.attachment). The file is stored in the
+      conversation workspace and the result is JSON {"name", "workspace_path", "size"}; the content is never
+      returned. Then analyze it with the stored-file analysis tool (stored_file_analysis) or pass the
+      workspace_path to Code Executor (stored_file_paths). Issue reads and searches never download files, so use
+      download_attachment only when the user asks to analyze an attached document. Other types (e.g. xls, exe)
+      and files over the size limit are refused.
 
     JQL status transitions:
     - Basic: status CHANGED TO "Status" BY "user@example.com" DURING (startOfMonth(-1), endOfMonth(-1))

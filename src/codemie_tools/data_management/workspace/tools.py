@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 from typing import Optional, Type
 
+from langchain_core.tools import ToolException
 from pydantic import BaseModel, Field, PrivateAttr
 
 from codemie.rest_api.models.agent_workspace import CreateAgentWorkspaceRequest
@@ -99,6 +100,19 @@ class BaseWorkspaceTool(CodeMieTool):
     def _dump_json(payload) -> str:
         return ExecuteWorkspaceScriptTool._dump_json(payload)
 
+    def _refuse_stored_document(self, workspace_id: str, file_path: str, action: str) -> None:
+        """A stored document (Jira attachment) is binary and verified on save: text tools must not touch it.
+
+        Decided by the workspace service from the persisted stored-file record of the path, so ordinary files, also
+        under ``attachments/``, keep working. '/x', './x' and case variants are refused like 'x'.
+        """
+        if self.workspace_service.is_stored_document(workspace_id, file_path):
+            raise ToolException(
+                f"'{file_path}' is a stored document and cannot be {action} as text. "
+                "Use the stored-file analysis tool (stored_file_analysis) or pass the path in "
+                "stored_file_paths of the code executor."
+            )
+
 
 class ListWorkspaceFilesTool(BaseWorkspaceTool):
     name: str = LIST_WORKSPACE_FILES_TOOL.name
@@ -124,6 +138,8 @@ class ReadWorkspaceFileTool(BaseWorkspaceTool):
 
     def execute(self, file_path: str) -> str:
         workspace_id = self._get_workspace_id()
+        # Stored documents are binary; their bytes must never become LLM text.
+        self._refuse_stored_document(workspace_id, file_path, "read")
         file_content = self.workspace_service.get_file_content(workspace_id, file_path, self.user)
 
         if getattr(file_content, "is_binary", False):
@@ -166,6 +182,7 @@ class WriteWorkspaceFileTool(BaseWorkspaceTool):
 
     def execute(self, file_path: str, content: str) -> str:
         workspace_id = self._get_workspace_id()
+        self._refuse_stored_document(workspace_id, file_path, "written")
         workspace_file = self.workspace_service.upsert_text_file(workspace_id, file_path, content, self.user)
         return self._dump_json(workspace_file)
 
@@ -183,6 +200,7 @@ class EditWorkspaceFileTool(BaseWorkspaceTool):
         replace_all: bool = False,
     ) -> str:
         workspace_id = self._get_workspace_id()
+        self._refuse_stored_document(workspace_id, file_path, "edited")
         response = self.workspace_service.edit_file(
             workspace_id=workspace_id,
             file_path=file_path,
@@ -201,6 +219,7 @@ class DeleteWorkspaceFileTool(BaseWorkspaceTool):
 
     def execute(self, file_path: str) -> str:
         workspace_id = self._get_workspace_id()
+        self._refuse_stored_document(workspace_id, file_path, "deleted")
         response = self.workspace_service.delete_file(workspace_id, file_path, self.user)
         return self._dump_json(response)
 
@@ -216,4 +235,6 @@ class GrepWorkspaceFilesTool(BaseWorkspaceTool):
     def execute(self, query: str, glob: str | None = None) -> str:
         workspace_id = self._get_workspace_id()
         matches = self.workspace_service.grep_files(workspace_id, query, self.user, glob=glob)
+        is_stored = self.workspace_service.stored_document_matcher(workspace_id)
+        matches = [m for m in matches if not is_stored(m.file_path)]
         return self._dump_json(matches)

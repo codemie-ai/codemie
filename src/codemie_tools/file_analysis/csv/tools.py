@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import csv
 import logging
+import warnings
 from io import StringIO
 from typing import Type, Optional, Dict, Any, Tuple, Union, List
 
@@ -107,6 +109,31 @@ def get_csv_delimiter(data: str, length_to_sniff: int) -> str:
     """Get the delimiter of the CSV file."""
     dialect = clevercsv.Sniffer().sniff(data[:length_to_sniff])
     return dialect.delimiter
+
+
+def _rows_with_values_past_header(data: str, delimiter: str, width: int) -> int:
+    reader = csv.reader(StringIO(data), delimiter=delimiter)
+    next(reader, None)
+    return sum(1 for row in reader if any(row[width:]))
+
+
+def csv_preview(data: str, rows: int) -> str:
+    """The first ``rows`` rows with every column and every cell value in full; the note states the row counts."""
+    delimiter = get_csv_delimiter(data, 128)
+    # Without index_col=False, a row one field wider than the header makes pandas use the first column as the index.
+    # pandas cuts fields past the header silently, so the values it drops are counted below.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pd.errors.ParserWarning)
+        df = pd.read_csv(StringIO(data), sep=delimiter, engine="python", index_col=False)
+    shown = df.head(rows)
+    note = (
+        f"Showing the first {len(shown)} of {len(df)} rows, with all {len(df.columns)} columns "
+        "and cell values in full."
+    )
+    cut = _rows_with_values_past_header(data, delimiter, len(df.columns))
+    if cut:
+        note += f" {cut} row(s) had values beyond the {len(df.columns)} columns; those values are not shown."
+    return f"{note}\n{shown.to_csv(index=False)}"
 
 
 class Input(BaseModel):

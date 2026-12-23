@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from langchain_core.tools import ToolException
@@ -23,8 +24,16 @@ from langchain_core.tools import ToolException
 from codemie.configs.config import config
 from codemie.repository.agent_workspace_repository import AgentWorkspaceRepository
 from codemie.repository.repository_factory import FileRepositoryFactory
-from codemie.service.file_service.workspace_path_rules import is_reserved_workspace_path
+from codemie.service.file_service.workspace_path_rules import (
+    MAX_WORKSPACE_PATH_LENGTH,
+    STORED_FILE_SOURCE_KIND,
+    is_reserved_workspace_path,
+    stored_file_digest,
+    stored_file_key,
+    validate_relative_path,
+)
 from codemie_tools.base.generated_files import GeneratedFileInfo
+from codemie_tools.base.stored_file_types import read_raw_bytes
 
 
 class WorkspaceGeneratedFiles:
@@ -71,6 +80,40 @@ class WorkspaceGeneratedFiles:
             )
         return infos
 
+    def read_stored(self, path: str) -> tuple[str, bytes]:
+        """Bytes of one stored document of this conversation as ``(filename, content)``; refuses anything else."""
+        try:
+            normalized = validate_relative_path(path, MAX_WORKSPACE_PATH_LENGTH)
+        except ValueError as error:
+            raise ToolException(f"Stored file path '{path}' is not valid: {error}.") from error
+        self.list_generated()
+        row = self._rows.get(normalized)
+        if row is None:
+            raise ToolException(f"Stored file '{path}' was not found in this conversation.")
+        record = self._stored_record(row.workspace_id, normalized)
+        if record is None:
+            raise ToolException(f"'{path}' is not a stored file of this conversation.")
+        info = GeneratedFileInfo(name=normalized.rsplit("/", 1)[-1], size=row.size or 0, path=normalized)
+        content = self.read_generated(info)
+        expected = stored_file_digest(record.folder)
+        if expected is None or hashlib.sha256(content).hexdigest() != expected:
+            raise ToolException(
+                f"'{path}' cannot be confirmed as the file that was retrieved: it was replaced after the retrieval "
+                "or its retrieval record carries no valid fingerprint. Retrieve the attachment again."
+            )
+        return info.name, content
+
+    def _stored_record(self, workspace_id: str, path: str) -> Any | None:
+        key = stored_file_key(path)
+        return next(
+            (
+                owner
+                for owner in self._repository.list_folder_owners(STORED_FILE_SOURCE_KIND, workspace_id)
+                if owner.source_id == key
+            ),
+            None,
+        )
+
     def read_generated(self, info: GeneratedFileInfo) -> bytes:
         limit = config.FILES_STORAGE_MAX_UPLOAD_SIZE
         if limit and info.size > limit:
@@ -82,9 +125,7 @@ class WorkspaceGeneratedFiles:
         if row is None:
             raise ToolException(f"Generated file '{info.name}' is no longer available.")
         file_repository = self._file_repository or FileRepositoryFactory.get_current_repository()
-        file_object = file_repository.read_file(file_name=row.blob_name, owner=row.blob_owner, mime_type=row.mime_type)
-        content = file_object.content
-        data = content if isinstance(content, bytes) else str(content).encode("utf-8")
+        data = read_raw_bytes(file_repository, row.blob_name, row.blob_owner)
         if limit and len(data) > limit:
             raise ToolException(f"File '{info.name}' is too large to attach ({len(data)} bytes, limit {limit}).")
         return data

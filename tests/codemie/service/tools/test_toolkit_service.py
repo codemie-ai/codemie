@@ -1665,7 +1665,7 @@ class TestToolkitService:
             workspace = service_class.return_value
             workspace.get_or_create_workspace_for_conversation.return_value.id = "active-workspace"
             workspace.upsert_binary_file.side_effect = lambda _workspace_id, path, *_args, **_kwargs: Mock(path=path)
-            workspace.download_file.return_value.bytes_content.return_value = data
+            workspace.download_raw_bytes.return_value = data
             (result_tool,) = ToolkitService.get_tools(
                 assistant=mock_assistant,
                 request=mock_request,
@@ -1707,8 +1707,9 @@ class TestToolkitService:
         tool = SharePointTool(config=config)
         service = AgentWorkspaceService.__new__(AgentWorkspaceService)
         service.repository = Mock()
+        service.repository.get_folder_owner.return_value = None
         service.file_repository = Mock()
-        service.file_repository.read_file.return_value.bytes_content.return_value = b"data"
+        service.file_repository.read_file.return_value.content = b"data"
         workspace = AgentWorkspace(
             id="workspace-id", conversation_id=mock_request.conversation_id, user_id=mock_user.id
         )
@@ -1828,7 +1829,7 @@ class TestToolkitService:
 
     @pytest.mark.parametrize("backend", ["google", "aws"])
     @pytest.mark.parametrize(
-        "stage", ["get_or_create_workspace_for_conversation", "upsert_binary_file", "download_file"]
+        "stage", ["get_or_create_workspace_for_conversation", "upsert_binary_file", "download_raw_bytes"]
     )
     def test_sharepoint_storage_permission_errors_are_classified_at_each_stage(self, mock_user, backend, stage):
         from botocore.exceptions import ClientError
@@ -1878,8 +1879,137 @@ class TestToolkitService:
         assert "private-secret" not in result.content
         assert "private-secret" not in str(error_logger.error.call_args)
         assert "workspace_path" not in result.content
-        if stage == "download_file":
+        if stage == "download_raw_bytes":
             service.delete_file.assert_called_once()
+
+    @staticmethod
+    def _jira_tool():
+        from codemie_tools.core.project_management.jira.models import JiraConfig
+        from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+
+        return GenericJiraIssueTool(config=JiraConfig(url="https://jira.example.com", token="abc123"))
+
+    def test_jira_attachment_operations_bound_to_user_and_conversation(self, mock_user):
+        tool = self._jira_tool()
+        other = Mock(spec=BaseTool)
+
+        with (
+            patch("codemie.service.stored_file_service.save_stored_file", return_value="attachments/1/a.xlsx") as save,
+            patch("codemie.service.tools.toolkit_service.config.JIRA_ATTACHMENT_MAX_BYTES", 111),
+            patch("codemie.service.tools.toolkit_service.config.JIRA_ATTACHMENT_MAX_UNCOMPRESSED_BYTES", 222),
+        ):
+            ToolkitService._bind_jira_attachment_operations([other, tool], mock_user, "conversation")
+            assert tool._attachment_writer("attachments/1/a.xlsx", b"x", "mime/type") == "attachments/1/a.xlsx"
+            assert tool.attachment_max_bytes == 111
+            assert tool.attachment_max_uncompressed_bytes == 222
+            assert tool._attachment_user_id == mock_user.id
+
+        write = save.call_args.args[0]
+        assert (write.conversation_id, write.user, write.path, write.content, write.mime) == (
+            "conversation",
+            mock_user,
+            "attachments/1/a.xlsx",
+            b"x",
+            "mime/type",
+        )
+        assert save.call_args.kwargs == {"vendor": "Jira"}
+
+    def test_jira_attachment_operations_absent_without_conversation(self, mock_user):
+        tool = self._jira_tool()
+
+        ToolkitService._bind_jira_attachment_operations([tool], mock_user, None)
+
+        assert tool._attachment_writer is None
+
+    def test_get_tools_wires_stored_file_bindings_for_jira_and_code_executor(
+        self, mock_assistant, mock_request, mock_user
+    ):
+        from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
+        from codemie_tools.data_management.code_executor.models import ExecutionMode
+        from codemie_tools.file_analysis.stored_file_tool import StoredFileAnalysisTool
+
+        jira_tool = self._jira_tool()
+        executor = CodeExecutorTool(file_repository=Mock(), user_id=mock_user.id, execution_mode=ExecutionMode.SANDBOX)
+
+        with (
+            patch.object(ToolkitService, "get_core_tools", return_value=[jira_tool, executor]),
+            patch.object(ToolkitService, "add_context_tools", return_value=[]),
+            patch.object(ToolkitService, "_get_tools", return_value=([], [])),
+        ):
+            result = ToolkitService.get_tools(
+                assistant=mock_assistant,
+                request=mock_request,
+                user=mock_user,
+                llm_model="gpt-4",
+                request_uuid="test-uuid",
+            )
+
+        assert jira_tool._attachment_writer is not None
+        assert executor.generated_files is not None
+        assert any(isinstance(tool, StoredFileAnalysisTool) for tool in result)
+
+    def test_real_assembly_binds_file_system_code_executor_to_stored_files(
+        self, mock_assistant, mock_request, mock_user
+    ):
+        """The Code Executor comes from the File System toolkit, built after the core tools; it must still be bound."""
+        from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
+        from codemie_tools.data_management.file_system.toolkit import FileSystemToolkit
+
+        mock_assistant.toolkits = [
+            ToolKit(
+                toolkit=ToolSet.FILE_SYSTEM,
+                tools=[Tool(name="code_executor", description="Run code", label="Code Executor")],
+            )
+        ]
+        mock_request.file_names = None
+        mock_request.skill_ids = None
+        mock_user.is_admin = False
+
+        with (
+            patch.object(FileSystemToolkit, "_is_code_executor_offered", return_value=True),
+            patch.object(FileSystemToolkit, "_is_file_system_tools_enabled", return_value=False),
+            patch("codemie.service.tools.toolkit_settings_service.ToolkitSettingService._build_image_generator"),
+            patch("codemie.service.tools.toolkit_settings_service.get_llm_by_credentials"),
+            patch("codemie.service.tools.toolkit_settings_service.FileRepositoryFactory.get_current_repository"),
+            patch("codemie.service.settings.settings.SettingsService.get_file_system_config", return_value=None),
+            patch.object(ToolkitService, "add_context_tools", return_value=[]),
+        ):
+            result = ToolkitService.get_tools(
+                assistant=mock_assistant,
+                request=mock_request,
+                user=mock_user,
+                llm_model="gpt-4",
+                request_uuid="test-uuid",
+            )
+
+        executors = [tool for tool in result if isinstance(tool, CodeExecutorTool)]
+        assert executors, "the File System toolkit should have contributed a Code Executor"
+        for executor in executors:
+            assert executor.generated_files is not None
+
+    def test_get_tools_leaves_stored_file_bindings_off_without_a_conversation(
+        self, mock_assistant, mock_request, mock_user
+    ):
+        from codemie_tools.file_analysis.stored_file_tool import StoredFileAnalysisTool
+
+        mock_request.conversation_id = None
+        jira_tool = self._jira_tool()
+
+        with (
+            patch.object(ToolkitService, "get_core_tools", return_value=[jira_tool]),
+            patch.object(ToolkitService, "add_context_tools", return_value=[]),
+            patch.object(ToolkitService, "_get_tools", return_value=([], [])),
+        ):
+            result = ToolkitService.get_tools(
+                assistant=mock_assistant,
+                request=mock_request,
+                user=mock_user,
+                llm_model="gpt-4",
+                request_uuid="test-uuid",
+            )
+
+        assert jira_tool._attachment_writer is None
+        assert not any(isinstance(tool, StoredFileAnalysisTool) for tool in result)
 
     @pytest.mark.parametrize("failure", ["missing", "mismatch"])
     def test_sharepoint_download_rejects_unverified_storage(self, mock_user, failure):
@@ -1890,9 +2020,9 @@ class TestToolkitService:
             service.get_or_create_workspace_for_conversation.return_value.id = "workspace"
             service.upsert_binary_file.side_effect = lambda _wid, path, *_args, **_kwargs: Mock(path=path)
             if failure == "missing":
-                service.download_file.side_effect = FileNotFoundError("sensitive-storage-url")
+                service.download_raw_bytes.side_effect = FileNotFoundError("sensitive-storage-url")
             else:
-                service.download_file.return_value.bytes_content.return_value = b"different"
+                service.download_raw_bytes.return_value = b"different"
             with pytest.raises(ToolException, match="Workspace verification failed") as exc:
                 save_sharepoint_file("report.txt", b"data", mock_user, "conversation")
             assert "sensitive-storage-url" not in str(exc.value)

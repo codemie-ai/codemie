@@ -414,3 +414,52 @@ def test_copy_attachments_source_fetch_fails(mixin_tool):
 
     assert results == []
     mixin_tool.jira.add_attachment_object.assert_not_called()
+
+
+# ── same host, outside the REST base path (previous behaviour is preserved) ───
+
+
+def test_copy_accepts_same_host_link_outside_the_rest_base_path(mixin_tool):
+    mixin_tool.jira.url = "https://jira.example.com/jira"
+    dl_response = MagicMock()
+    dl_response.status_code = 200
+    dl_response.content = b"bytes"
+    mixin_tool.jira.request.return_value = dl_response
+    att = {**SAMPLE_ATT, "content_url": "https://jira.example.com/secure/attachment/1/screen.png"}
+
+    content, status = mixin_tool._copy_single_attachment(att, "BUG-456")
+
+    assert (content, status) == (b"bytes", "copied")
+
+
+def test_copy_with_ocr_accepts_same_host_link_outside_the_rest_base_path(mixin_tool):
+    mixin_tool.jira.url = "https://jira.example.com/jira"
+    mixin_tool.chat_model = MagicMock()
+    fetch = MagicMock()
+    fetch.status_code = 200
+    fetch.json.return_value = {
+        "fields": {
+            "attachment": [
+                {
+                    "filename": "screen.png",
+                    "content": "https://jira.example.com/secure/attachment/1/screen.png",
+                    "mimeType": "image/png",
+                    "size": 10,
+                }
+            ]
+        }
+    }
+    dl = MagicMock()
+    dl.status_code = 200
+    dl.content = b"img"
+    mixin_tool.jira.request.side_effect = [fetch, dl, MagicMock()]
+
+    with patch("codemie_tools.core.project_management.jira.attachment_mixin.ImageProcessor") as proc:
+        proc.return_value.extract_text_from_image_bytes.return_value = "OCR text"
+        with patch("codemie_tools.core.project_management.jira.attachment_mixin.config") as cfg:
+            cfg.JIRA_COPY_MAX_ATTACHMENT_BYTES = -1
+            cfg.JIRA_COPY_MAX_ATTACHMENTS = -1
+            results = mixin_tool.copy_attachments_from_issue("SUP-123", "BUG-456", run_ocr=True)
+
+    assert results[0]["status"] == "copied"
+    assert results[0]["ocr_text"] == "OCR text"

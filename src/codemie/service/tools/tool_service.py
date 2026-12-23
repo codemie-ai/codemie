@@ -164,7 +164,10 @@ class ToolsService:
                     request_kwargs["conversation_id"] = execution_id
                 tools = toolkits[toolkit_name](assistant, user, '', '', AssistantChatRequest(**request_kwargs))
 
-        return cls.find_tool(tool_config.tool, tools)
+        tool = cls.find_tool(tool_config.tool, tools)
+        # A dedicated step bypasses get_tools, which is where these bindings are made for an assistant's tools.
+        ToolkitService.bind_stored_file_operations([tool], user, execution_id)
+        return tool
 
     @classmethod
     def find_tool_with_access(

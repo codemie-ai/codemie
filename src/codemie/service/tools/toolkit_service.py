@@ -703,6 +703,8 @@ class ToolkitService:
         cls._bind_sharepoint_file_operations(
             tools, user, request.conversation_id if request else None, llm_model, request_uuid, assistant.project
         )
+        cls._bind_jira_attachment_operations(tools, user, request.conversation_id if request else None)
+        tools = cls._append_stored_file_tool_if_needed(tools, user.id, request.conversation_id if request else None)
         logger.debug(f"Initialized core tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
 
         # Context tools
@@ -762,6 +764,8 @@ class ToolkitService:
             owner_user_id=owner_user_id,
         )
         tools.extend(loaded_tools)
+        # The Code Executor belongs to the File System toolkit, which is built with `loaded_tools`, not the core tools.
+        cls._bind_code_executor_stored_files(tools, user.id, request.conversation_id if request else None)
 
         tools = cls._append_workspace_image_tool_if_enabled(tools, assistant, request, user)
         tools = cls._append_request_user_input_tool_if_enabled(tools, assistant, thread_generator, request, is_react)
@@ -1083,6 +1087,71 @@ class ToolkitService:
         for tool in tools:
             if isinstance(tool, SharePointTool):
                 tool.bind_file_operations(user.id, vision_model, save_to_workspace if conversation_id else None)
+
+    @classmethod
+    def bind_stored_file_operations(cls, tools: list[BaseTool], user: User, conversation_id: str | None) -> None:
+        """Bind the Jira attachment writer and the Code Executor stored-file reader to ``user``'s conversation.
+
+        For tools built outside ``get_tools`` (a dedicated workflow tool step); the binding grants nothing beyond what
+        the assistant path grants: the same user and the same conversation workspace, none without a conversation.
+        """
+        cls._bind_jira_attachment_operations(tools, user, conversation_id)
+        cls._bind_code_executor_stored_files(tools, user.id, conversation_id)
+
+    @staticmethod
+    def _bind_jira_attachment_operations(tools: list[BaseTool], user: User, conversation_id: str | None) -> None:
+        """Give the Jira tool its stored-file writer and configured limits; without a conversation it gets none."""
+        from codemie.service.stored_file_service import StoredFileWrite, save_stored_file
+        from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+
+        def write(path: str, content: bytes, mime: str) -> str:
+            return save_stored_file(
+                StoredFileWrite(conversation_id=conversation_id, user=user, path=path, content=content, mime=mime),
+                vendor="Jira",
+            )
+
+        for tool in tools:
+            if isinstance(tool, GenericJiraIssueTool):
+                tool.attachment_max_bytes = config.JIRA_ATTACHMENT_MAX_BYTES
+                tool.attachment_max_uncompressed_bytes = config.JIRA_ATTACHMENT_MAX_UNCOMPRESSED_BYTES
+                tool.bind_attachment_operations(write if conversation_id else None, user.id)
+
+    @staticmethod
+    def _bind_code_executor_stored_files(tools: list[BaseTool], user_id: str, conversation_id: str | None) -> None:
+        """Give the Code Executor its stored-file reader (`stored_file_paths`); without a conversation it gets none."""
+        if not conversation_id:
+            return
+        from codemie.service.generated_files_reader import WorkspaceGeneratedFiles
+        from codemie_tools.data_management.code_executor.code_executor_tool import CodeExecutorTool
+
+        for tool in tools:
+            if isinstance(tool, CodeExecutorTool):
+                tool.generated_files = WorkspaceGeneratedFiles(conversation_id, user_id)
+
+    @staticmethod
+    def _append_stored_file_tool_if_needed(
+        tools: list[BaseTool], user_id: str, conversation_id: str | None
+    ) -> list[BaseTool]:
+        """Add the stored-file analysis tool when a conversation exists and the Jira tool is present.
+
+        Independent of the assistant's File Analysis toolkit, so a Jira assistant never downloads a file nothing
+        can read.
+        """
+        if not conversation_id:
+            return tools
+        from codemie.service.generated_files_reader import WorkspaceGeneratedFiles
+        from codemie_tools.core.project_management.jira.tools import GenericJiraIssueTool
+        from codemie_tools.file_analysis.stored_file_tool import StoredFileAnalysisTool
+
+        if not any(isinstance(tool, GenericJiraIssueTool) for tool in tools):
+            return tools
+        return [
+            *tools,
+            StoredFileAnalysisTool(
+                generated_files=WorkspaceGeneratedFiles(conversation_id, user_id),
+                max_uncompressed_bytes=config.JIRA_ATTACHMENT_MAX_UNCOMPRESSED_BYTES,
+            ),
+        ]
 
     @classmethod
     def _build_sharepoint_vision_model(cls, llm_model: str, request_uuid: str, project_name: str, user_id: str):

@@ -165,3 +165,18 @@ DOCX_TOOL = ToolMetadata(
     """,
     label="DOCX Processing Tool",
 )
+
+STORED_FILE_ANALYSIS_TOOL = ToolMetadata(
+    name="stored_file_analysis",
+    description="""
+    Use this tool to read a document that is stored in the conversation workspace, for example a Jira attachment
+    retrieved by the Jira tool. Pass the path exactly as the retrieval returned it (`workspace_path`, shaped
+    `attachments/<id>/<uuid>/<name>`); never build or shorten a path yourself.
+    Supported types: pptx, docx, xlsx, xlsb, pdf, csv. Returns bounded text: for workbooks the sheets, column headers
+    and cell values; for documents, slides and PDFs the text; for CSV the first 50 rows with every column.
+    Output cut short by the size limit says so.
+    For workbooks, `sheet_names` reads only the named sheets and `filter_values` keeps only rows that contain all the
+    given values. Other selection, such as columns or computed values, needs Code Executor.
+    """,
+    label="Stored File Analysis",
+)

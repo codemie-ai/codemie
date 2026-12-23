@@ -18,7 +18,7 @@ import functools
 import hashlib
 import mimetypes
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 from uuid import uuid4
@@ -51,6 +51,9 @@ from codemie.service.file_service.workspace_path_rules import (
     is_artifact_path,
     MAX_WORKSPACE_PATH_LENGTH,
     is_reserved_workspace_path,
+    STORED_FILE_SOURCE_KIND,
+    stored_file_digest,
+    stored_file_key,
     validate_relative_path,
 )
 from codemie.service.script_tool_calls.context import ScriptRunContext
@@ -81,6 +84,7 @@ from codemie.service.workspace_send.snapshot import (
 from codemie_tools.base.artifact_publishing import PublishContext
 from codemie_tools.base.file_object import FileObject
 from codemie_tools.base.execution_timing import SandboxRunReport, report_sandbox_run
+from codemie_tools.base.stored_file_types import read_raw_bytes
 from codemie_tools.data_management.code_executor.run_observer import SandboxRunObserver
 from codemie_tools.data_management.code_executor.job_bridge import new_job_bridge_options
 from codemie_tools.data_management.workspace.tools_vars import EXECUTE_WORKSPACE_SCRIPT_TOOL
@@ -750,6 +754,24 @@ class AgentWorkspaceService:
         saved_file.version += 1
         return saved_file
 
+    def stored_document_matcher(self, workspace_id: str) -> Callable[[str], bool]:
+        """Predicate telling whether a path of the workspace is a stored document (one query for any number of paths).
+
+        Decided by the persisted identity record, so ordinary files, also under ``attachments/``, are not matched.
+        """
+        keys = {owner.source_id for owner in self.repository.list_folder_owners(STORED_FILE_SOURCE_KIND, workspace_id)}
+        return lambda path: stored_file_key(path) in keys
+
+    def is_stored_document(self, workspace_id: str, file_path: str) -> bool:
+        return self.stored_document_matcher(workspace_id)(file_path)
+
+    def download_raw_bytes(self, workspace_id: str, file_path: str, user: User) -> bytes:
+        """The stored bytes of a file exactly as written, never decoded or newline-normalized by the storage backend."""
+        workspace = self.get_workspace(workspace_id, user)
+        workspace_file = self._get_workspace_file_or_raise(workspace, file_path)
+        self._refuse_if_refused(workspace_file)
+        return read_raw_bytes(self.file_repository, workspace_file.blob_name, workspace_file.blob_owner)
+
     def edit_file(
         self,
         workspace_id: str,
@@ -797,10 +819,21 @@ class AgentWorkspaceService:
         self._refuse_artifact(file_path)
         workspace = self.get_workspace(workspace_id, user)
         normalized_path = self._normalize_write_path(file_path)
+        row = self.repository.get_file(workspace.id, normalized_path)
         deleted = self.repository.soft_delete_file(workspace.id, normalized_path)
         if not deleted:
             return WorkspaceDeleteFileResponse(message=f"File '{normalized_path}' not found", deleted=False)
+        self._retire_stored_identity(workspace.id, normalized_path, row)
         return WorkspaceDeleteFileResponse(message=f"Deleted '{normalized_path}' successfully", deleted=True)
+
+    def _retire_stored_identity(self, workspace_id: str, normalized_path: str, deleted_row) -> None:
+        """Ends the retrieved-document identity when the user deletes that document, so its filename can take a
+        revision. A same-key file with other bytes is not the document and leaves the identity in place."""
+        key = stored_file_key(normalized_path)
+        owner = self.repository.get_folder_owner(workspace_id, STORED_FILE_SOURCE_KIND, key)
+        if owner is None or deleted_row is None or stored_file_digest(owner.folder) != deleted_row.checksum:
+            return
+        self.repository.release_folder_owner(workspace_id, STORED_FILE_SOURCE_KIND, key)
 
     def grep_files(
         self,
@@ -997,6 +1030,7 @@ class AgentWorkspaceService:
         self, workspace_id: str, execution_files: list[FileObject]
     ) -> list[WorkspaceFileItemResponse]:
         synced_files: list[WorkspaceFileItemResponse] = []
+        is_stored_document = self.stored_document_matcher(workspace_id)
 
         for execution_file in execution_files:
             try:
@@ -1005,6 +1039,9 @@ class AgentWorkspaceService:
                     continue
             except ValidationException as exc:
                 logger.warning(f"Skipping execution file with an invalid workspace name: {exc}")
+                continue
+            if is_stored_document(normalized_name):
+                logger.warning("Skipping execution file that would replace a retrieved document")
                 continue
             saved_file = self._upsert_workspace_file_content(
                 workspace_id, execution_file.name, execution_file.content or b""
@@ -1019,6 +1056,7 @@ class AgentWorkspaceService:
         normalized_path = self._normalize_write_path(file_path)
         binary_content = content.encode("utf-8") if isinstance(content, str) else content
         checksum = hashlib.sha256(binary_content).hexdigest()
+        self._refuse_stored_document_rewrite(workspace_id, normalized_path, checksum)
         mime_type = mime_type or self._guess_mime_type(normalized_path)
         blob_owner = self._get_blob_owner(workspace_id)
 
@@ -1302,6 +1340,18 @@ class AgentWorkspaceService:
         if source_for(row).can_write(row) and not self._sandbox_writes(workspace_id):
             return
         raise ValidationException(f"file_path is read-only in this workspace: {row.path!r}")
+
+    def _refuse_stored_document_rewrite(self, workspace_id: str, normalized_path: str, checksum: str) -> None:
+        """A path of a retrieved document accepts only the bytes it was retrieved with. Refused before the blob is
+        written, so the copy stays verifiable and a revision has to be saved under another name."""
+        key = stored_file_key(normalized_path)
+        owner = self.repository.get_folder_owner(workspace_id, STORED_FILE_SOURCE_KIND, key)
+        if owner is None or stored_file_digest(owner.folder) == checksum:
+            return
+        raise ValidationException(
+            f"file_path is a retrieved document and cannot be replaced: {normalized_path!r}. "
+            "Save the revision under a different name."
+        )
 
     @classmethod
     def _refuse_artifact(cls, file_path: str) -> None:
