@@ -109,16 +109,15 @@ def test_stored_size_reads_the_size_of_object_and_file_fingerprints():
     assert _stored_size((1, 2, 10, 0, 0)) == 10
 
 
-async def accepted_upload(processing, identity, body=b"<html><h1>original</h1></html>", filename="visual.html"):
-    """Upload and validate ``body`` as an HTML version; returns the service, owner, app and the version id."""
+async def upload_version(processing, owner, app, body, filename="visual.html"):
+    """Upload and validate ``body`` as an HTML version of ``app``; returns the app as it stands and the version id."""
     service, _, _, worker, _ = processing
-    owner = identity()
-    app = await service.create_app(owner, AppCreate(name="Download app", description="d", project="demo"), str(uuid4()))
+    current = await service.get_app(owner, app["id"])
     staged = await service.begin_version(
         owner,
         app["id"],
         VersionCreate(filename=filename, artifact_kind="html", byte_size=len(body)),
-        app["etag"],
+        current["etag"],
         str(uuid4()),
     )
 
@@ -135,7 +134,16 @@ async def accepted_upload(processing, identity, body=b"<html><h1>original</h1></
         str(uuid4()),
     )
     assert await worker.run_one()
-    return service, owner, await service.get_app(owner, app["id"]), staged["version_id"]
+    return await service.get_app(owner, app["id"]), staged["version_id"]
+
+
+async def accepted_upload(processing, identity, body=b"<html><h1>original</h1></html>", filename="visual.html"):
+    """Upload and validate ``body`` as an HTML version; returns the service, owner, app and the version id."""
+    service = processing[0]
+    owner = identity()
+    app = await service.create_app(owner, AppCreate(name="Download app", description="d", project="demo"), str(uuid4()))
+    shown, version_id = await upload_version(processing, owner, app, body, filename)
+    return service, owner, shown, version_id
 
 
 @pytest.mark.asyncio
@@ -626,3 +634,118 @@ def test_download_capacity_matches_the_agreed_limits_and_the_executor_counts_it(
     limits = ContentLimits()
     assert (limits.download_concurrency, limits.download_per_user, limits.download_queue_seconds) == (8, 2, 5.0)
     assert limits.total_concurrency + limits.download_concurrency <= OBJECT_THREADS
+
+
+# ---- per-person download grant: the grantee reads the live original only ----
+
+
+async def flag_download(processing, app, principal, flag=True):
+    """A by-name READ grant for ``principal`` carrying the per-person download flag."""
+    from codemie.core.ability import Action
+    from codemie.rest_api.models.permission import Permission, PrincipalType, ResourceType
+
+    async with processing[1].sessions() as session, session.begin():
+        await session.execute(
+            Permission.__table__.insert().values(
+                id=str(uuid4()),
+                resource_type=ResourceType.HOSTED_APPLICATION,
+                resource_id=UUID(str(app["id"])),
+                principal_type=PrincipalType.USER,
+                principal_id=principal,
+                permission_level=Action.READ,
+                grant_source="name",
+                can_download=flag,
+            )
+        )
+
+
+async def live_app(processing, identity, body=b"<html>grantee</html>", filename="deck.html"):
+    service, owner, app, version_id = await accepted_upload(processing, identity, body, filename)
+    await service.activate_version(
+        owner, app["id"], VersionSelection(version_id=UUID(str(version_id))), app["etag"], str(uuid4())
+    )
+    return service, owner, await service.get_app(owner, app["id"]), UUID(str(version_id))
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_grantee_downloads_the_live_original_with_its_file_name(processing, identity):
+    body = b"<html>grantee</html>"
+    service, _, app, _ = await live_app(processing, identity, body, "deck.html")
+    await flag_download(processing, app, "viewer")
+    result, data = await opened(service, identity("viewer"), app, None)
+    assert data == body and result.filename == "deck.html" and result.kind == "html"
+
+
+@pytest.mark.asyncio
+async def test_a_flagged_grantee_gets_the_new_live_version_after_a_version_change(processing, identity):
+    service, owner, app, _ = await live_app(processing, identity, b"<html>one</html>")
+    await flag_download(processing, app, "viewer")
+    grantee = identity("viewer")
+    assert (await opened(service, grantee, app, None))[1] == b"<html>one</html>"
+    shown, second = await upload_version(processing, owner, app, b"<html>two</html>", "deck-2.html")
+    await service.activate_version(
+        owner, app["id"], VersionSelection(version_id=UUID(str(second))), shown["etag"], str(uuid4())
+    )
+    result, data = await opened(service, grantee, app, None)
+    assert data == b"<html>two</html>" and result.filename == "deck-2.html"
+
+
+@pytest.mark.asyncio
+async def test_a_grantee_is_refused_a_named_version_even_the_live_one(processing, identity):
+    service, _, app, live_id = await live_app(processing, identity)
+    await flag_download(processing, app, "viewer")
+    for target in (live_id, uuid4()):
+        with pytest.raises(HostedApplicationError) as refused:
+            await service.open_original(identity("viewer"), app["id"], target)
+        assert (refused.value.code, refused.value.status) == ("NOT_FOUND", 404)
+
+
+@pytest.mark.asyncio
+async def test_a_grantee_without_the_flag_is_refused(processing, identity):
+    service, _, app, _ = await live_app(processing, identity)
+    await flag_download(processing, app, "viewer", flag=False)
+    with pytest.raises(HostedApplicationError) as refused:
+        await service.open_original(identity("viewer"), app["id"], None)
+    assert (refused.value.code, refused.value.status) == ("NOT_FOUND", 404)
+
+
+@pytest.mark.asyncio
+async def test_a_grantee_is_refused_while_the_app_is_suspended(processing, identity):
+    from sqlalchemy import update
+
+    from codemie.rest_api.models.hosted_application import HostedApplications as App
+
+    service, _, app, _ = await live_app(processing, identity)
+    await flag_download(processing, app, "viewer")
+    async with processing[1].sessions() as session, session.begin():
+        await session.execute(update(App).where(App.id == UUID(str(app["id"]))).values(security_state="suspended"))
+    with pytest.raises(HostedApplicationError) as refused:
+        await service.open_original(identity("viewer"), app["id"], None)
+    assert (refused.value.code, refused.value.status) == ("NOT_FOUND", 404)
+
+
+@pytest.mark.asyncio
+async def test_a_grantee_gets_the_same_refusals_as_a_manager_once_the_app_resolves(processing, identity):
+    from sqlalchemy import update
+
+    from codemie.rest_api.models.hosted_application import HostedApplicationVersions as Version
+
+    service, owner, app, live_id = await live_app(processing, identity)
+    await flag_download(processing, app, "viewer")
+    async with processing[1].sessions() as session, session.begin():
+        await session.execute(update(Version).where(Version.id == live_id).values(security_state="blocked"))
+    codes = []
+    for who in (owner, identity("viewer")):
+        with pytest.raises(HostedApplicationError) as refused:
+            await service.open_original(who, app["id"], None)
+        codes.append((refused.value.code, refused.value.status))
+    assert codes == [("VERSION_NOT_DOWNLOADABLE", 404)] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_grantee_of_an_app_with_no_live_version_gets_no_live_version(processing, identity):
+    service, _, app, _ = await accepted_upload(processing, identity)
+    await flag_download(processing, app, "viewer")
+    with pytest.raises(HostedApplicationError) as refused:
+        await service.open_original(identity("viewer"), app["id"], None)
+    assert (refused.value.code, refused.value.status) == ("NO_LIVE_VERSION", 404)

@@ -41,6 +41,7 @@ def app_projection(  # noqa: PLR0913 - categories and usage join a signature tha
     category_names=None,
     unique_users_count=None,
     can_download_live=False,
+    download_grantee=False,
 ):
     """The app as ``user`` (a ``platform_user`` copy) sees it; clients derive capabilities from ``user_abilities``.
 
@@ -79,6 +80,9 @@ def app_projection(  # noqa: PLR0913 - categories and usage join a signature tha
         # Distinct users who opened the published app; None while it is not published.
         "unique_users_count": unique_users_count,
     }
+    if download_grantee and not manager and not access.is_suspended(app):
+        # A person allowed to download the live original: the one manager-only flag they get, and nothing else.
+        result["can_download_live"] = can_download_live
     if manager:
         result.update(
             {

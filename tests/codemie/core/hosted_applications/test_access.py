@@ -411,7 +411,7 @@ def test_manageable_has_no_grant_term():
         assert "permissions" not in _sql(access.manageable(APPS, sa.literal("u-outsider"), action))
 
 
-def _grant(connection, app_id, user_id, level=Action.READ):
+def _grant(connection, app_id, user_id, level=Action.READ, can_download=False):
     connection.execute(
         PERMISSIONS.insert().values(
             id=str(uuid4()),
@@ -420,6 +420,7 @@ def _grant(connection, app_id, user_id, level=Action.READ):
             principal_type=PrincipalType.USER,
             principal_id=user_id,
             permission_level=level,
+            can_download=can_download,
         )
     )
 
@@ -668,3 +669,44 @@ def test_access_module_imports_only_the_shared_tables_and_no_import_hides_in_a_f
         "codemie.rest_api.models.user_management",
         "codemie.rest_api.security.user",  # TYPE_CHECKING only
     }
+
+
+def test_download_grantee_admits_only_a_flagged_grantee_of_a_clear_app(engine):
+    with engine.begin() as connection:
+        app_id = seed_app(connection, "u-creator")
+        flagged = access.download_grantee(APPS, sa.literal("u-outsider"))
+        assert not _matches(connection, app_id, flagged)
+        _grant(connection, app_id, "u-outsider")
+        assert not _matches(connection, app_id, flagged), "a view-only grant does not download"
+        connection.execute(PERMISSIONS.update().values(can_download=True))
+        assert _matches(connection, app_id, flagged)
+        for stranger in ("u-member", "u-creator", "u-padmin", "u-admin"):
+            assert not _matches(connection, app_id, access.download_grantee(APPS, sa.literal(stranger))), stranger
+
+
+def test_download_grantee_ignores_a_flag_on_another_app_or_a_link_grant(engine):
+    with engine.begin() as connection:
+        app_id, other = seed_app(connection, "u-creator"), seed_app(connection, "u-creator")
+        _grant(connection, other, "u-outsider", can_download=True)
+        assert not _matches(connection, app_id, access.download_grantee(APPS, sa.literal("u-outsider")))
+        _grant(connection, app_id, "u-outsider", can_download=False)
+        assert not _matches(connection, app_id, access.download_grantee(APPS, sa.literal("u-outsider")))
+
+
+def test_download_grantee_fails_for_a_suspended_app_and_ineligible_users(engine):
+    with engine.begin() as connection:
+        suspended = seed_app(connection, "u-creator", security_state="suspended")
+        clear = seed_app(connection, "u-creator")
+        for app_id in (suspended, clear):
+            _grant(connection, app_id, "u-outsider", can_download=True)
+            _grant(connection, app_id, "u-ext", can_download=True)
+        assert not _matches(connection, suspended, access.download_grantee(APPS, sa.literal("u-outsider")))
+        assert _matches(connection, clear, access.download_grantee(APPS, sa.literal("u-outsider")))
+        assert not _matches(connection, clear, access.download_grantee(APPS, sa.literal("u-ext")))
+
+
+def test_download_grantee_never_reads_the_manager_or_viewer_terms():
+    text = _sql(access.download_grantee(APPS, sa.literal("u-outsider")))
+    assert "user_projects" not in text
+    assert "is_global" not in text
+    assert "created_by" not in text

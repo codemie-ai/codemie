@@ -71,7 +71,7 @@ from codemie.service.hosted_applications.categories import (
     require_existing,
 )
 from codemie.service.hosted_applications.projections import app_projection, can_manage
-from codemie.service.hosted_applications import grant_descriptor
+from codemie.service.hosted_applications import download_grants, grant_descriptor
 from codemie.service.permission import named_grant_service, share_link_service
 from codemie.service.user_preferences_service import UserPreferencesService
 
@@ -94,7 +94,7 @@ MAX_FILTER_TEXT = 200
 INVALID_FILTERS_MESSAGE = "Invalid application filters"
 
 UserPayload = dict[str, str | None]
-SharedWith = dict[str, list[UserPayload]]
+SharedWith = dict[str, list[dict[str, str | bool | None]]]
 ShareLinkPayload = dict[str, dict[str, str | None] | None]
 
 
@@ -444,12 +444,8 @@ class HostedApplicationCatalog(
         )
         if unique_users is None:
             unique_users = await self._unique_users(tx, [app])
-        manageable_apps = [app] if can_manage(app, user, grants) else []
-        live_downloadable = (
-            tx.live_downloadable
-            if hasattr(tx, "live_downloadable")
-            else await self._live_downloadable(tx, manageable_apps)
-        )
+        managed = can_manage(app, user, grants)
+        download_granted, live_downloadable = await self._download_state(tx, user, app, managed)
         created_by = app.created_by
         return app_projection(
             app,
@@ -461,7 +457,20 @@ class HostedApplicationCatalog(
             category_names=category_names,
             unique_users_count=unique_users.get(app.id),
             can_download_live=app.id in live_downloadable,
+            download_grantee=app.id in download_granted,
         )
+
+    async def _download_state(self, tx, user, app, managed):
+        if hasattr(tx, "download_granted"):
+            download_granted = tx.download_granted
+        elif managed:
+            download_granted = set()
+        else:
+            download_granted = await tx.download_granted_ids(user, [app.id])
+        if hasattr(tx, "live_downloadable"):
+            return download_granted, tx.live_downloadable
+        downloadable_apps = [app] if managed or app.id in download_granted else []
+        return download_granted, await self._live_downloadable(tx, downloadable_apps)
 
     async def _unique_users(self, tx, apps):
         """Distinct-user counts of the published apps among ``apps`` in one query; unpublished apps are absent."""
@@ -775,7 +784,10 @@ class HostedApplicationCatalog(
             [(app, app.selected_version_id if app.id in managed else app.active_version_id) for app in apps],
         )
         tx.covered = await self._covered(tx, apps)
-        tx.live_downloadable = await self._live_downloadable(tx, [app for app in apps if app.id in managed])
+        tx.download_granted = await tx.download_granted_ids(user, [app.id for app in apps if app.id not in managed])
+        tx.live_downloadable = await self._live_downloadable(
+            tx, [app for app in apps if app.id in managed or app.id in tx.download_granted]
+        )
         tx.category_names = await categories_by_id(tx.session, [i for app in apps for i in app.categories])
         unique_users = await self._unique_users(tx, apps)
         return [await self._project(tx, app, user, unique_users) for app in apps]
@@ -832,6 +844,37 @@ class HostedApplicationCatalog(
                 project=app.project,
                 user_ids=user_ids,
             )
+            return await self._shared_with(tx, app)
+
+    async def allow_download(self, identity: HostedActor, app_id: UUID | str, user_ids: list[str]) -> SharedWith:
+        """Allow ``user_ids`` to download the live original (sharing managers); returns the shared-with list.
+
+        A person without a grant is first shared with by name. A suspended app refuses (``APP_SUSPENDED``) through
+        the shared ``agrant``; an already allowed person writes no event.
+        """
+        async with self.repository.transaction(*identity, write=True) as tx:
+            app = await self._sharing_app(tx, identity, app_id, lock=True)
+            creator_id = app.created_by.id
+            if identity.user.id != creator_id and creator_id in user_ids:
+                raise HostedApplicationError("CREATOR_ALREADY_HAS_ACCESS", "The app's creator already has access", 400)
+            owner = await self._platform_user(tx, identity.user)
+            await named_grant_service.agrant(
+                tx.session,
+                resource_type=ResourceType.HOSTED_APPLICATION,
+                resource=app,
+                owner=owner,
+                project=app.project,
+                user_ids=user_ids,
+            )
+            await download_grants.set_flag(tx.session, app, owner, user_ids, True)
+            return await self._shared_with(tx, app)
+
+    async def stop_download(self, identity: HostedActor, app_id: UUID | str, user_ids: list[str]) -> SharedWith:
+        """Stop ``user_ids`` downloading (sharing managers, allowed while suspended); their view access stays."""
+        async with self.repository.transaction(*identity, write=True) as tx:
+            app = await self._sharing_app(tx, identity, app_id, lock=True)
+            owner = await self._platform_user(tx, identity.user)
+            await download_grants.set_flag(tx.session, app, owner, user_ids, False)
             return await self._shared_with(tx, app)
 
     @staticmethod
@@ -913,7 +956,8 @@ class HostedApplicationCatalog(
     @staticmethod
     async def _shared_with(tx: HostedTransaction, app: App) -> SharedWith:
         listed = await named_grant_service.alist_shared_with(tx.session, ResourceType.HOSTED_APPLICATION, app.id)
-        return {"shared_with": listed}
+        allowed = await download_grants.allowed_ids(tx.session, app.id)
+        return {"shared_with": [{**person, "can_download": person["id"] in allowed} for person in listed]}
 
     async def deletion_status(self, identity, app_id):
         async with self.repository.transaction(*identity) as tx:

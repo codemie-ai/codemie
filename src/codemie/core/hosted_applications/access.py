@@ -29,7 +29,7 @@ from codemie.configs import config
 from codemie.core.hosted_applications.errors import HostedApplicationError
 
 from codemie.core.ability import Action, preloaded_grant_covers
-from codemie.rest_api.models.permission import ResourceType, grant_exists
+from codemie.rest_api.models.permission import Permission, PrincipalType, ResourceType, grant_exists
 from codemie.rest_api.models.user_management import UserDB, UserProject, eligible_internal_user
 
 if TYPE_CHECKING:
@@ -214,6 +214,33 @@ def sharing_manager(apps: Any, user_id_expr: Any) -> Any:
 
 def _grant(apps: Any, user_id_expr: Any, action: Action) -> Any:
     return grant_exists(ResourceType.HOSTED_APPLICATION, apps.c.id, user_id_expr, action, recipient=grant_recipient)
+
+
+LINK_GRANT_SOURCE = "link"  # named_grant_service.GRANT_SOURCE_LINK; a link row never carries the download flag
+
+
+def download_grantee(apps: Any, user_id_expr: Any) -> Any:
+    """Eligible user whom a manager allowed to download the live original of a not-suspended app.
+
+    The stored per-person flag (``permissions.can_download``) on the user's own named grant (any row that did not
+    come from a share link; older rows have no source and are named grants). It never joins
+    ``manageable``, ``sharing_manager`` or ``MANAGER_GRANT_ACTIONS``: the flag grants one download path and no
+    management, and a suspended app admits no grantee.
+    """
+    grant = (
+        sa.select(Permission.id)
+        .join(UserDB, UserDB.id == Permission.principal_id)
+        .where(
+            Permission.principal_type == PrincipalType.USER,
+            Permission.resource_type == ResourceType.HOSTED_APPLICATION,
+            Permission.resource_id == apps.c.id,
+            Permission.principal_id == user_id_expr,
+            Permission.can_download.is_(True),
+            Permission.grant_source.is_distinct_from(LINK_GRANT_SOURCE),
+            grant_recipient(UserDB),
+        )
+    )
+    return sa.and_(apps.c.security_state != SECURITY_SUSPENDED, sa.exists(grant))
 
 
 def _viewer(apps: Any, user_id_expr: Any) -> Any:

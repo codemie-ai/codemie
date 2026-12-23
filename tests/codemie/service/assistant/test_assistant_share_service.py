@@ -423,3 +423,15 @@ def test_search_sharable_users_for_owner_limits_in_sql():
     # The assistant recipient rule (eligible internal users) is the SQL condition: externals are never offered.
     condition = mock_repo.aquery_active_users.await_args.kwargs["condition"]
     assert "user_type" in str(condition) and config.EXTERNAL_USER_TYPE in condition.compile().params.values()
+
+
+def test_assistant_grant_event_and_rows_stay_free_of_the_hosted_download_flag():
+    """EPMCDME-17244 AC10: the grant event keeps its keys and no assistant payload gains a download field."""
+    with (
+        _env([_assistant()], [_user_row("uid-1")], [_upserted("uid-1")]) as (session, _),
+        patch.object(AssistantShareService, "list_shared_with", return_value=[]),
+    ):
+        AssistantShareService.grant(_owner(), _assistant(), ["uid-1"])
+    event = session.added[0]
+    assert event.event_type == AssistantEvent.GRANT_ADDED
+    assert not any("download" in key for key in event.attributes)

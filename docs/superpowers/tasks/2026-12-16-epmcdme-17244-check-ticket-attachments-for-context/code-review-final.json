@@ -1,0 +1,258 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up checked by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen; fix set CR-001 CR-002 CR-004 CR-005"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up checked by user"
+    }
+  ],
+  "reviewed_head": "3dade4ec982c401f7888c970741090d8590f830f",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All lenses and standards ran; one blocking finding: the new permission-changing download-access routes lack router tests. 4 advisory findings (inside the total of 5) and 8 dismissed as noise; nothing deferred.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "security",
+    "auth",
+    "migration",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/hosted_applications.py",
+      "line": 367,
+      "title": "New download-access routes have no router tests",
+      "problem": "POST and DELETE /hosted-applications/{app_id}/download-access have no router-level test: wiring, body bounds and the browser-shaped-write refusal are unasserted, unlike the sibling /share routes. Service tests call catalog directly and are Postgres-gated.",
+      "impact": "Swapping allow_download and stop_download, dropping Depends(mutation) from one route, or loosening DownloadUsersRequest would ship unnoticed on a permission-changing endpoint; the OpenAPI baseline pins only path and schema shape.",
+      "recommendation": "In test_hosted_applications_router.py add download-access cases mirroring the /share ones: correct catalog method called with (app_id, ['u-2']); empty, over-100 and extra-key bodies return 422 without awaiting the catalog; a browser-shaped write is refused; add a 'download-access' entry to the guarded-write table.",
+      "status": "fixed",
+      "fix": {
+        "change": "Router tests for POST/DELETE download-access: method wiring, body bounds, browser-shaped refusal, mutation guard, CLI-SSO table entry",
+        "test": "tests/codemie/rest_api/routers/test_hosted_applications_router.py (download_catalog cases)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/models/permission.py",
+      "line": 121,
+      "title": "Shared Permission schema gains hosted-only flag",
+      "problem": "can_download is a field on the shared Permission model, so the public Permission OpenAPI schema now carries it for assistant/datasource consumers.",
+      "impact": "Additive field defaulting to false; clients ignoring unknown fields are unaffected. Reachability of any assistant response serializing Permission was not confirmed.",
+      "recommendation": "Exclude can_download from non-hosted Permission response models if assistant payloads must stay byte-identical.",
+      "status": "fixed",
+      "fix": {
+        "change": "POST /v1/permissions drops can_download from its response (response_model_exclude); OpenAPI schema of Permission still lists the field, so baseline unchanged",
+        "test": "tests/codemie/rest_api/routers/test_permission.py::test_create_permission_response_omits_the_hosted_download_flag"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/hosted_applications/download_grants.py",
+      "line": 39,
+      "title": "Is grant.removed enough for AC5 on removal?",
+      "problem": "Removing a person who held download writes only the existing grant.removed event, with no download.stopped event.",
+      "impact": "If AC5 requires download-access changes to be logged distinctly on removal, the activity log lacks that entry; the removal itself is still recorded.",
+      "recommendation": "Confirm with the product owner that grant.removed satisfies AC5 for removed people; otherwise also emit download.stopped on unshare.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/download_grants.py",
+      "line": 78,
+      "title": "Flag writes and reads ignore grant_source",
+      "problem": "set_flag and access.download_grantee match any USER row for the app, not only grant_source='name'. A link-sourced row with the flag set would admit a download.",
+      "impact": "Narrow trigger: allow_download runs agrant first, which likely rewrites the row as a named grant, so a link-sourced flagged row is unlikely; reachability unconfirmed.",
+      "recommendation": "Add table.c.grant_source == 'name' to set_flag and the equivalent condition to download_grantee.",
+      "status": "fixed",
+      "fix": {
+        "change": "set_flag and download_grantee skip share-link rows (grant_source IS DISTINCT FROM 'link'); legacy NULL-source named grants still count",
+        "test": "tests/codemie/service/hosted_applications/test_download_grant_source.py"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/external/alembic/versions/a7d3c5e19b24_permissions_can_download.py",
+      "line": 35,
+      "title": "Migration silently no-ops off search path",
+      "problem": "The upgrade adds can_download only if to_regclass('permissions') resolves; otherwise nothing happens while the ORM Permission model always selects the column. New code before the migration also breaks all Permission queries.",
+      "impact": "Only when permissions lives outside the search path or deploy order is wrong; the same guard pattern exists in migration f8d24a6c0b17, so it is consistent with the repo.",
+      "recommendation": "Run the migration before new pods take traffic; optionally raise when the table is absent outside isolated test schemas.",
+      "status": "fixed",
+      "fix": {
+        "change": "Migration emits a NOTICE when permissions is off the search path; deploy-order note added to its docstring",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: sharer grants download to a named person",
+      "status": "pass",
+      "notes": "allow_download then set_flag; downloads fallback"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: new live version downloaded without new grant",
+      "status": "pass",
+      "notes": "flag on grant row"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: stop/remove apply at once; suspended rules",
+      "status": "pass",
+      "notes": "stop and unshare in-transaction"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: shared-with list shows download flag",
+      "status": "pass",
+      "notes": "_shared_with adds can_download"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: every download access change recorded",
+      "status": "pass",
+      "notes": "download.allowed/stopped events; removal via grant.removed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: server says whether Download may be shown",
+      "status": "pass",
+      "notes": "can_download_live projection"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7 (neg): grantee refusals match manager reasons",
+      "status": "pass",
+      "notes": "bare 404 for named version/suspended"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8 (neg): no access gets plain not found",
+      "status": "pass",
+      "notes": "download_granted_app 404"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9 (neg): non-sharers cannot change download",
+      "status": "pass",
+      "notes": "_sharing_app gate"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10 (neg): assistant sharing unchanged",
+      "status": "pass",
+      "notes": "Permission schema gains can_download"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11 (neg): managers download unchanged",
+      "status": "pass",
+      "notes": "managed_app tried first"
+    },
+    {
+      "kind": "spec",
+      "item": "D1-D5 and constraints (docs, OpenAPI baseline, single repo)",
+      "status": "pass",
+      "notes": "all satisfied per acceptance lens"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 9 subjects in the range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new concern placed in new module download_grants.py; migration carries license header; typed signatures"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "no security-practices guide in the repo; no concrete security issue observed"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All lenses and standards ran; one blocking finding: the new permission-changing download-access routes lack router tests. 4 advisory findings (inside the total of 5) and 8 dismissed as noise; nothing deferred.",
+    "confidence": "high",
+    "risk_flags": [
+      "security",
+      "auth",
+      "migration",
+      "public-api"
+    ]
+  }
+}

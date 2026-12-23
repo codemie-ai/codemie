@@ -168,3 +168,28 @@ def test_unique_users_count_is_always_present_and_passes_through():
     app, user = make_app(shared=True), make_user("member")
     assert project(app, user)["unique_users_count"] is None
     assert project(app, user, unique_users_count=7)["unique_users_count"] == 7
+
+
+def test_a_download_grantee_gets_can_download_live_but_no_manager_field():
+    member, version = make_user("outsider"), uuid4()
+    result = project(make_app(), member, active=version, download_grantee=True, can_download_live=True)
+    assert result["can_download_live"] is True
+    assert MANAGER_ONLY.isdisjoint(result)
+    assert result["user_abilities"] == []
+
+
+def test_a_download_grantees_flag_is_false_without_a_stored_original_and_absent_while_suspended():
+    member = make_user("outsider")
+    assert project(make_app(), member, download_grantee=True)["can_download_live"] is False
+    suspended = project(make_app(security_state="suspended"), member, download_grantee=True, can_download_live=True)
+    assert "can_download_live" not in suspended
+
+
+def test_a_viewer_who_was_not_allowed_to_download_has_no_can_download_live():
+    result = project(make_app(shared=True), make_user("member"), can_download_live=True)
+    assert "can_download_live" not in result
+
+
+def test_the_manager_projection_ignores_the_grantee_flag():
+    app = make_app(shared=True)
+    assert project(app, make_user("creator"), download_grantee=True)["can_download_live"] is False

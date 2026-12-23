@@ -37,6 +37,12 @@ class ShareUsersRequest(RequestModel):
     user_ids: list[StrictStr] = Field(min_length=1, max_length=100)
 
 
+class DownloadUsersRequest(RequestModel):
+    """People whose download of the live original a manager allows or stops; nothing but ids is accepted."""
+
+    user_ids: list[StrictStr] = Field(min_length=1, max_length=100)
+
+
 class ShareLinkOpenRequest(RequestModel):
     """The opaque share-link token, carried in the body so it never appears in a path or log."""
 

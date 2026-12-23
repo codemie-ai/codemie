@@ -53,6 +53,9 @@ def build_resolve_statement() -> sa.Select:
     )
 
 
+EVENT_DOWNLOAD_ALLOWED = "hosted_application.download.allowed"
+EVENT_DOWNLOAD_STOPPED = "hosted_application.download.stopped"
+
 MANAGERS_ONLY = (
     "Only the app's managers (its creator, admins of its project, platform admins and maintainers) "
     "can share it or manage its access"

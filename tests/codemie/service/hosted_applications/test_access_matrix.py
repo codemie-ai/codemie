@@ -43,7 +43,7 @@ from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.identity import VerifiedIdentityContext
 from codemie.core.hosted_applications.protocol import etag
 from codemie.core.hosted_applications.settings import HostedSettings, IdentityAuthority
-from codemie.repository.hosted_applications.repository import as_uuid, not_found
+from codemie.repository.hosted_applications.repository import HostedTransaction, as_uuid, not_found
 from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.hosted_application import (
     HostedApplicationOperations as Operation,
@@ -147,6 +147,8 @@ class FakeTx:
         if app is None:
             raise not_found()
         return app
+
+    download_granted_ids = HostedTransaction.download_granted_ids
 
 
 class FakeRepository:

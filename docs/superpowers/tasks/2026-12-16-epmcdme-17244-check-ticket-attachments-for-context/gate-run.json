@@ -1,0 +1,17 @@
+{"schema":1,"branch":"EPMCDME-17244_grant-hosted-apps-download-per-person","head":"3dade4ec982c401f7888c970741090d8590f830f","runner":"poetry","started_at":"2026-12-16T19:50:00Z","completed_at":"2026-12-16T20:12:00Z","status":"BLOCKED","drift_detected":false,
+"gates":[
+{"id":"lint","source":"guide","status":"PASS","duration_ms":7076,"command":"make ruff","exit_code":0,"notes":"includes lint-imports (3 kept); no files changed"},
+{"id":"build","source":"guide","status":"PASS","duration_ms":25426,"command":"make build","exit_code":0},
+{"id":"license-check","source":"guide","status":"PASS","duration_ms":2937,"command":"make license-check","exit_code":0},
+{"id":"gitleaks","source":"guide","status":"PASS","duration_ms":76955,"command":"make gitleaks","exit_code":0,"notes":"verbatim command fails under Git Bash on Windows (path mangling of ./:/workspace, exit 2); ran with MSYS_NO_PATHCONV=1 prefix: no leaks found"},
+{"id":"unit","source":"guide","status":"FAIL","duration_ms":838658,"command":"make test","exit_code":2,"notes":"430 failed, 439 errors, 48396 passed, 1567 skipped. Failures are Windows environment issues (fcntl and jsonpath_ng missing, cp1252 read_text decode errors, etc.). No failing test attributable to the change found: re-running changed-area tests that can run on Windows with PYTHONUTF8=1 (test_access.py, tests/codemie/service/permission, test_permission.py, test_assistant_share_service.py) gave 398 passed, 6 skipped. tests/codemie/service/hosted_applications/* and routers/test_hosted_applications_router.py cannot be collected on Windows (fcntl, jsonpath_ng) and remain unverified."},
+{"id":"postgres-tests","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make test-pg","notes":"HOSTED_TEST_DATABASE_URL unset and hosted PG-backed tests cannot run on Windows (fcntl); migration a7d3c5e19b24 is unverified on PostgreSQL"},
+{"id":"acs-tests","source":"guide","status":"SKIPPED","duration_ms":0,"command":"make test-acs","notes":"not run: PostgreSQL 17 server/Windows constraints; migration changed so it is owed"},
+{"id":"test-harness","source":"guide","status":"SKIPPED","deferred_to":"feature-verification","notes":"needs the running app"},
+{"id":"coverage","source":"guide","status":"N/A","notes":"not requested"},
+{"id":"sonar-local","source":"guide","status":"N/A","notes":"Sonar credentials/network not available"},
+{"id":"verify","source":"guide","status":"N/A","notes":"union of gates already run individually"},
+{"id":"ci-pre-ci-guard","source":"ci","status":"N/A","notes":".gitlab-ci.yml only waits on external contexts (ci-pipeline, compliance-report); nothing runnable locally"},
+{"id":"pre-push-sonar","source":"hook","status":"N/A","notes":"pre-push runs pytest + sonar-local; covered by unit gate, sonar unavailable"}
+],
+"failures":{"unit":"make test: = 430 failed, 48396 passed, 1567 skipped, 6 xfailed, 495 warnings, 439 errors in 810.31s. Representative causes: ModuleNotFoundError fcntl / jsonpath_ng; UnicodeDecodeError cp1252 in Path.read_text (e.g. test_access.py::test_no_hosted_service_reads_app_security_state_outside_the_access_module, passes with PYTHONUTF8=1)."}}

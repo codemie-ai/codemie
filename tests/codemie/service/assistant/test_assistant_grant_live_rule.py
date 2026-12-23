@@ -42,7 +42,7 @@ def _jsonb_as_json(type_, compiler, **kw):
 PERMISSIONS = sa.Table(
     Permission.__table__.name,
     sa.MetaData(),
-    *[sa.Column(c.name, c.type, primary_key=c.primary_key, nullable=c.nullable) for c in Permission.__table__.columns],
+    *[column._copy() for column in Permission.__table__.columns],
 )
 
 

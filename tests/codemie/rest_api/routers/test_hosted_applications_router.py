@@ -184,6 +184,12 @@ CLI_WRITES = {
     "create": ("create_app", "/v1/hosted-applications", APP_BODY, 201),
     # A route the ticket does not name.
     "share": ("share", f"/v1/hosted-applications/{uuid4()}/share", {"user_ids": ["user-2"]}, 200),
+    "download-access": (
+        "allow_download",
+        f"/v1/hosted-applications/{uuid4()}/download-access",
+        {"user_ids": ["user-2"]},
+        200,
+    ),
 }
 
 
@@ -777,6 +783,65 @@ def test_share_and_unshare_pass_the_ids_to_the_catalog_and_return_the_grantees(c
     )
     assert deleted.status_code == 200 and deleted.json() == {"shared_with": []}
     assert share_catalog["unshare"].await_args.args[1:] == (app_id, ["u-2"])
+
+
+@pytest.fixture
+def download_catalog(client, signed_in):
+    calls = {
+        name: AsyncMock(return_value={"shared_with": [{"id": "u-2", "can_download": name == "allow_download"}]})
+        for name in ("allow_download", "stop_download")
+    }
+    APP.state.hosted_applications = runtime(catalog=SimpleNamespace(**calls))
+    return calls
+
+
+@pytest.mark.parametrize("method", ["post", "delete"])
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"user_ids": []},
+        {"user_ids": [f"u-{index}" for index in range(101)]},
+        {"user_ids": ["u-2"], "permission_level": "WRITE"},
+        {},
+    ],
+)
+def test_download_access_bodies_are_bounded_and_closed(client, download_catalog, method, body):
+    url = f"/v1/hosted-applications/{uuid4()}/download-access"
+    response = client.request(method, url, json=body, headers=share_headers())
+    assert response.status_code == 422
+    assert all(call.await_count == 0 for call in download_catalog.values())
+
+
+def test_download_access_routes_call_the_matching_catalog_method(client, download_catalog):
+    app_id = uuid4()
+    url = f"/v1/hosted-applications/{app_id}/download-access"
+    posted = client.post(url, json={"user_ids": ["u-2"]}, headers=share_headers())
+    assert posted.status_code == 200 and posted.json()["shared_with"][0]["can_download"] is True
+    assert download_catalog["allow_download"].await_args.args[1:] == (app_id, ["u-2"])
+    assert download_catalog["stop_download"].await_count == 0
+    deleted = client.request("DELETE", url, json={"user_ids": ["u-2"]}, headers=share_headers())
+    assert deleted.status_code == 200
+    assert download_catalog["stop_download"].await_args.args[1:] == (app_id, ["u-2"])
+    assert download_catalog["allow_download"].await_count == 1
+
+
+@pytest.mark.parametrize("method", ["post", "delete"])
+@pytest.mark.parametrize("origin", ["https://attacker.example", "https://v-" + "a" * 32 + ".content.net"])
+def test_browser_shaped_writes_refused_on_download_access(client, download_catalog, method, origin):
+    sign_in()
+    headers = {**CLI_SSO, "Origin": origin, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "cors"}
+    url = f"/v1/hosted-applications/{uuid4()}/download-access"
+    response = client.request(method, url, json={"user_ids": ["user-2"]}, headers=headers)
+    assert response.status_code == 403 and hosted(response)["code"] == "CSRF_REJECTED"
+    assert all(call.await_count == 0 for call in download_catalog.values())
+
+
+@pytest.mark.parametrize("method", ["post", "delete"])
+def test_download_access_writes_need_the_mutation_guard(client, download_catalog, method):
+    url = f"/v1/hosted-applications/{uuid4()}/download-access"
+    response = client.request(method, url, content=b'{"user_ids": ["u-2"]}', headers={"Authorization": "Bearer token"})
+    assert response.status_code == 415
+    assert all(call.await_count == 0 for call in download_catalog.values())
 
 
 def test_shared_with_and_sharable_users_answer_a_sharing_manager(client, share_catalog):

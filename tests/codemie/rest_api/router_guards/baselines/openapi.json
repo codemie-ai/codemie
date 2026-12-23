@@ -12081,6 +12081,26 @@
         "title": "DomainFilterEntry",
         "type": "object"
       },
+      "DownloadUsersRequest": {
+        "additionalProperties": false,
+        "description": "People whose download of the live original a manager allows or stops; nothing but ids is accepted.",
+        "properties": {
+          "user_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "User Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "user_ids"
+        ],
+        "title": "DownloadUsersRequest",
+        "type": "object"
+      },
       "DynamicConfigCreateRequest": {
         "description": "Request model for creating a new dynamic configuration",
         "properties": {
@@ -25058,6 +25078,12 @@
       "Permission": {
         "description": "Model for storing permissions for resources, e.x. datasources or assistants",
         "properties": {
+          "can_download": {
+            "default": false,
+            "description": "Hosted application grantee may download the live original; false for every other row",
+            "title": "Can Download",
+            "type": "boolean"
+          },
           "created_by": {
             "anyOf": [
               {
@@ -78184,6 +78210,124 @@
           }
         ],
         "summary": "Deletion Status",
+        "tags": [
+          "Hosted applications"
+        ]
+      }
+    },
+    "/v1/hosted-applications/{app_id}/download-access": {
+      "delete": {
+        "description": "Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.\n\nStop the listed users downloading the app; they keep view access.",
+        "operationId": "stop_download_v1_hosted_applications__app_id__download_access_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadUsersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Stop Download",
+        "tags": [
+          "Hosted applications"
+        ]
+      },
+      "post": {
+        "description": "Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.\n\nAllow the listed users to download the live original of the app; they are shared with first when they are not.",
+        "operationId": "allow_download_v1_hosted_applications__app_id__download_access_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "app_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "App Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DownloadUsersRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Allow Download",
         "tags": [
           "Hosted applications"
         ]

@@ -210,7 +210,7 @@ Two platform tables, shared with other resource types, hold who an application i
 
 | Table | What it holds for hosted applications |
 |---|---|
-| `permissions` | Named and link grants: `resource_type='HOSTED_APPLICATION'`, `principal_type=USER`, `principal_id=<users.id>`, `permission_level=READ`, `grant_source` (`name` or `link`) and, for a link grant, `source_link_id`. `created_by` is the owner who granted (for a link grant, the link's owner, never the opener). The same table holds assistant grants (`resource_type='ASSISTANT'`). |
+| `permissions` | Named and link grants: `resource_type='HOSTED_APPLICATION'`, `principal_type=USER`, `principal_id=<users.id>`, `permission_level=READ`, `grant_source` (`name` or `link`) and, for a link grant, `source_link_id`. `can_download` (`boolean NOT NULL DEFAULT false`) marks a person a manager allowed to download the live original; it is read and written by hosted-only code and is false on every assistant, link and older row. `created_by` is the owner who granted (for a link grant, the link's owner, never the opener). The same table holds assistant grants (`resource_type='ASSISTANT'`). |
 | `share_links` | Revocable share links of any link-sharing resource type (only hosted applications today): `resource_type`, `resource_id`, the token (plaintext, so every sharing manager can re-read it) and its SHA-256 (the only lookup key), creator, creation and revocation. At most one live link per resource (`uq_share_links_live` on `(resource_type, resource_id) WHERE revoked_at IS NULL`); a revoked row stays as a tombstone. No foreign key to the resource, as on `permissions`; `permissions.source_link_id` references `share_links.id` `ON DELETE RESTRICT`, so a link row never takes its grants with it. |
 
 The security policy registry is a code constant, `PERMITTED_POLICIES` in
@@ -616,6 +616,7 @@ to it, and `Ability.PERMISSIONS["HostedApplications"]` maps roles to actions.
 | Manager | The creator, an admin of the application's project, or a platform administrator (maintainers included) | Open the working version, upload and select versions, activate, edit metadata and covers, delete, publish to or unpublish from the marketplace. |
 | Sharing manager | The creator, an admin of the application's project, a platform administrator or a maintainer (`access.sharing_manager` in SQL, `access.is_sharing_manager` in Python) | Share with named people and by link, unshare, see who has access, search people to share with, get and revoke the share link (`can_share`). An edit (WRITE) grant does not make a person a sharing manager. |
 | Viewer | `shared` and a member of the project, `is_global`, or a live grant (by name or by link); never while suspended | Launch the live version. |
+| Download grantee | A person whose own by-name grant carries `can_download` (`access.download_grantee` in SQL); never while suspended | Download the live original only (`/original`). Not a manager, not a sharing manager, no named-version download. |
 | Nobody | External users; users who are inactive or deleted | Not found, including every list. |
 
 Two SQL conditions encode this, `manageable` and `readable` (`readable` includes `manageable`), joined to
@@ -695,6 +696,18 @@ share by name through the same modules.
   caller's grants once per transaction on its own pool (`named_grant_service.apreload`) and passes them as
   `Ability(user, grants=...)`; any other `Ability` check loads the user's grants of a class itself, once per
   `Ability` object (`named_grant_service.load_class_grants`).
+- Per-person download: `POST` and `DELETE /{id}/download-access` (sharing managers, body `{"user_ids": [...]}`, answer
+  is the shared-with list) allow and stop a person's download of the live original
+  (`service/hosted_applications/download_grants.py`, `catalog.allow_download` / `stop_download`). The flag is the
+  `permissions.can_download` column on the person's own READ grant, not a new level: `Action`, the PG enum
+  `codemie.action` and the level order are untouched, WRITE is never used, and none of the shared statements of
+  `named_grant_service` names the column (their inserts omit it, so it defaults to false, and the upsert's
+  `set_` does not name it, so a re-share or a link-to-name upgrade keeps it). Allowing someone with no grant shares
+  with them by name first through `agrant` (so validation, the creator rule and the `grant.added` event come
+  with it). Allow is refused while the app is suspended (409 `APP_SUSPENDED`, the `share_on` gate); stop and
+  `DELETE /share` always work. Removing the person deletes the row and ends the download. Each change writes
+  `hosted_application.download.allowed` or `.stopped` (actor, person, project, `before` / `after`, time); a repeat
+  writes nothing. `GET /{id}/shared-with` shows `can_download` beside each person. A grantee or viewer calling these routes gets 403, as on `/share`.
 - Share links: `service/permission/share_link_service.py` with the `SHARE_LINK_TYPES` registry
   (`share_link_types.py`). A link type is also a named-grant type: the sharing rule, the suspend refusal
   (`before_grant`), the audit attributes and the recipient rule come from the grant descriptor, and the hosted link
@@ -760,13 +773,13 @@ A manager can download the file that was uploaded, not the processed output:
 - `GET /v1/hosted-applications/{id}/original` serves the live version.
 - `GET /v1/hosted-applications/{id}/versions/{version_id}/original` serves a named version.
 
-Only the application's managers may call them; anyone else gets the usual bare `404 NOT_FOUND`. A 200 is
+Only the application's managers may call them, and a person allowed to download it (`can_download`, see Named grants) may call the live route only; anyone else gets the usual bare `404 NOT_FOUND`. A grantee gets the same bare 404 for a named version (the live version's id too) and while the application is suspended; every later refusal (`NO_LIVE_VERSION`, `VERSION_NOT_DOWNLOADABLE`, `STORAGE_UNAVAILABLE`, `DOWNLOADS_BUSY`) is the one a manager gets. A manager is resolved first, so manager downloads (named versions and suspended apps included) are unchanged. A 200 is
 `text/html` or `application/zip` (taken from the version's `artifact_kind`, never from the file name) with an
 `attachment` `Content-Disposition`. The first storage window is read before the response starts, so a storage
 failure on the first read is a JSON 503 and not a short 200.
 
 The application response carries two flags so clients need not repeat the rule: `can_download` on a version and
-`can_download_live` on the application. Both come from the same predicate the routes use: a validated, clear,
+`can_download_live` on the application (sent to managers, and to a download grantee while the app is not suspended; absent for everyone else). Both come from the same predicate the routes use: a validated, clear,
 completed upload whose stored source matches the recorded digest and size, held by the current storage volume.
 
 Every refusal has a `details.code`. `Retry-After: 5` is sent only where retrying can help.
@@ -1070,7 +1083,7 @@ Database changes ship as three Alembic revisions in the core chain and run in th
 the search index), with the `filesystem`, `aws` and `gcp` storage providers; `f8d24a6c0b17` changes the tables
 other entities share: it adds `HOSTED_APPLICATION` to `codemie.resourcetype`, creates the common `share_links`
 table, adds `grant_source` / `source_link_id` with their CHECK and the `share_links` foreign key to the platform
-`permissions` table, and sets `grant_source='name'` on existing assistant grants. `6158f5209f50` adds three nullable columns to `hosted_application_versions` (`preview_key`, `preview_size`, `preview_sha256`) with an all-or-none CHECK, and no backfill. The design spec, section 4, lists the first two.
+`permissions` table, and sets `grant_source='name'` on existing assistant grants. `6158f5209f50` adds three nullable columns to `hosted_application_versions` (`preview_key`, `preview_size`, `preview_sha256`) with an all-or-none CHECK, and no backfill. The design spec, section 4, lists the first two. `a7d3c5e19b24` adds `permissions.can_download boolean NOT NULL DEFAULT false` under the `to_regclass('permissions')` guard (a constant default is metadata-only on PostgreSQL 11+: no rewrite, a short `ACCESS EXCLUSIVE` lock); its downgrade drops the column.
 
 ## Trade-offs of object storage
 

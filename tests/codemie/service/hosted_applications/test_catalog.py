@@ -129,6 +129,7 @@ class FakeTx:
     # The real sharing gate, its WHERE run on SQLite; the lock steps it calls are this fake's.
     sharing_app = HostedTransaction.sharing_app
     _gated_app = HostedTransaction._gated_app
+    download_granted_ids = HostedTransaction.download_granted_ids
 
     async def set_lock_timeout(self, milliseconds):
         """CR-014: too late for open; the timeout is a transaction option, set before its first statement."""
@@ -1511,7 +1512,7 @@ async def test_share_and_unshare_run_on_the_locked_app(catalog, people, reposito
     app = await create(catalog, people["creator"])
     repository.events.clear()
     shared = await catalog.share(people["creator"], app["id"], ["u-outsider"])
-    assert shared == {"shared_with": [{"id": "u-outsider"}]}
+    assert shared == {"shared_with": [{"id": "u-outsider", "can_download": False}]}
     assert repository.events == LOCKED_SHARING
     kinds = [kind for kind, _ in share_calls]
     assert kinds == ["grant", "list"]
@@ -1520,7 +1521,9 @@ async def test_share_and_unshare_run_on_the_locked_app(catalog, people, reposito
     assert share_calls[0][1]["owner"].id == "u-creator"
     await catalog.unshare(people["creator"], app["id"], ["u-outsider"])
     assert [kind for kind, _ in share_calls][2:] == ["revoke", "list"]
-    assert await catalog.shared_with(people["creator"], app["id"]) == {"shared_with": [{"id": "u-outsider"}]}
+    assert await catalog.shared_with(people["creator"], app["id"]) == {
+        "shared_with": [{"id": "u-outsider", "can_download": False}]
+    }
     assert await catalog.sharable_users(people["creator"], app["id"], "ab") == {"users": [{"id": "u-member"}]}
 
 
@@ -1623,9 +1626,15 @@ async def test_every_manager_shares_and_manages_links(catalog, people, engine, s
     share_calls.clear()
     activity.clear()
 
-    assert await catalog.share(manager, app["id"], ["u-outsider"]) == {"shared_with": [{"id": "u-outsider"}]}
-    assert await catalog.unshare(manager, app["id"], ["u-member"]) == {"shared_with": [{"id": "u-outsider"}]}
-    assert await catalog.shared_with(manager, app["id"]) == {"shared_with": [{"id": "u-outsider"}]}
+    assert await catalog.share(manager, app["id"], ["u-outsider"]) == {
+        "shared_with": [{"id": "u-outsider", "can_download": False}]
+    }
+    assert await catalog.unshare(manager, app["id"], ["u-member"]) == {
+        "shared_with": [{"id": "u-outsider", "can_download": False}]
+    }
+    assert await catalog.shared_with(manager, app["id"]) == {
+        "shared_with": [{"id": "u-outsider", "can_download": False}]
+    }
     assert await catalog.sharable_users(manager, app["id"], "ab") == {"users": [{"id": "u-member"}]}
     changes = [(kind, call["owner"].id) for kind, call in share_calls if kind in ("grant", "revoke")]
     assert changes == [("grant", me), ("revoke", me)]
@@ -1879,8 +1888,12 @@ async def test_every_manager_on_a_suspended_app(catalog, people, engine, share_c
         with pytest.raises(HostedApplicationError) as error:
             await refused()
         assert (error.value.code, error.value.status) == ("APP_SUSPENDED", 409)
-    assert await catalog.unshare(manager, app["id"], ["u-member"]) == {"shared_with": [{"id": "u-outsider"}]}
-    assert await catalog.shared_with(manager, app["id"]) == {"shared_with": [{"id": "u-outsider"}]}
+    assert await catalog.unshare(manager, app["id"], ["u-member"]) == {
+        "shared_with": [{"id": "u-outsider", "can_download": False}]
+    }
+    assert await catalog.shared_with(manager, app["id"]) == {
+        "shared_with": [{"id": "u-outsider", "can_download": False}]
+    }
     assert same_link(await catalog.get_share_link(manager, app["id"]), made)
     assert await catalog.revoke_share_link(manager, app["id"]) == {"link": None}
     assert await catalog.get_share_link(manager, app["id"]) == {"link": None}

@@ -111,6 +111,21 @@ def test_create_permission_success(
 
 @patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
 @patch.object(PermissionCreationService, "run")
+def test_create_permission_response_omits_the_hosted_download_flag(
+    mock_create, mock_auth, mock_user, sample_permission_request, sample_permission, mock_headers
+):
+    """can_download belongs to hosted applications; the assistant/datasource payload stays as it was."""
+    mock_auth.return_value = mock_user
+    mock_create.return_value = (sample_permission, status.HTTP_201_CREATED)
+
+    response = client.post(PERMISSIONS_PATH, headers=mock_headers, json=sample_permission_request)
+
+    assert response.status_code == status.HTTP_201_CREATED
+    assert "can_download" not in response.json()
+
+
+@patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider.authenticate_and_load_user")
+@patch.object(PermissionCreationService, "run")
 def test_create_permission_already_exists(
     mock_create, mock_auth, mock_user, sample_permission_request, sample_permission, mock_headers
 ):

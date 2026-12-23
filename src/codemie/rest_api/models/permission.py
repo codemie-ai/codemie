@@ -118,6 +118,12 @@ class Permission(BaseModelWithSQLSupport, Owned, table=True):
         description="Share link (share_links.id) a 'link' grant came from; null otherwise",
     )
 
+    can_download: bool = SQLField(
+        default=False,
+        sa_column=Column(sa.Boolean, nullable=False, server_default=sa.false()),
+        description="Hosted application grantee may download the live original; false for every other row",
+    )
+
     created_by: Optional[CreatedByUser] = SQLField(default=None, sa_column=Column(PydanticType(CreatedByUser)))
 
     def is_owned_by(self, user: User):

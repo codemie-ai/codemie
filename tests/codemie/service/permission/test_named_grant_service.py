@@ -757,3 +757,23 @@ def test_a_resource_with_a_non_uuid_id_has_no_grants_to_list_or_remove():
     svc.remove_all_grants(ACTOR, ResourceType.ASSISTANT, "assistant-1", "proj", session, "Label")
     assert svc.list_shared_with(session, ResourceType.ASSISTANT, "assistant-1") == []
     assert session.statements == [] and session.added == []
+
+
+# ---- the hosted download flag stays out of every shared statement (characterization, EPMCDME-17244 AC10) ----
+
+
+def test_no_shared_statement_names_the_hosted_download_flag():
+    """The flag is read and written by hosted-only code; assistants share these statements and must never see it."""
+    owner = User(id="owner-1", username="owner")
+    for statement in (
+        svc.list_statement(RT, RID),
+        svc.validation_statement(RT, RID, ["u1"]),
+        svc.upsert_statement(RT, RID, owner, ["u1"], svc.Action.READ),
+        svc.revoke_statement(RT, RID, ["u1"]),
+    ):
+        assert "can_download" not in sql(statement)
+
+
+def test_grant_rows_carry_no_download_flag():
+    rows = svc.grant_rows(RT, RID, ACTOR, ["u1"])
+    assert rows and all("can_download" not in row for row in rows)

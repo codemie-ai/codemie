@@ -170,6 +170,8 @@ EVENT_TAXONOMY: dict[str, tuple[str, str]] = {
     "assistant.grant.removed": ("Assistant Grant Removed", "Settings"),
     "hosted_application.grant.added": ("Hosted Application Grant Added", "Settings"),
     "hosted_application.grant.removed": ("Hosted Application Grant Removed", "Settings"),
+    "hosted_application.download.allowed": ("Hosted Application Download Allowed", "Settings"),
+    "hosted_application.download.stopped": ("Hosted Application Download Stopped", "Settings"),
     "hosted_application.share_link.created": ("Hosted Application Share Link Created", "Settings"),
     "hosted_application.share_link.revoked": ("Hosted Application Share Link Revoked", "Settings"),
     # --- IntegrationEvent -> Settings ---

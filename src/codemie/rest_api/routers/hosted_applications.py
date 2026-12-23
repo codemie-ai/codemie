@@ -50,6 +50,7 @@ from codemie.rest_api.models.hosted_application_requests import (
     PublishRequest,
     RequestModel,
     SecurityReason,
+    DownloadUsersRequest,
     ShareLinkOpenRequest,
     ShareUsersRequest,
 )
@@ -361,6 +362,36 @@ async def unshare(
     Revoke the listed users' access.
     """
     return reply(await value.catalog.unshare(identity, app_id, body.user_ids))
+
+
+@router.post("/hosted-applications/{app_id}/download-access")
+async def allow_download(
+    app_id: UUID,
+    body: DownloadUsersRequest,
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    value: Annotated[HostedApplicationsRuntime, Depends(runtime)],
+    _guard: Annotated[HostedApplicationsRuntime, Depends(mutation)],
+) -> JSONResponse:
+    """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
+
+    Allow the listed users to download the live original of the app; they are shared with first when they are not.
+    """
+    return reply(await value.catalog.allow_download(identity, app_id, body.user_ids))
+
+
+@router.delete("/hosted-applications/{app_id}/download-access")
+async def stop_download(
+    app_id: UUID,
+    body: DownloadUsersRequest,
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    value: Annotated[HostedApplicationsRuntime, Depends(runtime)],
+    _guard: Annotated[HostedApplicationsRuntime, Depends(mutation)],
+) -> JSONResponse:
+    """Only the app's managers (its creator, admins of its project, platform admins and maintainers) can call this.
+
+    Stop the listed users downloading the app; they keep view access.
+    """
+    return reply(await value.catalog.stop_download(identity, app_id, body.user_ids))
 
 
 @router.get("/hosted-applications/{app_id}/share-link")
@@ -751,8 +782,8 @@ async def retry(
 @router.delete("/hosted-applications/{app_id}")
 async def delete_app(
     app_id: UUID,
-    identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(mutation),
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    value: Annotated[HostedApplicationsRuntime, Depends(mutation)],
     match: str | None = Header(None, alias="If-Match"),
     key: str = Header(..., alias="Idempotency-Key"),
 ) -> JSONResponse:
@@ -764,8 +795,8 @@ async def app_security(
     app_id: UUID,
     action: Literal["suspend", "reinstate"],
     body: SecurityReason,
-    identity: HostedActor = Depends(hosted_actor),
-    value: HostedApplicationsRuntime = Depends(mutation),
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
+    value: Annotated[HostedApplicationsRuntime, Depends(mutation)],
     match: str | None = Header(None, alias="If-Match"),
     key: str = Header(..., alias="Idempotency-Key"),
 ) -> JSONResponse:
@@ -789,6 +820,8 @@ async def app_security(
 
 @router.get("/hosted-applications/{app_id}/deletion-status")
 async def deletion_status(
-    app_id: UUID, value: HostedApplicationsRuntime = Depends(runtime), identity: HostedActor = Depends(hosted_actor)
+    app_id: UUID,
+    value: Annotated[HostedApplicationsRuntime, Depends(runtime)],
+    identity: Annotated[HostedActor, Depends(hosted_actor)],
 ) -> JSONResponse:
     return reply(await value.catalog.deletion_status(identity, app_id))

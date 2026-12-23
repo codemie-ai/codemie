@@ -28,7 +28,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from codemie.core.ability import Action
-from codemie.core.hosted_applications.access import manageable, sharing_manager
+from codemie.core.hosted_applications.access import download_grantee, manageable, sharing_manager
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.identity import VerifiedIdentityContext
 from codemie.core.hosted_applications.protocol import canonical_json
@@ -138,6 +138,33 @@ class HostedTransaction:
             sharing_manager(HostedApplications.__table__, manager),
         )
         return await self._gated_app(query, lock=lock)
+
+    async def download_granted_app(self, app_id: UUID | str, user: User) -> HostedApplications:
+        """The active app when ``user`` holds the per-person download flag (``access.download_grantee``), else 404.
+
+        Never locks. A grantee does not manage the app, so this is only ever tried after ``managed_app`` refused.
+        """
+        grantee = bindparam("grantee_id", user.id, type_=Text)
+        query = select(HostedApplications).where(
+            HostedApplications.id == as_uuid(app_id),
+            HostedApplications.lifecycle_state == "active",
+            download_grantee(HostedApplications.__table__, grantee),
+        )
+        return await self._gated_app(query, lock=False)
+
+    async def download_granted_ids(self, user: User, app_ids: list[UUID]) -> set[UUID]:
+        """The subset of ``app_ids`` on which ``user`` holds the per-person download flag."""
+        if not app_ids:
+            return set()
+        grantee = bindparam("grantee_id", user.id, type_=Text)
+        rows = await self.session.execute(
+            select(HostedApplications.id).where(
+                HostedApplications.id.in_(app_ids),
+                HostedApplications.lifecycle_state == "active",
+                download_grantee(HostedApplications.__table__, grantee),
+            )
+        )
+        return set(rows.scalars())
 
     async def _gated_app(self, query: Select, *, lock: bool) -> HostedApplications:
         """The app ``query`` selects, else 404; with ``lock`` the creator's quota row, then the re-checked app row."""

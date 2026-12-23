@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from http import HTTPStatus
 from typing import TYPE_CHECKING, Any, NamedTuple
 from uuid import UUID
 
@@ -131,6 +132,19 @@ class DownloadServiceMixin:
             if download_eligible(version, attempt, self.storage)
         }
 
+    async def _downloadable_app(self, tx, app_id: UUID, user, version_id: UUID | None):
+        """The app a manager opens, else (live original only) the app the person was allowed to download.
+
+        The manager path comes first and is unchanged. A named-version request is never widened to a grantee, and
+        any refusal other than a 404 from ``managed_app`` is raised as it is.
+        """
+        try:
+            return await tx.managed_app(app_id, user)
+        except HostedApplicationError as exc:
+            if exc.status != HTTPStatus.NOT_FOUND or version_id is not None:
+                raise
+        return await tx.download_granted_app(app_id, user)
+
     async def open_original(self, identity: HostedActor, app_id: UUID, version_id: UUID | None) -> OriginalDownload:
         """The stored original of a named or live version, refused before any byte is sent.
 
@@ -140,7 +154,7 @@ class DownloadServiceMixin:
         """
         await self.directory.require(identity)
         async with self.repository.transaction(*identity) as tx:
-            app = await tx.managed_app(app_id, identity.user)
+            app = await self._downloadable_app(tx, app_id, identity.user, version_id)
             target = version_id if version_id is not None else app.active_version_id
             if target is None:
                 raise HostedApplicationError("NO_LIVE_VERSION", "The application has no live version", 404)

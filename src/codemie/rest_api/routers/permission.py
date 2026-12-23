@@ -37,6 +37,8 @@ router = APIRouter(
 @router.post(
     "/permissions",
     response_model=Permission,
+    # can_download is a hosted-application grant flag; assistant and datasource payloads stay as they were.
+    response_model_exclude={"can_download"},
     status_code=status.HTTP_201_CREATED,
     responses={
         "200": {"model": Permission},
