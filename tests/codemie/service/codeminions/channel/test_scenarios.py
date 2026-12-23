@@ -472,6 +472,17 @@ async def test_started_session_reaches_session_agent(stand):
 # --- AR-1: the first agent start after a Clear fails, the next message starts it again -----------------------------
 
 
+async def wait_for_failed_start(stand: Stand, sid: str) -> None:
+    # Ingest stores the whole window before routing it. The reset already owes a start at that
+    # point, so wait for the owner to finish handling the failure before sending the retry.
+    await until(lambda: "agent.turn_end" in [kind for _, _, kind in stand.stored(sid)])
+    end_seq = next(seq for _, seq, kind in stand.stored(sid) if kind == "agent.turn_end")
+    await until(lambda: stand.position(sid).acked_seq >= end_seq)
+    [failed] = stand.rows(sid, "session.message")
+    assert failed.state == OutboxState.LOST
+    assert stand.session(sid).reset_owed == "start"
+
+
 async def test_a_failed_first_agent_start_after_a_clear_is_retried_by_the_next_message_without_a_second_reset(stand):
     api = stand.pod("api")
     await stand.pod("pod-a").start()
@@ -487,9 +498,8 @@ async def test_a_failed_first_agent_start_after_a_clear_is_retried_by_the_next_m
         db.commit()
 
     await messages.send_message(sid, MessageContent.of_text("first after the clear"))
-    await until(lambda: "agent.turn_end" in [k for _, _, k in stand.stored(sid)])
+    await wait_for_failed_start(stand, sid)
     assert [m["kind"] for m in host.received][-2:] == ["session.reset", "session.agent"]
-    await until(lambda: stand.session(sid).reset_owed == "start")
 
     await messages.send_message(sid, MessageContent.of_text("second"))
     await until(lambda: len(received(host, "session.agent")) == 3)  # the first start, the failed one, the retry
@@ -588,8 +598,7 @@ async def test_a_failed_first_start_after_a_clear_during_a_snapshot_recovers_wit
     await messages.send_message(sid, MessageContent.of_text("first after the clear"))
     await until(lambda: "message.refused" in [k for _, _, k in stand.stored(sid)])
     host.finish_snapshot()
-    await until(lambda: "agent.turn_end" in [k for _, _, k in stand.stored(sid)])
-    await until(lambda: stand.session(sid).reset_owed == "start")  # the reset is done, the start failed
+    await wait_for_failed_start(stand, sid)
 
     await messages.send_message(sid, MessageContent.of_text("second"))
     await until(lambda: len(received(host, "session.agent")) == 3)  # the first start, the failed one, the retry

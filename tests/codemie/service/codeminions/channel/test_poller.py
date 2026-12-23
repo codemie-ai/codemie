@@ -727,11 +727,13 @@ async def test_background_finish_in_flight_spawned_from_a_hook_after_the_lapse_l
     new_host.claim(new_token)
     snapshots = SnapshotEngine(world.sessions, SimpleNamespace(port=RunningPort()), world.deps.channel)
     lapse = Lapse(world)
-    outcomes: list[ReplaceOutcome] = []
-    bindings: list[CodeMinionsBinding] = []
+    poller_done = asyncio.Event()
+    spawned: list[asyncio.Task] = []
 
     async def finish(session, binding):
-        outcomes.append(await snapshots.finish_in_flight(session, binding))
+        # Exercise the inherited fence after the poller has left its own fenced context.
+        await poller_done.wait()
+        return binding.id, await snapshots.finish_in_flight(session, binding)
 
     # a replace interrupted after create, finished in the background
     async def spawning_setup_done(actor_name, ok=True, result=None):
@@ -751,14 +753,18 @@ async def test_background_finish_in_flight_spawned_from_a_hook_after_the_lapse_l
         binding = world.sessions.insert_binding(
             world.sid, NEW_ACTOR, token_enc=tokens.seal(new_token), bound_session_id=world.sid
         )
-        bindings.append(binding)
-        snapshots._spawn(finish(world.sessions.get(world.sid), binding))
+        spawned.append(snapshots._spawn(finish(world.sessions.get(world.sid), binding)))
 
     world.hooks.setup_done = spawning_setup_done
-    await asyncio.wait_for(lapse.poller().run(), LAPSED_RUN_S)
-    assert await snapshots.drain(DEADLINE_S) == 0
-    assert outcomes == [ReplaceOutcome.REPLACED]  # the bind write and the agent row were committed
-    assert world.row_state(agent_message_id(bindings[0].id)) == OutboxState.PENDING
+    try:
+        await asyncio.wait_for(lapse.poller().run(), LAPSED_RUN_S)
+    finally:
+        poller_done.set()
+        assert await snapshots.drain(DEADLINE_S) == 0
+    [task] = spawned
+    binding_id, outcome = task.result()
+    assert outcome == ReplaceOutcome.REPLACED  # the bind write and the agent row were committed
+    assert world.row_state(agent_message_id(binding_id)) == OutboxState.PENDING
     assert new_host.calls == []
     assert world.calls() == []
     assert lapse.cycle_errors == [OwnershipLapsed]

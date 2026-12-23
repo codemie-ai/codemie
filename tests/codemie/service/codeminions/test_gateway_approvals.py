@@ -636,18 +636,30 @@ async def test_the_release_does_not_hold_the_answer(engine, sid, service, monkey
     assert _row(engine, approval_id).state == ApprovalState.APPROVED
 
 
-async def test_concurrent_identical_writes_pass_exactly_once(engine, sid, service) -> None:
+async def test_concurrent_identical_writes_pass_exactly_once(engine, sid, service, monkeypatch) -> None:
     decider, _ = _decider(engine, sid)
     approval_id = await _approve_the_write(engine, sid, service, decider)
 
-    results = await asyncio.gather(*(decider.decide(_write_request(f"req-{i}")) for i in range(1, 5)))
-    await decider.aclose()
+    # All four requests must see the same approval before any of them can consume it.
+    requests = [_write_request(f"req-{i}") for i in range(1, 5)]
+    ready = asyncio.Barrier(len(requests))
+    claim = ga.SessionApprovalSink.claim
+
+    async def concurrent_claim(self, approval_id, request_id):
+        await ready.wait()
+        return await claim(self, approval_id, request_id)
+
+    monkeypatch.setattr(ga.SessionApprovalSink, "claim", concurrent_claim)
+    try:
+        results = await asyncio.gather(*(decider.decide(request) for request in requests))
+    finally:
+        await decider.aclose()
 
     answers = [result for result, _ in results]
     assert sum(isinstance(answer, Allow) for answer in answers) == 1
     losers = [answer for answer in answers if isinstance(answer, Deny)]
-    # A loser either lost the claim (the same approval id) or came after the consume (a new pending approval).
-    assert {d.reason for d in losers} == {DenyReason.APPROVAL_REQUIRED}
+    assert len(losers) == 3
+    assert {(d.reason, d.approval_id) for d in losers} == {(DenyReason.APPROVAL_REQUIRED, approval_id)}
     assert _row(engine, approval_id).state == ApprovalState.CONSUMED
 
 

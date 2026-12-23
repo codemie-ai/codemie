@@ -18,12 +18,40 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, exc
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.ext.compiler import compiles
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import QueuePool
+
+
+class _SingleConnectionPool(QueuePool):
+    """A one-connection pool for an in-memory SQLite database.
+
+    Different threads wait for check-in (after the driver's commit or rollback finishes).
+    A thread that already holds the sole connection cannot wait on itself, so fail fast
+    instead of stalling for ``pool_timeout`` seconds.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._owner_tid: int | None = None
+
+    def _do_get(self):
+        tid = threading.get_ident()
+        if self._owner_tid == tid:
+            raise exc.TimeoutError("Same-thread nested checkout on single-connection SQLite pool would self-deadlock")
+        conn = super()._do_get()
+        self._owner_tid = tid
+        return conn
+
+    def _do_return_conn(self, record):
+        self._owner_tid = None
+        super()._do_return_conn(record)
+
+    def dispose(self) -> None:
+        self._owner_tid = None
+        super().dispose()
 
 
 @compiles(JSONB, "sqlite")
@@ -51,9 +79,14 @@ def constrained_sqlite_engine() -> Engine:
     pysqlite's own transaction handling breaks SAVEPOINT, so the driver's BEGIN is turned off and
     SQLAlchemy emits it instead (SQLAlchemy's pysqlite serializable/savepoint recipe).
     """
-    # No reset on return: the pool's own rollback would end whichever transaction another thread has begun by then.
+    # The in-memory database lives on one connection. Give each worker exclusive use through
+    # check-in, including the driver's commit or rollback, which runs after SQLAlchemy's events.
     engine = create_engine(
-        "sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False}, pool_reset_on_return=None
+        "sqlite://",
+        poolclass=_SingleConnectionPool,
+        pool_size=1,
+        max_overflow=0,
+        connect_args={"check_same_thread": False},
     )
 
     @event.listens_for(engine, "connect")
@@ -64,27 +97,8 @@ def constrained_sqlite_engine() -> Engine:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
-    # One shared connection: threads (``asyncio.to_thread`` offloads) run their transactions in turn, as a pool of one
-    # would. The turn is taken at BEGIN and given back at COMMIT/ROLLBACK, always on the thread running the transaction.
-    turn = threading.RLock()
-    taken: dict[int, bool] = {}
-
     @event.listens_for(engine, "begin")
     def _on_begin(connection):
-        turn.acquire()
-        taken[id(connection)] = True
-        # The commit/rollback events fire just before the driver ends the previous transaction: wait for that to finish.
-        driver = connection.connection.dbapi_connection
-        deadline = time.monotonic() + 5
-        while driver.in_transaction and time.monotonic() < deadline:
-            time.sleep(0.0005)
         connection.exec_driver_sql("BEGIN")
-
-    def _give_back(connection):
-        if taken.pop(id(connection), False):
-            turn.release()
-
-    event.listen(engine, "commit", _give_back)
-    event.listen(engine, "rollback", _give_back)
 
     return engine
