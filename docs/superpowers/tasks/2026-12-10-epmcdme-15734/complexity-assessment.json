@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "task": "Make the project bulk-add action report every failing user (missing and deactivated, with ids and labels) in a rejected response while keeping the current error code and message unchanged (EPMCDME-15734).",
+  "generated": "2026-12-10T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 14,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Scored M, the nearest band below L. ProjectAssignmentService.bulk_assign_users_to_project and the user_repository deactivated-label helper carry the whole rejection logic. The router, CSV import and provisioning only pass the exception through. The change is 2-3 components in 2 layers, with the dict-details precedent in csv_import_service." },
+    { "dimension": "technical_risk", "reason": "Scored M. The closest pattern is the dict details in csv_import_service, which covers structure but not the disclosure rule. D2 and AC7 require that the list reveals only ids the caller sent and that the existing authz-before-existence ordering is kept. Contract compatibility for three callers and unseen external clients is the main exposure. There is no schema change and rollback is trivial. The mixed-class edge cases need new tests, but the parameterized unit-test pattern already exists." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

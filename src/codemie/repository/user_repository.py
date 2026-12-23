@@ -486,15 +486,18 @@ class UserRepository:
         )
         return {uid: name or username or uid for uid, name, username in session.exec(statement).all()}
 
-    def get_deactivated_labels(self, session: Session, user_ids: list[str]) -> list[str]:
-        """Return email (or id when no email) of the given users that exist but are not active."""
+    def get_inactive_users(self, session: Session, user_ids: list[str]) -> dict[str, tuple[str | None, str | None]]:
+        """Map id to (name, email) for the given users that exist but are not active.
+
+        Ids of unknown or active users are absent from the result.
+        """
         if not user_ids:
-            return []
-        statement = select(UserDB.id, UserDB.email).where(
+            return {}
+        statement = select(UserDB.id, UserDB.name, UserDB.email).where(
             UserDB.id.in_(user_ids),  # type: ignore[attr-defined]
             not_(_ACTIVE),
         )
-        return sorted(email or uid for uid, email in session.exec(statement).all())
+        return {uid: (name, email) for uid, name, email in session.exec(statement).all()}
 
     def get_user_projects(self, session: Session, user_id: str) -> list[UserProject]:
         """Get user's project access list

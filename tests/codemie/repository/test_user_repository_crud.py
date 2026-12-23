@@ -719,6 +719,33 @@ class TestUserRepositoryGetExistingUserIds:
         assert existing == set()
 
 
+class TestUserRepositoryGetInactiveUsers:
+    """Test get_inactive_users (non-active users among the given ids)."""
+
+    def test_returns_only_rows_the_query_selects_with_name_and_email(self, user_repository, db_session, mocker):
+        deactivated_id = str(uuid4())
+        mock_result = mocker.MagicMock()
+        mock_result.all.return_value = [(deactivated_id, "Alice", "alice@example.com")]
+        db_session.exec.return_value = mock_result
+
+        inactive = user_repository.get_inactive_users(db_session, [deactivated_id, str(uuid4())])
+
+        assert inactive == {deactivated_id: ("Alice", "alice@example.com")}
+        db_session.exec.assert_called_once()
+
+    def test_keeps_missing_name_and_email_as_none(self, user_repository, db_session, mocker):
+        uid = str(uuid4())
+        mock_result = mocker.MagicMock()
+        mock_result.all.return_value = [(uid, None, None)]
+        db_session.exec.return_value = mock_result
+
+        assert user_repository.get_inactive_users(db_session, [uid]) == {uid: (None, None)}
+
+    def test_empty_input_returns_empty_without_query(self, user_repository, db_session):
+        assert user_repository.get_inactive_users(db_session, []) == {}
+        db_session.exec.assert_not_called()
+
+
 # ===========================================
 # Async Method Tests
 # ===========================================

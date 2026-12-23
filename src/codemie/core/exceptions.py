@@ -58,6 +58,8 @@ class ExtendedHTTPException(Exception):
         help (str, optional): Guidance on how to resolve the error or what steps the user should take next.
         expected (bool): True when a 5xx reports a known deployment state rather than a fault. It is logged
                          as a warning without a traceback.
+        failures (list[dict], optional): Per-user failures of a bulk request, returned next to the
+                                         message so that details keeps its legacy string shape.
 
     Example:
         raise ExtendedHTTPException(
@@ -68,12 +70,21 @@ class ExtendedHTTPException(Exception):
         )
     """
 
-    def __init__(self, code: int, message: str, details: str | dict = None, help: str = None, expected: bool = False):
+    def __init__(  # noqa: PLR0913  # flat fields mirror the error payload returned to the client
+        self,
+        code: int,
+        message: str,
+        details: str | dict = None,
+        help: str = None,
+        expected: bool = False,
+        failures: list[dict] | None = None,
+    ):
         self.code = code
         self.message = message
         self.details = details
         self.help = help
         self.expected = expected
+        self.failures = failures
 
 
 class ServiceAccountBudgetError(ExtendedHTTPException):

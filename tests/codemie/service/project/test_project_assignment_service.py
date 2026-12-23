@@ -23,6 +23,7 @@ import pytest
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
+from codemie.repository.user_repository import UserRepository
 from codemie.rest_api.models.user_management import UserDB, UserProject
 from codemie.service.activity.activity_models import UserManagementEvent
 from codemie.service.budget.budget_enums import AllocationMode, SyncStatus
@@ -537,56 +538,132 @@ class TestProjectAssignmentServiceBulkAssign:
         assert "Duplicate user IDs" in exc_info.value.message
         assert duplicate_id in exc_info.value.details
 
+    @staticmethod
+    def _bulk_call(session, user_ids):
+        actor = MagicMock(id=str(uuid4()), is_admin=False, email="actor@example.com")
+        actor.name = "Actor Name"
+        return ProjectAssignmentService.bulk_assign_users_to_project(
+            session=session,
+            project=MagicMock(),
+            users=[{"user_id": uid, "is_project_admin": False} for uid in user_ids],
+            project_name="team-project",
+            actor=actor,
+            action="POST /v1/projects/team-project/users/bulk",
+        )
+
+    @patch("codemie.service.user.user_failures.user_repository")
     @patch("codemie.service.project.project_assignment_service.user_repository")
-    def test_bulk_assign_users_not_found(self, mock_user_repo):
-        """Test bulk assign fails when one or more users don't exist (FR-5.2: 404)"""
-        # Arrange
-        mock_session = MagicMock()
-        project = Application(id=str(uuid4()), name="team-project", project_type="team")
+    def test_bulk_assign_users_not_found(self, mock_user_repo, mock_failures_repo):
+        """404 lists every missing user with reason not_found (message unchanged)."""
         user_id1 = str(uuid4())
-        missing_id = str(uuid4())
-        users = [
-            {"user_id": user_id1, "is_project_admin": True},
-            {"user_id": missing_id, "is_project_admin": False},
-        ]
+        missing = sorted([str(uuid4()), str(uuid4())])
+        mock_user_repo.get_existing_user_ids.return_value = {user_id1}
+        mock_failures_repo.get_inactive_users.return_value = {}
 
-        mock_user_repo.get_existing_user_ids.return_value = {user_id1}  # Only user_id1 exists
-        mock_user_repo.get_deactivated_labels.return_value = []
-
-        # Act & Assert
         with pytest.raises(ExtendedHTTPException) as exc_info:
-            ProjectAssignmentService.bulk_assign_users_to_project(
-                session=mock_session,
-                project=project,
-                users=users,
-                project_name="team-project",
-                actor=MagicMock(id=str(uuid4()), is_admin=False),
-                action="POST /v1/projects/team-project/users/bulk",
-            )
+            self._bulk_call(MagicMock(), [user_id1, *reversed(missing)])
 
         assert exc_info.value.code == 404
-        assert "not found" in exc_info.value.message
-        assert missing_id in exc_info.value.details
+        assert exc_info.value.message == "One or more users not found"
+        assert exc_info.value.details == f"Users not found: {missing}"
+        assert exc_info.value.failures == [{"user_id": uid, "reason": "not_found", "label": None} for uid in missing]
 
+    @patch("codemie.service.user.user_failures.user_repository")
     @patch("codemie.service.project.project_assignment_service.user_repository")
-    def test_bulk_assign_names_deactivated_users(self, mock_user_repo):
-        mock_session = MagicMock()
+    def test_bulk_assign_names_deactivated_users(self, mock_user_repo, mock_failures_repo):
+        """409 lists every deactivated user with reason deactivated (message unchanged)."""
         user_id = str(uuid4())
         mock_user_repo.get_existing_user_ids.return_value = set()
-        mock_user_repo.get_deactivated_labels.return_value = ["alice@example.com"]
+        mock_failures_repo.get_inactive_users.return_value = {user_id: ("Alice", "alice@example.com")}
 
         with pytest.raises(ExtendedHTTPException) as exc_info:
-            ProjectAssignmentService.bulk_assign_users_to_project(
-                session=mock_session,
-                project=MagicMock(),
-                users=[{"user_id": user_id, "is_project_admin": False}],
-                project_name="team-project",
-                actor=MagicMock(id=str(uuid4()), is_admin=False),
-                action="POST /v1/projects/team-project/users/bulk",
-            )
+            self._bulk_call(MagicMock(), [user_id])
 
         assert exc_info.value.code == 409
-        assert "alice@example.com" in exc_info.value.message
+        assert exc_info.value.message == "Users are deactivated: alice@example.com"
+        assert exc_info.value.details == "Deactivated users: ['alice@example.com']"
+        assert exc_info.value.failures == [{"user_id": user_id, "reason": "deactivated", "label": "Alice"}]
+
+    @patch("codemie.service.project.project_assignment_service.activity_event_repository")
+    @patch("codemie.service.project.project_assignment_service.user_project_repository")
+    @patch("codemie.service.user.user_failures.user_repository")
+    @patch("codemie.service.project.project_assignment_service.user_repository")
+    def test_bulk_assign_both_failure_classes_reported_with_no_changes(
+        self, mock_user_repo, mock_failures_repo, mock_user_project_repo, mock_activity_repo
+    ):
+        """AC3: deactivated and missing users together are all listed and nothing is written."""
+        active_id, deactivated_id, missing_id = "00000000-0000-0000-0000-000000000001", str(uuid4()), str(uuid4())
+        mock_user_repo.get_existing_user_ids.return_value = {active_id}
+        mock_failures_repo.get_inactive_users.return_value = {deactivated_id: (None, "gone@example.com")}
+        session = MagicMock()
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            self._bulk_call(session, [active_id, deactivated_id, missing_id])
+
+        assert exc_info.value.code == 409
+        assert exc_info.value.message == "Users are deactivated: gone@example.com"
+        assert exc_info.value.details == "Deactivated users: ['gone@example.com']"
+        failures = exc_info.value.failures
+        assert failures == sorted(failures, key=lambda f: f["user_id"])
+        assert {(f["user_id"], f["reason"]) for f in failures} == {
+            (deactivated_id, "deactivated"),
+            (missing_id, "not_found"),
+        }
+        session.add.assert_not_called()
+        session.flush.assert_not_called()
+        mock_user_project_repo.get_by_users_and_project.assert_not_called()
+        mock_activity_repo.insert.assert_not_called()
+
+    @patch("codemie.service.project.project_assignment_service.activity_event_repository")
+    @patch("codemie.service.project.project_assignment_service.user_project_repository")
+    @patch("codemie.service.user.user_failures.user_repository")
+    @patch("codemie.service.project.project_assignment_service.user_repository")
+    def test_bulk_assign_success_unchanged_and_skips_failure_lookup(
+        self, mock_user_repo, mock_failures_repo, mock_user_project_repo, mock_activity_repo
+    ):
+        """AC5: a fully successful bulk add keeps its response and effects, and never classifies failures."""
+        u1, u2 = str(uuid4()), str(uuid4())
+        mock_user_repo.get_existing_user_ids.return_value = {u1, u2}
+        mock_user_repo.get_display_labels.return_value = {u1: "One", u2: "Two"}
+        mock_user_project_repo.get_by_users_and_project.return_value = {}
+        session = MagicMock()
+
+        results = self._bulk_call(session, [u1, u2])
+
+        assert [(r["user_id"], r["action"], r["is_project_admin"]) for r in results] == [
+            (u1, "assigned", False),
+            (u2, "assigned", False),
+        ]
+        assert session.add.call_count == 2
+        session.flush.assert_called_once()
+        assert mock_activity_repo.insert.call_count == 2
+        mock_failures_repo.get_inactive_users.assert_not_called()
+
+    @patch("codemie.service.project.project_assignment_service.user_repository", new_callable=UserRepository)
+    def test_bulk_assign_409_message_characterization(self, _real_repo):
+        """Pins the exact 409 message: sorted, email else id (real repository over a faked session)."""
+        ids = [f"00000000-0000-0000-0000-00000000000{n}" for n in range(1, 5)]
+        active_id, no_email_id, zed_id, alpha_id = ids
+        missing_id = str(uuid4())
+        session = MagicMock()
+        session.exec.side_effect = [
+            MagicMock(all=MagicMock(return_value=[active_id])),
+            MagicMock(
+                all=MagicMock(
+                    return_value=[
+                        (zed_id, None, "zed@example.com"),
+                        (no_email_id, None, None),
+                        (alpha_id, "Alpha", "alpha@example.com"),
+                    ]
+                )
+            ),
+        ]
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            self._bulk_call(session, [*ids, missing_id])
+
+        assert exc_info.value.code == 409
+        assert exc_info.value.message == f"Users are deactivated: {no_email_id}, alpha@example.com, zed@example.com"
 
 
 _SVC = "codemie.service.project.project_assignment_service"
@@ -760,7 +837,6 @@ class TestBulkAssignSetAsDefault(_BulkDefaultBase):
     def test_user_not_found_has_no_side_effects(self, env):
         u1 = str(uuid4())
         env.user_repo.get_existing_user_ids.return_value = set()
-        env.user_repo.get_deactivated_labels.return_value = []
         with pytest.raises(ExtendedHTTPException) as e:
             ProjectAssignmentService.bulk_assign_users_to_project(
                 session=env.session,

@@ -35,6 +35,7 @@ from codemie.core.models import Application
 from codemie.repository.project_budget_repository import project_budget_assignment_repository
 from codemie.repository.user_project_repository import user_project_repository
 from codemie.repository.user_repository import user_repository
+from codemie.service.user.user_failures import classify_unavailable_users
 from codemie.service.user.active_user import require_active_user
 from codemie.rest_api.models.user_management import UserProject
 from codemie.rest_api.security.user import User
@@ -513,18 +514,20 @@ class ProjectAssignmentService:
         existing_user_ids = user_repository.get_existing_user_ids(session, user_ids, active_only=True)
         missing_ids = sorted(set(user_ids) - existing_user_ids)
         if missing_ids:
-            deactivated = user_repository.get_deactivated_labels(session, missing_ids)
+            failures, deactivated = classify_unavailable_users(session, missing_ids)
             if deactivated:
                 raise ExtendedHTTPException(
                     code=409,
                     message=f"Users are deactivated: {', '.join(deactivated)}",
                     details=f"Deactivated users: {deactivated}",
+                    failures=failures,
                     help="Remove deactivated users from the request or reactivate them first",
                 )
             raise ExtendedHTTPException(
                 code=404,
                 message="One or more users not found",
                 details=f"Users not found: {missing_ids}",
+                failures=failures,
                 help="Verify all user IDs and try again",
             )
 

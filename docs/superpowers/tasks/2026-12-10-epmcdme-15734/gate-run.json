@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18496_bulk-add-report-all-failing-users",
+  "head": "536b5f96135867f54333f6182cd3cd0121f84d7e",
+  "runner": "poetry (venv via uv; commands run directly)",
+  "started_at": "2026-12-10T18:00:00Z",
+  "completed_at": "2026-12-10T18:05:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint-imports",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1100,
+      "command": "PYTHONPATH=src .venv/Scripts/lint-imports --config .importlinter",
+      "exit_code": 0,
+      "notes": "Without PYTHONPATH=src it exits 1 (package 'codemie' not on path; environment issue); with it 1 contract kept."
+    },
+    {
+      "id": "ruff-format",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 584,
+      "command": ".venv/Scripts/python -m ruff format --check",
+      "exit_code": 0
+    },
+    {
+      "id": "ruff-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1040,
+      "command": ".venv/Scripts/python -m ruff check",
+      "exit_code": 0
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2225,
+      "command": ".venv/Scripts/python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0
+    },
+    {
+      "id": "unit-service-repo",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 20901,
+      "command": ".venv/Scripts/python -m pytest -n 0 -q tests/codemie/repository/test_user_repository_crud.py tests/codemie/service/project/test_project_assignment_service.py tests/codemie/service/user/test_user_failures.py",
+      "exit_code": 0,
+      "notes": "133 passed"
+    },
+    {
+      "id": "unit-main-exception-handler",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 39000,
+      "command": ".venv/Scripts/python -m pytest -n 0 -q tests/codemie/rest_api/test_main_exception_handler.py",
+      "exit_code": 2,
+      "notes": "Collection error: ModuleNotFoundError: No module named 'fcntl' (codemie.repository.hosted_applications.filesystem imports POSIX-only fcntl; host is Windows). Not a test assertion failure; needs Linux/WSL to run."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "make build",
+      "exit_code": null,
+      "notes": "poetry and make not installed; build not run"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make gitleaks",
+      "exit_code": null,
+      "notes": "Docker not used/verified in this run; CI-owed secret scan not run locally"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-harness",
+      "exit_code": null,
+      "notes": "Never run per user constraint; author runs sanity manually",
+      "deferred_to": "feature-verification"
+    }
+  ],
+  "failures": {
+    "unit-main-exception-handler": "Timestamp: 2026-12-10 18:02:32 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: DatasourceStorageConfig instantiated: embeddings_max_docs_count=20 indexing_bulk_max_chunk_bytes=104857600 indexing_max_retries=2 indexing_error_retry_wait_min_seconds=10 indexing_error_retry_wait_max_seconds=120 indexing_error_retry_wait_multiplier=2 indexing_threads_count=20 processed_documents_threshold=1000 stale_indexing_threshold_seconds=300 stale_indexing_resume_batch_size=5 indexing_heartbeat_interval=10\n\nTimestamp: 2026-12-10 18:02:40 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: TokenExchangeService initialized with cache_ttl=600s\n\nTimestamp: 2026-12-10 18:02:43 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: Loading assistant templates from C:\\Users\\ozgen_akincilar\\source\\repos\\codemie-dev\\codemie\\config\\templates\\assistant\n\nTimestamp: 2026-12-10 18:02:43 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: Loading assistant templates from C:\\Users\\ozgen_akincilar\\source\\repos\\codemie-dev\\codemie\\config\\templates\\assistant\\admin\n\nTimestamp: 2026-12-10 18:02:44 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: OIDCTokenExchangeService initialized with cache_ttl=600s\n\nTimestamp: 2026-12-10 18:03:02 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: Marketplace management feature is disabled; router not mounted\n\n============================== warnings summary ===============================\n.venv\\Lib\\site-packages\\google\\auth\\transport\\grpc.py:44\n  C:\\Users\\ozgen_akincilar\\source\\repos\\codemie-dev\\codemie\\.venv\\Lib\\site-packages\\google\\auth\\transport\\grpc.py:44: FutureWarning: grpcio < 1.83.0 does not support Post-Quantum Cryptography (PQC). Support for non-PQC environments is deprecated. In October 2026, google-auth will raise its minimum requirements to enforce grpcio >= 1.83.0. For more details on Google Cloud's post-quantum security migration, visit: https://cloud.google.com/security/resources/post-quantum-cryptography\n    warnings.warn(\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n=========================== short test summary info ===========================\nERROR tests/codemie/rest_api/test_main_exception_handler.py\n!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 warning, 1 error in 39.31s\n"
+  }
+}

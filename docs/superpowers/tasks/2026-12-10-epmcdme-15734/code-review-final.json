@@ -1,0 +1,201 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Verdict approve, 0 blocking; CR-001/002 accepted, CR-003 fix-later"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Verdict approve, 0 blocking; CR-001/002 accepted, CR-003 fix-later"
+    }
+  ],
+  "reviewed_head": "536b5f96135867f54333f6182cd3cd0121f84d7e",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and standards ran with no coverage gap; no blocking findings. 3 advisory findings (2 intent questions on spec deviations, 1 narrow race), 0 deferred, 9 dismissed as noise; see code-review-dismissed.local.md.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/repository/user_repository.py",
+      "line": 489,
+      "title": "get_deactivated_labels replaced, not kept",
+      "problem": "The spec decision said to add a helper and keep get_deactivated_labels with its output. The diff replaces it with get_inactive_users; the 409 message labels are now computed in user_failures.py.",
+      "impact": "No behavior consequence today: a repo-wide grep finds no remaining caller and the 409 text is pinned by a characterization test.",
+      "recommendation": "Confirm the removal was intended; otherwise restore get_deactivated_labels.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/rest_api/main.py",
+      "line": 1794,
+      "title": "Handler edited despite spec scope",
+      "problem": "The spec said no handler change, but extended_http_exception_handler now logs only a failure count when details.failures is a list. The HTTP response body is unchanged.",
+      "impact": "Keeps per-user names and emails out of the warning log; applies to any ExtendedHTTPException whose details has a list under failures. No response-contract effect.",
+      "recommendation": "Confirm the handler change is intended and within the ticket's scope.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_failures.py",
+      "line": 38,
+      "title": "Reactivated id reported as not_found",
+      "problem": "A user reactivated between get_existing_user_ids and get_inactive_users is absent from the inactive lookup, so it is listed as not_found although the account exists and is active.",
+      "impact": "Requires a concurrent reactivation inside a single request; the caller can simply retry. The call is rejected either way.",
+      "recommendation": "Optionally re-check active status for ids absent from the inactive map, or accept the race.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: mixed missing and deactivated yields one 409 with details.failures",
+      "status": "pass",
+      "notes": "covered by test_bulk_assign_both_failure_classes_reported_with_no_changes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: only missing gives 404; only deactivated gives 409, each with failures",
+      "status": "pass",
+      "notes": "covered by service tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: rejected call leaves membership and roles unchanged",
+      "status": "pass",
+      "notes": "check precedes writes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: error code and message identical; details carries failure list",
+      "status": "pass",
+      "notes": "409 text pinned by characterization test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: success response and effects unchanged",
+      "status": "pass",
+      "notes": "success path untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: duplicates, >1000, malformed ids rejected as today",
+      "status": "pass",
+      "notes": "checks unmodified"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: no write access, IdP-managed, personal project refused as today",
+      "status": "pass",
+      "notes": "checks precede the existence check"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: new tests added; existing details assertions updated",
+      "status": "pass",
+      "notes": "tests in three files; no router test change in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "details shape {failures:[{user_id,reason,label}]} sorted, one per id",
+      "status": "pass",
+      "notes": "user_failures.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Implementation surface: no handler change",
+      "status": "pass",
+      "notes": "main.py handler log redaction deviates, response unchanged; raised as advisory CR-002"
+    },
+    {
+      "kind": "spec",
+      "item": "Repository: keep get_deactivated_labels, add bulk lookup",
+      "status": "pass",
+      "notes": "helper added, old method removed with no remaining callers; raised as advisory CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "D2: list reveals only request ids plus labels of existing users",
+      "status": "pass",
+      "notes": "not_found label is null"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals respected",
+      "status": "pass",
+      "notes": "no partial success or other endpoint changes"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects in the range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New concern placed in new module user_failures.py with license header, from __future__ annotations and typed signatures; no violation found"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "main.py log change redacts per-user names and emails from the warning log; no credential logging, injection or input-handling issue; queries parameterized"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and standards ran with no coverage gap; no blocking findings. 3 advisory findings (2 intent questions on spec deviations, 1 narrow race), 0 deferred, 9 dismissed as noise; see code-review-dismissed.local.md.",
+    "confidence": "medium",
+    "risk_flags": [
+      "data-contract"
+    ]
+  }
+}

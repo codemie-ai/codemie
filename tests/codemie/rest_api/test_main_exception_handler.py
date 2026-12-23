@@ -155,6 +155,79 @@ async def test_extended_handler_keeps_details_of_4xx():
 
 
 @pytest.mark.asyncio
+async def test_extended_handler_keeps_failure_list_in_body_but_out_of_warning_log():
+    failures = [{"user_id": "u1", "reason": "deactivated", "label": "a@b.c"}]
+    exc = ExtendedHTTPException(
+        code=409,
+        message="Users are deactivated: a@b.c",
+        details="Deactivated users: ['a@b.c']",
+        failures=failures,
+        help="Fix it",
+    )
+
+    with patch("codemie.rest_api.main.logger") as mock_logger:
+        response = await extended_http_exception_handler(_request(), exc)
+
+    error = json.loads(response.body)["error"]
+    assert error["details"] == "Deactivated users: ['a@b.c']"
+    assert error["failures"] == failures
+    assert error["message"] == "Users are deactivated: a@b.c"
+    logged = mock_logger.warning.call_args.args[0]
+    assert logged == "Status: 409, Failures: 1, Help: Fix it"
+    assert "u1" not in logged
+    assert "a@b.c" not in logged
+    assert "Users are deactivated" not in logged
+    assert "Deactivated users" not in logged
+
+
+@pytest.mark.asyncio
+async def test_extended_handler_logs_only_failure_count_for_not_found_users():
+    failures = [
+        {"user_id": "u1", "reason": "not_found", "label": None},
+        {"user_id": "u2", "reason": "not_found", "label": None},
+    ]
+    exc = ExtendedHTTPException(
+        code=404,
+        message="One or more users not found",
+        details="Users not found: ['u1', 'u2']",
+        failures=failures,
+        help="Verify all user IDs and try again",
+    )
+
+    with patch("codemie.rest_api.main.logger") as mock_logger:
+        response = await extended_http_exception_handler(_request(), exc)
+
+    error = json.loads(response.body)["error"]
+    assert error["details"] == "Users not found: ['u1', 'u2']"
+    assert error["failures"] == failures
+    logged = mock_logger.warning.call_args.args[0]
+    assert logged == "Status: 404, Failures: 2, Help: Verify all user IDs and try again"
+    assert "u1" not in logged
+    assert "u2" not in logged
+    assert "Users not found" not in logged
+
+
+@pytest.mark.asyncio
+async def test_extended_handler_omits_failures_key_when_not_set():
+    exc = ExtendedHTTPException(code=404, message="Not here", details="No such thing", help="Try again")
+
+    with patch("codemie.rest_api.main.logger"):
+        response = await extended_http_exception_handler(_request(), exc)
+
+    assert "failures" not in json.loads(response.body)["error"]
+
+
+@pytest.mark.asyncio
+async def test_extended_handler_logs_other_dict_details_as_before():
+    exc = ExtendedHTTPException(code=400, message="Bad", details={"field": "x"}, help="Fix it")
+
+    with patch("codemie.rest_api.main.logger") as mock_logger:
+        await extended_http_exception_handler(_request(), exc)
+
+    assert "Details: {'field': 'x'}" in mock_logger.warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
 async def test_elastic_handler_hides_exception_text():
     with patch("codemie.rest_api.main.logger") as mock_logger:
         response = await elastic_exception_handler(_request(), RuntimeError("secret internal detail elasticsearch"))

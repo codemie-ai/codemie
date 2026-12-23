@@ -1986,9 +1986,15 @@ async def extended_http_exception_handler(request: Request, exc: ExtendedHTTPExc
                 },
             )
     else:
-        msg = "Status: {exc.code}, Error: {exc.message}, Details: {exc.details}, Help: {exc.help}".format(exc=exc)
+        if exc.failures is not None:
+            # Per-user names and emails appear in the failures list and in some messages: log only the count
+            msg = f"Status: {exc.code}, Failures: {len(exc.failures)}, Help: {exc.help}"
+        else:
+            msg = f"Status: {exc.code}, Error: {exc.message}, Details: {exc.details}, Help: {exc.help}"
         logger.warning(msg)
     error = {"message": exc.message, "details": exc.details, "help": exc.help}
+    if exc.failures is not None:
+        error["failures"] = exc.failures
     if isinstance(exc.details, dict) and "refusal" in exc.details:
         error["refusal"] = exc.details["refusal"]  # a typed refusal the client reads next to the message (AC18)
     return JSONResponse(status_code=exc.code, content={"error": error})
