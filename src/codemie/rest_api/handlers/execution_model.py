@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from codemie.core.exceptions import ModelNotWhitelistedException, NoDefaultModelException
+from codemie.core.exceptions import ModelAvailabilityException
 from codemie.core.models import AssistantChatRequest
 from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.rest_api.security.user import User
@@ -61,6 +61,8 @@ class RequestExecutionModel:
         if runs_platform_agent:
             try:
                 return AssistantService.resolve_execution_model(self._assistant, request, self._user)
-            except (ModelNotWhitelistedException, NoDefaultModelException):
+            except ModelAvailabilityException:
+                # A refusal (not whitelisted, no default, no common cohort model, cohort lists unreadable) is
+                # raised again when the agent is built; history keeps the raw pick so the turn is still saved.
                 pass
         return request.llm_model or self._assistant.llm_model_type

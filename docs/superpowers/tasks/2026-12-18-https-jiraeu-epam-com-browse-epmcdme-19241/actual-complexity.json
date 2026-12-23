@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "generated": "2026-12-20T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 54,
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New abstractions (ModelAccess platform->cohort->project resolver, model_access_context request scope, model_access_pickers, proxy_cohort_access) wired into many subsystems: assistant and LangGraph agents, workflow nodes, toolkit service, datasource processors, LLM service, catalog, cohort service/reader/membership, authentication middleware, dependencies, hedged handler, and the LiteLLM proxy/gateway router. Base XL, bumped to XXL because it affects multiple agents and workflows." },
+    { "dimension": "technical_risk", "reason": "Authorization enforcement on every model call path including the async LLM proxy (403 refusals, /v1/models narrowing, sync DB reads via asyncio.to_thread). Closest pattern is the existing ProjectModelPolicy project whitelist and user override; it does not cover the cohort step, router pass-through rule or proxy enforcement. Feature-flagged (features:cohortModelAccess) which keeps rollback cheap. Base L, bumped to XL for authz." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 54 files changed (3744 insertions, 343 deletions): ~32 source files incl. 5 new modules plus 22 test files and an OpenAPI baseline, across agents/, workflows/, service/, rest_api/, enterprise/litellm/, core/, configs/ and datasource/. 16+ files maps to XXL." },
+    { "dimension": "affected_layers", "reason": "API (cohort and catalog routers, authentication middleware), Service (LLM, assistant, toolkit, cohort, model availability), DB-Persistence (cohort access reader, cohort model, override cache), Infrastructure (logger, metrics, customer-config feature flag) and External (LiteLLM proxy/gateway). Cross-cutting request-scoped context added across several layers; no schema migration." },
+    { "dimension": "calibration", "reason": "Total 26 vs 27 is the L/XL boundary; leaned higher per borderline rule since Component Scope is XXL and Technical Risk is XL. Consistent with bundled XL example epmcdme-10303 (27) on scope/risk/layers; that example scores lower on files (L) but higher on dependencies (XL), whereas here no new packages were added." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: affects multiple agents and workflows (assistant agent, LangGraph agent, workflow nodes) and touches core shared utilities (dependencies, exceptions, authentication)",
+    "Technical Risk bumped from L to XL: affects authorization (model access enforcement on all call paths and the LLM proxy)"
+  ],
+  "split_recommendation": "Already delivered as one change (single repo, codemie). In hindsight a by-dependency split would have fit: (1) ModelAccess resolver, model_access_context scope and cohort access reader with picker/catalog integration; (2) enforcement on agent, workflow, toolkit and datasource call paths; (3) LLM proxy/gateway enforcement and /v1/models narrowing plus cohort admin API flagging."
+}

@@ -1,0 +1,150 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19241",
+  "head": "2a8132d78c09592cf0565d0eb553cfe9e420ad4d",
+  "runner": "custom",
+  "started_at": "2026-12-19T21:16:13Z",
+  "completed_at": "2026-12-19T21:32:50Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4229,
+      "command": "make ruff",
+      "exit_code": 0,
+      "notes": "Includes lint-imports (3 contracts kept); 5059 files unchanged by format."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6732,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2575,
+      "command": "make license-check",
+      "exit_code": 0,
+      "notes": "Checked 4718 files, 0 missing; header fix from previous run is now committed (2a8132d78)."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 80931,
+      "command": "make gitleaks",
+      "exit_code": 0,
+      "notes": "Docker available; gitleaks dir --redact scanned ~118.92 MB, no leaks found."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 690000,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "106 failed, 55198 passed, 1833 skipped, 7 errors. All 113 failing ids were re-run on a clean extract of main (4dcf38c80, same venv): 106 fail there too (stale codemie_enterprise package: workflow_recovery/mcp_auth bridges; no langfuse module; cli_analytics live postgres; cost_centers router). Branch-only (pass on main, fail here): 5 in tests/codemie/configs/test_customer_config.py (TestCustomerConfig::test_get_enabled_components, TestRuntimeFeatures::test_disabled_runtime_features_excluded_like_yaml, ::test_runtime_features_enterprise_installed, ::test_runtime_features_enterprise_not_installed, ::test_runtime_features_override_yaml), each count off by one (e.g. 18 != 17) after the branch added a feature to config/customer/customer-config.yaml. Not branch-related: tests/scripts/test_pre_push_hook.py::test_a_broken_python3_falls_back_to_python_and_still_checks (branch does not touch scripts/; hook hits 'No such file or directory' in this checkout whose path contains a space, passes from the space-free main extract) and tests/codemie/repository/test_upload_state_constants.py::test_the_backend_constants_equal_the_uploaders (passes when re-run serially on the branch; flaky under -n 3). test_openapi_snapshot now passes."
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 94,
+      "command": "make test-pg",
+      "exit_code": 2,
+      "notes": "Required: diff adds Alembic migration src/external/alembic/versions/b3c5d7e9f1a2_create_cohorts.py. HOSTED_TEST_DATABASE_URL is unset, so the target refuses to run (guide Fail criterion). No test under tests/ references revision b3c5d7e9f1a2; migration unverified on PostgreSQL."
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 39862,
+      "command": "make test-acs",
+      "exit_code": 0,
+      "notes": "Skip-if not met (diff touches migrations). 20 passed, 0 skipped."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: user did not request coverage."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 200,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip, exit 0: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' Enable with SONAR_TOKEN (env or .env.local) and Sonar host access."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "Composite of ruff, license, gitleaks and test, each run individually above; it would stop at the failing test target."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1755,
+      "command": "make ruff-changed",
+      "exit_code": 0,
+      "notes": "strict ruff: no new issue (37 changed Python files vs merge base 4dcf38c801b2)."
+    },
+    {
+      "id": "codemie-gitleaks",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 2755,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: nothing staged, 'scanned ~0 bytes (0)'. Runs on staged content at commit time; full-tree scan covered by the secrets gate."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "command": "bash scripts/git-hooks/commit_msg.sh <msg-file> (each commit main..HEAD)",
+      "exit_code": 0,
+      "notes": "Hook script passed for every commit message in main..HEAD."
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 522,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0,
+      "notes": "Pre-push hook command; 244 + 17 version files OK. Makefile check-alembic calls bare python (mismatch with hook)."
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "command": "wait-ci-init (.gitlab-ci.yml include epm-cdme/codemie-gitlab-templates pre-ci-guard.yml)",
+      "notes": "Waits for external contexts ci-pipeline and compliance-report on MRs to main; cannot run locally. Guide says no .gitlab-ci.yml exists, but one does (mismatch). Only CI and the compliance bot can settle it."
+    }
+  ],
+  "failures": {
+    "unit": "Message: SharePointDatasourceConfig instantiated: loader_batch_size=20 loader_timeout=300 chunk_size=2000 chunk_overlap=200 max_file_size_mb=50 max_retries=3 graph_api_version='v1.0' graph_base_url='https://graph.microsoft.com' fetch_timeout_seconds=1800\n\nTimestamp: 2026-12-19 23:16:29 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: SVNDatasourceConfig instantiated: loader_batch_size=250 checkout_timeout_seconds=300 max_file_size_kb=5000\n\nTimestamp: 2026-12-19 23:16:29 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: XWikiDatasourceConfig instantiated: chunk_size=1000 chunk_overlap=50 loader_batch_size=50 loader_max_pages=5000 request_timeout_seconds=30 max_failed_pages_floor=5 max_failed_pages_ratio=0.1\n\nTimestamp: 2026-12-19 23:16:29 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: DatasourceStorageConfig instantiated: embeddings_max_docs_count=20 indexing_bulk_max_chunk_bytes=104857600 indexing_max_retries=2 indexing_error_retry_wait_min_seconds=10 indexing_error_retry_wait_max_seconds=120 indexing_error_retry_wait_multiplier=2 indexing_threads_count=20 processed_documents_threshold=1000 stale_indexing_threshold_seconds=300 stale_indexing_resume_batch_size=5 indexing_heartbeat_interval=10\n\nTimestamp: 2026-12-19 23:16:31 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: BudgetConfig initiated. Config=/Users/Oleksii_Dubachynskyi/Work/Codemie Source/codemie-dev/codemie/config/budgets/budgets-config.yaml. PredefinedBudgets=[PredefinedBudgetConfig(budget_id='default', name='Default Budget', description='Default platform budget for new LiteLLM customers.', soft_budget=50.0, max_budget=100.0, budget_duration='30d', budget_category='platform'), PredefinedBudgetConfig(budget_id='default_premium_models', name='Default Premium Models Budget', description='Default budget for premium model usage across all platform flows.', soft_budget=10.0, max_budget=20.0, budget_duration='30d', budget_category='premium_models')]\n\nTimestamp: 2026-12-19 23:16:36 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: TokenExchangeService initialized with cache_ttl=600s\n\n\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_redis_connect_error_at_start_is_fail_open[redis_fallback]\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_build_oauth2_initiate_response_passes_canonical_resource_to_enterprise_builder\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_write_fails_after_successful_start\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_startup_time_redis_unreachable\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_no_write_after_stop\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_no_write_after_stop_slow_redis\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_start_returning_false_logs_reason_and_returns_none\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_list_recovery_candidates_maps_rows_and_running_steps\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_runs_the_service_under_the_passed_generation_without_a_second_claim\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_returns_start_result\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_error_releases_the_slot_and_raises\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_calls_are_not_serialised\nFAILED tests/scripts/test_pre_push_hook.py::test_a_broken_python3_falls_back_to_python_and_still_checks\nERROR tests/enterprise/langfuse/test_cost_callback_real_handler.py\nERROR tests/enterprise/langfuse/test_cost_callback_registration.py\nERROR tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py\nERROR tests/enterprise/workflow_recovery_service/test_auth_required_resume_real_redis.py\nERROR tests/enterprise/workflow_recovery_service/test_detector_skips_ownerless_record.py\nERROR tests/enterprise/workflow_recovery_service/test_execution_record_real_redis.py\nERROR tests/enterprise/workflow_recovery_service/test_hooks.py\n= 106 failed, 55198 passed, 1833 skipped, 6 xfailed, 819 warnings, 7 errors in 668.43s (0:11:08) =\nmake: *** [test] Error 1\n",
+    "test-pg": "test-pg: set HOSTED_TEST_DATABASE_URL to an isolated PostgreSQL database\nmake: *** [test-pg] Error 1"
+  }
+}

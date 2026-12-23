@@ -3658,12 +3658,14 @@ class TestCountDocuments:
 
 class TestMultiprocessExtraction:
     def test_extract_goes_through_maybe_pool_submit_not_the_executor(self, loader):
-        from codemie.datasource.loader.sharepoint_loader import extract_documents_from_bytes
+        from codemie.datasource.loader.sharepoint_loader import extract_documents_from_bytes, run_as_user
+        from codemie.service.llm.model_access_context import model_access_scope
 
         loader.request_uuid = "req-1"
         loader.datasource_id = "ds-1"
 
         with (
+            model_access_scope("user-1"),
             patch("codemie.datasource.loader.sharepoint_loader.maybe_pool_submit", return_value=["doc"]) as mock_submit,
             patch("codemie.datasource.loader.file_processor_pool.FileProcessPoolManager.get_executor") as mock_get,
         ):
@@ -3671,7 +3673,15 @@ class TestMultiprocessExtraction:
 
         assert result == ["doc"]
         mock_submit.assert_called_once_with(
-            extract_documents_from_bytes, b"bytes", "file.docx", "req-1", ",", True, datasource_id="ds-1"
+            run_as_user,
+            "user-1",
+            extract_documents_from_bytes,
+            b"bytes",
+            "file.docx",
+            "req-1",
+            ",",
+            True,
+            datasource_id="ds-1",
         )
         mock_get.assert_not_called()
 

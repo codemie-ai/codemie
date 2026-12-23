@@ -415,6 +415,12 @@ components:
       computeWarningPercent: "80"
       limitStopGraceSeconds: "60"
 
+  - id: "features:cohortsEnabled"
+    settings:
+      enabled: false
+      name: "Cohorts"
+      description: "Cohort management pages and the cohort model limits on every model call and picker."
+
 preconfigured_assistants:
   # Optional settings.llm_model_type overrides the assistant model on creation and every deployment.
   # Use a model ID available in this deployment; omit it to keep the existing model fallback behavior.

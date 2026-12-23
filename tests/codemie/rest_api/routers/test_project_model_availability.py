@@ -318,7 +318,7 @@ class TestModelFilteringByProject:
         get_llm_models(user=regular_user, include_all=False, project=mock_project)
 
         mock_llm_service.get_allowed_router_options.assert_called_once_with(
-            include_all=False, project=mock_project, user=regular_user
+            include_all=False, project=mock_project, user=regular_user, apply_cohort_limit=True
         )
 
     @patch("codemie.rest_api.routers.llm_models.llm_service")

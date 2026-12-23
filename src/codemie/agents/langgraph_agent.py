@@ -90,6 +90,7 @@ from codemie.agents.agent_runtime_utils import (
     serialize_tool_calls,
     transform_history,
     truncate_log_value,
+    capture_run_context,
     with_captured_origin,
 )
 from codemie.agents.agent_callback_factory import build_supervisor_callbacks, build_tool_callbacks
@@ -135,7 +136,6 @@ from codemie.service.headroom.models import ResolvedHeadroomConfig
 from codemie.service.file_service.image_service import ImageService
 from codemie.service.llm_service.llm_service import LLMService
 from codemie.service.llm_service.utils import set_llm_context
-from codemie.service.spend.origin_context import current_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 from codemie.templates.agents.assistant_base import markdown_response_prompt, supervisor_result_synthesis_prompt
 from codemie.core.exceptions import (
@@ -294,7 +294,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         self.billing_assistant = billing_assistant
         self.override_global_checkpointer = override_global_checkpointer
         self.trace_context = trace_context
-        self._origin = current_origin()
+        capture_run_context(self)  # origin and model-access scope, re-entered by with_captured_origin
         self._current_llm_run_id: uuid.UUID | None = None  # tracks active LLM invocation
         self._last_truncated: bool = False
         self._sub_assistant_name_mapping: dict[str, str] = {}

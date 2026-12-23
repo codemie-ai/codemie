@@ -53,13 +53,21 @@ from codemie.configs.customer_config import customer_config
 from codemie.configs.logger import logger
 from codemie.core.constants import CodeIndexType, ToolType
 from codemie.core.dependecies import get_llm_by_credentials
-from codemie.core.exceptions import ModelNotWhitelistedException
+from codemie.core.exceptions import (
+    CohortAccessUnavailableException,
+    ModelAvailabilityException,
+    ModelNotWhitelistedException,
+)
 from codemie.core.models import AssistantChatRequest, CodeFields, IdeChatRequest, ToolConfig
 from codemie.core.thread import MessageQueue
 from codemie.service.file_service.decoded_csv import get_decoded_csv
 from codemie.service.file_service.markdown_cache_service import MarkdownCacheService
 from codemie.service.file_service.shared_file_text import SharedFileText
-from codemie.service.llm.model_availability_service import ModelAvailabilityService, ProjectModelPolicy
+from codemie.service.llm.model_availability_service import (
+    ModelAvailabilityService,
+    ProjectModelPolicy,
+    cohort_model_access,
+)
 from codemie.service.provider.provider_header_context import ProviderHeaderContext
 from codemie.core.utils import build_unique_file_objects_list
 from codemie.rest_api.models.assistant import (
@@ -1038,11 +1046,13 @@ class ToolkitService:
         if llm_model and 'chat_model' in tool_fields:
             try:
                 effective_llm = llm_model
+                require = None
                 multimodal_llms = llm_service.get_multimodal_llms()
                 if multimodal_llms:
                     effective_llm = multimodal_llms[0]
+                    require = llm_service.is_multimodal
                 chat_model_instance = get_llm_by_credentials(
-                    llm_model=effective_llm, streaming=False, request_id=request_uuid
+                    llm_model=effective_llm, streaming=False, request_id=request_uuid, require=require
                 )
                 logger.debug(f"Injecting chat_model (model={effective_llm}) into '{assistant_tool.name}'")
                 return tool_definition.tool_class(config=stored_config, chat_model=chat_model_instance, **extra)
@@ -1107,8 +1117,9 @@ class ToolkitService:
         """Build an OCR chat model; the name is LLM-supplied, so it must be an allowed multimodal model.
 
         The user's model override, when one exists, is their whole model set; otherwise the project's
-        whitelist applies. It rejects rather than falls back (unlike get_llm_by_credentials): a silent
-        swap could land on a model that cannot read images.
+        whitelist applies; the user's cohort list, when one limits them, applies on top. It rejects, naming
+        the allowed models, rather than falls back (unlike get_llm_by_credentials): a silent swap could land
+        on a model that cannot read images.
         """
         if name not in llm_service.get_multimodal_llm_names():
             raise ValueError("OCR model is not an allowed multimodal model")
@@ -1121,6 +1132,9 @@ class ToolkitService:
                 project_name or "",
                 details="Model is not in the user's model override. Please use available models.",
             )
+        access = cohort_model_access(user_id, project_name, context="ocr_model")
+        if access is not None:
+            access.check(name)
         return get_llm_by_credentials(llm_model=name, streaming=False, request_id=request_uuid)
 
     @staticmethod
@@ -1746,11 +1760,24 @@ class ToolkitService:
         if llm_deployment_name not in multimodal_llms:
             multimodal_llm = False
             if multimodal_llms:
-                llm = get_llm_by_credentials(llm_model=multimodal_llms[0], streaming=False, request_id=request_uuid)
+                llm = cls._build_file_vision_model(multimodal_llms[0], request_uuid)
         else:
             llm = get_llm_by_credentials(llm_model=llm_deployment_name, streaming=False, request_id=request_uuid)
 
         return llm, multimodal_llm
+
+    @staticmethod
+    def _build_file_vision_model(name: str, request_uuid: str) -> Any:
+        """A model that reads images, or None when the user's limits leave none: files are then read without it."""
+        try:
+            return get_llm_by_credentials(
+                llm_model=name, streaming=False, request_id=request_uuid, require=llm_service.is_multimodal
+            )
+        except CohortAccessUnavailableException:
+            raise
+        except ModelAvailabilityException as e:
+            logger.warning(f"No allowed model can read images: {e.message}")
+            return None
 
     @classmethod
     def _get_non_image_files(cls, file_objects: list[FileObject]) -> list:

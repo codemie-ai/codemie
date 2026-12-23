@@ -24,8 +24,8 @@ from uuid import uuid4
 import pytest
 
 from codemie.service.llm.model_availability_service import ModelAvailabilityService
+from codemie.service.llm.model_access_context import current_scope, model_access_scope
 from codemie.service.llm.user_override_cache import (
-    _request_cache,
     clear_request_override_cache,
     load_user_override,
     request_override_cache,
@@ -93,7 +93,7 @@ def test_nothing_survives_the_request():
     with patch(LOOKUP, return_value=None) as lookup:
         with request_override_cache():
             load_user_override("u1", "proj")
-        assert _request_cache.get() is None
+        assert current_scope() is None
         with request_override_cache():
             load_user_override("u1", "proj")
 
@@ -114,7 +114,24 @@ def test_clearing_makes_the_request_read_again():
 def test_clearing_outside_a_request_does_nothing():
     clear_request_override_cache()
 
-    assert _request_cache.get() is None
+    assert current_scope() is None
+
+
+def test_overrides_live_in_the_model_access_scope():
+    """One scope per request holds both the cohort entry and the override entries."""
+    with patch(LOOKUP, return_value=None) as lookup:
+        with model_access_scope("u1"):
+            load_user_override("u1", "proj")
+            assert current_scope().overrides == {("u1", "proj"): None}
+            load_user_override("u1", "proj")
+
+    lookup.assert_called_once()
+
+
+def test_the_request_alias_opens_a_scope_without_identity():
+    with request_override_cache():
+        assert current_scope() is not None
+        assert current_scope().user_id is None
 
 
 def test_a_thread_started_with_asyncio_shares_the_requests_cache():
@@ -274,14 +291,15 @@ async def test_the_middleware_opens_a_request_scope_around_the_call():
     seen = {}
 
     async def call_next(request):
-        seen["inside"] = _request_cache.get()
+        scope = current_scope()
+        seen["inside"] = scope.overrides if scope is not None else None
         return "response"
 
     response = await remember_user_model_overrides_per_request(MagicMock(), call_next)
 
     assert response == "response"
     assert seen["inside"] == {}
-    assert _request_cache.get() is None
+    assert current_scope() is None
 
 
 @pytest.mark.asyncio
@@ -293,4 +311,4 @@ async def test_the_middleware_closes_the_scope_when_the_call_fails():
     with pytest.raises(RuntimeError):
         await remember_user_model_overrides_per_request(MagicMock(), call_next)
 
-    assert _request_cache.get() is None
+    assert current_scope() is None

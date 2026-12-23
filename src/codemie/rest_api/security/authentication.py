@@ -117,6 +117,7 @@ def finish_authentication(
         set_current_client_access_token(user.client_access_token)
 
     from codemie.configs.logger import set_logging_info
+    from codemie.service.llm.model_access_context import set_scope_user
     from codemie_acs.api import attach_request_context
 
     correlation_id = getattr(request.state, "uuid", None)
@@ -133,6 +134,7 @@ def finish_authentication(
         channel=channel,
         route=request.scope.get("route"),
     )
+    set_scope_user(user.id)
 
     return user
 

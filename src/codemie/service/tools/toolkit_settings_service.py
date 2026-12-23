@@ -14,7 +14,7 @@
 
 from collections.abc import Callable
 from functools import lru_cache
-from typing import Any, List, Optional
+from typing import Any, List
 
 from codemie_tools.base.artifact_publishing import PublishContext
 from codemie_tools.base.file_object import FileObject
@@ -30,11 +30,15 @@ from codemie.agents.tools.code.code_toolkit import CodeToolkit
 from codemie.configs import config, logger
 from codemie.configs.llm_config import is_unavailable
 from codemie.core.dependecies import get_indexed_repo, get_llm_by_credentials
+from codemie.core.exceptions import ModelAvailabilityException
 from codemie.core.models import CodeFields, CodeRepoType, GitRepo, ToolConfig
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.rest_api.models.assistant import Assistant, ContextType
 from codemie.rest_api.models.index import CodeIndexInfo
 from codemie.rest_api.security.user import User
+from codemie.service.llm.model_access import ModelAccess
+from codemie.service.llm.model_access_context import current_user_id
+from codemie.service.llm.model_availability_service import cohort_model_access
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.artifact_publisher import ArtifactPublisherService
 
@@ -71,9 +75,12 @@ def git_provider_for_url(integration_url: str) -> CodeRepoType:
 class ToolkitSettingService:
     @staticmethod
     def _resolve_image_generation_model(
-        assistant: Optional[Assistant] = None, request: Optional[object] = None
-    ) -> Optional[str]:
-        """Use the first configured image model that is not administratively disabled."""
+        assistant: Assistant | None = None, request: object | None = None
+    ) -> str | None:
+        """Use the first configured image model that is not administratively disabled.
+
+        For a cohort-limited user it must also be allowed, else the first allowed image model is used; None when
+        the cohort allows no image model."""
         candidates = [
             model
             for model in (
@@ -86,6 +93,10 @@ class ToolkitSettingService:
         if not candidates:
             return None
 
+        access = cohort_model_access(current_user_id(), None, context="image_generation")
+        if access is not None:
+            return ToolkitSettingService._choose_allowed_image_model(access, candidates)
+
         # Read persisted statuses through the shared cache, matching either catalog name.
         # Legacy direct deployments absent from the catalog retain their existing behavior.
         disabled_names = {
@@ -97,10 +108,28 @@ class ToolkitSettingService:
         return next((model for model in candidates if model.strip() not in disabled_names), None)
 
     @staticmethod
+    def _choose_allowed_image_model(access: ModelAccess, candidates: list[str]) -> str | None:
+        image_models = {
+            name
+            for model in llm_service.get_all_llm_model_info()
+            if model.supports_image_generation and not is_unavailable(model.status)
+            for name in (model.base_name, model.deployment_name)
+        }
+        try:
+            return access.choose(
+                [model.strip() for model in candidates],
+                context="image_generation",
+                require=image_models.__contains__,
+            )
+        except ModelAvailabilityException as e:
+            logger.warning(f"No image generation model is allowed for the user: {e.message}")
+            return None
+
+    @staticmethod
     def _build_image_generator(
-        assistant: Optional[Assistant] = None,
-        request: Optional[object] = None,
-        request_uuid: Optional[str] = None,
+        assistant: Assistant | None = None,
+        request: object | None = None,
+        request_uuid: str | None = None,
     ):
         from codemie_tools.data_management.file_system.image_generator import (
             ChatModelImageGenerator,
@@ -140,7 +169,7 @@ class ToolkitSettingService:
         return None
 
     @staticmethod
-    def _build_workspace_image_generator(assistant: Optional[Assistant] = None, request: Optional[object] = None):
+    def _build_workspace_image_generator(assistant: Assistant | None = None, request: object | None = None):
         from codemie_tools.data_management.file_system.image_generator import (
             LiteLLMImageConfig,
             LiteLLMImageGenerator,
@@ -179,9 +208,9 @@ class ToolkitSettingService:
         user_id: str,
         llm_model: Any,
         request_uuid: str,
-        assistant_id: Optional[str] = None,
+        assistant_id: str | None = None,
         is_react: bool = True,
-        tools_config: Optional[List[ToolConfig]] = None,
+        tools_config: List[ToolConfig] | None = None,
     ):
         from codemie.service.settings.settings import SettingsService
 
@@ -349,8 +378,8 @@ class ToolkitSettingService:
         user: User,
         llm_model: Any,
         request_uuid: str,
-        tools_config: Optional[List[ToolConfig]] = None,
-        input_files: Optional[List[FileObject]] = None,
+        tools_config: List[ToolConfig] | None = None,
+        input_files: List[FileObject] | None = None,
         conversation_id: str | None = None,
     ):
         from codemie.service.settings.settings import SettingsService
@@ -441,7 +470,7 @@ class ToolkitSettingService:
         return False
 
     @classmethod
-    def _find_tool_config_by_name(cls, tools_config: List[ToolConfig], name: str) -> Optional[ToolConfig]:
+    def _find_tool_config_by_name(cls, tools_config: List[ToolConfig], name: str) -> ToolConfig | None:
         """
         Find a specific tool configuration by name from a list of tool configurations.
 

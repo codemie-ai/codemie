@@ -19,6 +19,7 @@ from __future__ import annotations
 import gc
 import os
 import tempfile
+import threading
 
 
 from langchain_community.document_loaders import CSVLoader, UnstructuredPowerPointLoader
@@ -36,6 +37,7 @@ from langchain_markitdown import (
 
 from codemie.configs import logger
 from codemie.configs.pyroscope_config import pyroscope_profile
+from codemie.core.exceptions import CohortAccessUnavailableException, ModelAvailabilityException
 from codemie.core.utils import get_file_extension
 from codemie.datasource.datasource_file_storage import DatasourceFileStorage
 from codemie.datasource.exceptions import UnreadableWorkbookError
@@ -43,6 +45,7 @@ from codemie.datasource.loader.binary.image_loader import ImageLoader
 from codemie.core.dependecies import get_llm_by_credentials
 from codemie.datasource.loader.docx_loader import DocxLoader
 from codemie.datasource.loader.eml_loader import EmlLoader
+from codemie.datasource.loader.file_processor_pool import FileProcessPoolManager
 from codemie.datasource.loader.binary.msg_loader import OutlookMsgWithAttachmentsLoader
 from codemie.datasource.loader.binary.pdf_plumber_loader import PDFPlumberLoader
 from codemie.datasource.loader.vsdx_loader import VsdxLoader
@@ -83,19 +86,42 @@ DEFAULT_LOADER_KWARGS: dict[str, dict] = {
 }
 
 
+_live_catalog_loaded = threading.Event()
+
+
+def _load_catalog_for_limited_user() -> None:
+    """Load the live model catalog into a pool worker before it picks a model for a cohort-limited user.
+
+    A worker process starts with the YAML catalog, which may know none of the models the cohort allows."""
+    from codemie.service.analytics.cli_analytics_jobs import load_request_catalog
+    from codemie.service.llm.model_access_context import cohort_list
+
+    if not FileProcessPoolManager._in_pool_worker or _live_catalog_loaded.is_set():
+        return
+    if cohort_list("file_worker") is not None and load_request_catalog():
+        _live_catalog_loaded.set()
+
+
 def _build_images_parser(request_uuid: str | None) -> BaseImageBlobParser:
     from codemie.service.llm_service.llm_service import llm_service
 
+    _load_catalog_for_limited_user()
     multimodal_llms = llm_service.get_multimodal_llms()
     if multimodal_llms:
         from langchain_community.document_loaders.parsers import LLMImageBlobParser
 
-        llm = get_llm_by_credentials(
-            llm_model=multimodal_llms[0],
-            streaming=False,
-            request_id=request_uuid,
-        )
-        return LLMImageBlobParser(model=llm)
+        try:
+            llm = get_llm_by_credentials(
+                llm_model=multimodal_llms[0],
+                streaming=False,
+                request_id=request_uuid,
+                require=llm_service.is_multimodal,
+            )
+            return LLMImageBlobParser(model=llm)
+        except CohortAccessUnavailableException:
+            raise
+        except ModelAvailabilityException as e:
+            logger.warning(f"No allowed model can read images, using OCR instead: {e.message}")
 
     from langchain_community.document_loaders.parsers import TesseractBlobParser
 

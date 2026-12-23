@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.configs.llm_config import LLMModel, ModelStatus
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.tools import toolkit_settings_service as settings
@@ -231,3 +232,35 @@ def test_retired_image_model_is_skipped(image_models):
     )
 
     assert result == "assistant-image"
+
+
+@pytest.mark.parametrize(
+    "cohort,expected",
+    [
+        ({"request-image", "global-image"}, "request-image"),
+        ({"global-image"}, "global-image"),
+        ({"other-image"}, "other-image"),
+        ({"text-only"}, None),
+    ],
+)
+def test_cohort_limited_user_generates_only_with_allowed_image_models(image_models, cohort, expected):
+    from codemie.service.llm.model_access_context import model_access_scope
+
+    context = "codemie.service.llm.model_access_context"
+    other = LLMModel(
+        base_name="other-image", deployment_name="dep-other-image", enabled=True, supports_image_generation=True
+    )
+    text_only = LLMModel(base_name="text-only", deployment_name="dep-text-only", enabled=True)
+    image_models.catalog.return_value = [text_only, *image_models.models.values(), other]
+    with (
+        patch(f"{context}.customer_config") as flags,
+        patch(f"{context}.cohort_list_for_user", return_value=CohortLimit(frozenset(cohort))),
+        patch.object(llm_service, "get_llm_routers", return_value=[]),
+        model_access_scope("user-1"),
+    ):
+        flags.is_feature_enabled.return_value = True
+        result = settings.ToolkitSettingService._resolve_image_generation_model(
+            image_models.assistant, image_models.request
+        )
+
+    assert result == expected

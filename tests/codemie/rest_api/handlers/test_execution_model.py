@@ -20,7 +20,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from codemie.core.exceptions import ModelNotWhitelistedException, NoDefaultModelException
+from codemie.core.exceptions import (
+    CohortAccessUnavailableException,
+    ModelNotWhitelistedException,
+    NoCommonModelException,
+    NoDefaultModelException,
+)
 from codemie.core.models import AssistantChatRequest
 from codemie.rest_api.handlers.execution_model import RequestExecutionModel
 from codemie.rest_api.models.assistant import AssistantType
@@ -78,7 +83,15 @@ def test_agent_without_a_model_is_not_recorded(assistant, request_, agent_model)
         bedrock.stop()
 
 
-@pytest.mark.parametrize("error", [ModelNotWhitelistedException("m", "p", details="d"), NoDefaultModelException("p")])
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModelNotWhitelistedException("m", "p", details="d"),
+        NoDefaultModelException("p"),
+        NoCommonModelException({"haiku"}, ["sonnet"], other_list="project"),
+        CohortAccessUnavailableException(),
+    ],
+)
 def test_falls_back_to_the_raw_pick_when_the_project_allows_no_model(assistant, request_, error):
     tracker, bedrock = _tracker(assistant)
     try:

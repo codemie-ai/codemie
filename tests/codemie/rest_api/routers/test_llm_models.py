@@ -178,7 +178,7 @@ def test_global_default_agrees_across_public_endpoints(mock_llm_service, user):
     assert client.get("/v1/default_models/code").json()["base_name"] == "configured"
     assert mock_llm_service.get_allowed_router_options.call_count == 3
     assert all(
-        call.kwargs == {"include_all": False, "project": None, "user": user}
+        call.kwargs == {"include_all": False, "project": None, "user": user, "apply_cohort_limit": True}
         for call in mock_llm_service.get_allowed_router_options.call_args_list
     )
 
@@ -484,6 +484,18 @@ class TestIncludeAllParameter:
         call_args = mock_llm_service.get_allowed_embedding_models.call_args
         assert call_args.kwargs['include_all'] is True
 
+    @pytest.mark.parametrize("query,applied", [("", True), ("?apply_cohort_limit=false", False)])
+    def test_cohort_limit_can_be_left_out_of_the_list(self, mock_llm_service, query, applied):
+        mock_llm_service.get_allowed_chat_models.return_value = []
+        mock_llm_service.get_allowed_router_options.return_value = []
+        mock_llm_service.get_user_model_override.return_value = None
+
+        response = client.get(f"/v1/llm_models{query}")
+
+        assert response.status_code == 200
+        assert mock_llm_service.get_allowed_chat_models.call_args.kwargs["apply_cohort_limit"] is applied
+        assert mock_llm_service.get_allowed_router_options.call_args.kwargs["apply_cohort_limit"] is applied
+
     def test_image_generation_models_respects_include_all(self, mock_llm_service):
         """Image generation endpoint should also respect include_all parameter."""
         mock_llm_service.get_allowed_image_generation_models.return_value = []
@@ -661,6 +673,71 @@ class TestDefaultModelFromOverrides:
 
         assert response.status_code == 200
         assert self._defaults(response) == {"model-a": True, "model-b": False}
+
+
+class TestCohortDefaultInPickers:
+    """A cohort-limited user's picker marks what execution picks: override, project and platform defaults, then
+    the cohort defaults in cohort order, then the first listed model."""
+
+    COHORT_DEFAULTS = "codemie.rest_api.routers.llm_models.cohort_default_models"
+
+    @pytest.fixture(autouse=True)
+    def default_projection(self, mock_llm_service):
+        from codemie.service.llm_service.llm_service import LLMService
+
+        mock_llm_service._global_default_fields.side_effect = LLMService._global_default_fields
+        mock_llm_service.get_allowed_router_options.return_value = []
+        mock_llm_service.get_user_model_override.return_value = None
+
+    @staticmethod
+    def _models(platform_default=None):
+        return [
+            LLMModel(base_name=name, deployment_name=f"{name}-dep", enabled=True, default=name == platform_default)
+            for name in ("model-a", "model-b", "model-c")
+        ]
+
+    @staticmethod
+    def _defaults(response):
+        assert response.status_code == 200, response.text
+        return [m["base_name"] for m in response.json() if m["default"]]
+
+    def test_first_allowed_cohort_default_is_marked_when_no_earlier_default_is_listed(self, mock_llm_service):
+        mock_llm_service.get_allowed_chat_models.return_value = self._models()
+        with patch(self.COHORT_DEFAULTS, return_value=("model-x-dep", "model-b-dep", "model-c-dep")):
+            assert self._defaults(client.get("/v1/llm_models")) == ["model-b"]
+
+    def test_the_default_model_route_returns_the_cohort_default(self, mock_llm_service):
+        mock_llm_service.get_allowed_chat_models.return_value = self._models()
+        with patch(self.COHORT_DEFAULTS, return_value=("model-c-dep",)):
+            response = client.get("/v1/default_models/global")
+        assert response.json()["base_name"] == "model-c"
+
+    def test_platform_default_comes_before_the_cohort_default(self, mock_llm_service):
+        mock_llm_service.get_allowed_chat_models.return_value = self._models(platform_default="model-c")
+        with patch(self.COHORT_DEFAULTS, return_value=("model-b-dep",)):
+            assert self._defaults(client.get("/v1/llm_models")) == ["model-c"]
+
+    def test_project_default_comes_before_the_cohort_default(self, mock_llm_service):
+        from codemie.core.models import Application
+        from codemie.rest_api.routers import llm_models as llm_models_router
+
+        project = Application(id="proj-1", name="proj-1", default_model="model-a-dep")
+        app.dependency_overrides[llm_models_router.get_project_from_id] = lambda: project
+        mock_llm_service.get_allowed_chat_models.return_value = self._models()
+        with patch(self.COHORT_DEFAULTS, return_value=("model-b-dep",)):
+            assert self._defaults(client.get("/v1/llm_models", params={"project_id": "proj-1"})) == ["model-a"]
+
+    def test_the_admin_listing_ignores_the_cohort_defaults(self, mock_llm_service):
+        mock_llm_service.get_allowed_chat_models.return_value = self._models()
+        with patch(self.COHORT_DEFAULTS, return_value=("model-b-dep",)) as cohort_defaults:
+            response = client.get("/v1/llm_models", params={"apply_cohort_limit": "false"})
+        assert self._defaults(response) == []
+        cohort_defaults.assert_not_called()
+
+    def test_without_a_cohort_limit_nothing_changes(self, mock_llm_service):
+        mock_llm_service.get_allowed_chat_models.return_value = self._models()
+        with patch(self.COHORT_DEFAULTS, return_value=()):
+            assert self._defaults(client.get("/v1/llm_models")) == []
 
 
 class TestProjectAccessCheck:

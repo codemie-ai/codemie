@@ -1,0 +1,1041 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved check round: 14/14 blocking resolved, confidence medium"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User: fix recommended (14 blocking fix-now, advisory fix-later, CR-021 accept); CR-005/006 proxy project = budget-attributed project"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved check round: 14/14 blocking resolved, confidence medium"
+    }
+  ],
+  "reviewed_head": "05a343c09815535f6d40c060804b00994e9086de",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 14 blocking findings in the fix set: all 14 resolved (12 code findings verified at the current source, CR-005/CR-006 resolved by the recorded budget-attributed-project decision, which the code implements). Confidence medium because CR-010 covers only tool-calling agents as the capability-bound caller; 9 advisory findings were outside the fix set and not re-checked.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 12,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 310,
+      "title": "Cohort proxy helpers appended to large module",
+      "problem": "code-quality.md Module Cohesion: the cohort-enforcement concern (_model_access_for, _no_common_model_refusal, _enforce_cohort_model, _narrow_models_to_cohort) was appended to the 2777-line proxy_router.py (310-362) and the picker narrowing (_narrow_by_cohort, _narrow_router_options_by_cohort) to the 1573-line llm_service.py (1406-1440).",
+      "impact": "Violates a documented module-cohesion rule for a nameable new concern, which blocks the workflow per the standards audit.",
+      "recommendation": "Move the proxy cohort helpers into a dedicated module (e.g. enterprise/litellm/proxy_cohort_access.py) and the picker narrowing next to model_access.py; import them from the existing modules.",
+      "status": "resolved",
+      "check_notes": "Proxy cohort helpers moved to enterprise/litellm/proxy_cohort_access.py; picker narrowing moved to service/llm/model_access_pickers.py.",
+      "fix": {
+        "change": "Proxy cohort helpers moved to enterprise/litellm/proxy_cohort_access.py; picker narrowing moved to service/llm/model_access_pickers.py",
+        "test": "tests/enterprise/litellm/test_proxy_router.py::TestCohortModelAccess::* and tests/codemie/service/test_llm_service.py::TestCohortLimitedPickers"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 311,
+      "title": "Untyped functions and bare generics",
+      "problem": "code-quality.md Types And Imports: _model_access_for, _reentered_model_access, catalog_entry and _llm_service have no return type; request_info: dict, data: list, routers: list, tuple[list, list], catalog: list | None, _routers -> dict and dict[tuple, list[str]] are unparameterized (proxy_router.py:311/326/349, agent_runtime_utils.py:234, catalog_helpers.py:55, model_access.py:58/112, cohort_membership.py:56).",
+      "impact": "Documented code-quality rule for new code is not met.",
+      "recommendation": "Add return types (Iterator[None] for the context managers, LLMModel | None for catalog_entry, LLMService for _llm_service) and parameterize the generics (dict[str, Any], list[LLMModel], list[dict[str, object]], tuple[str, ...]).",
+      "status": "resolved",
+      "check_notes": "Return types and parameterized generics added in proxy_cohort_access, agent_runtime_utils, catalog_helpers, model_access, cohort_membership.",
+      "fix": {
+        "change": "Return types and parameterized generics on the new helpers, catalog_entry, _llm_service, _routers, _reentered_model_access and user_cohorts assignments",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 331,
+      "title": "Proxy cohort check bypassed outside JSON body",
+      "problem": "_enforce_cohort_model returns early unless request_body is a dict with a top-level 'model'. _extract_model (proxy_router.py:918) also resolves the model from the URL path param model_name (Gemini-style /v1beta/models/{model_name}:generateContent) and the CLI model header, and non-JSON bodies (multipart uploads) are skipped too; such requests set request_info[LLM_MODEL] but are forwarded without any cohort check.",
+      "impact": "Access-control bypass of the feature itself: a cohort-limited caller reaches any model through path-parameter or non-JSON proxy endpoints, on both the LLM proxy and the gateway.",
+      "recommendation": "Enforce on the resolved model (request_info[LLM_MODEL]) rather than only request_body['model']; refuse with 403 when a path or header model is not allowed (it cannot be rewritten); decide explicitly for non-JSON bodies; add a test for the path-param route.",
+      "status": "resolved",
+      "check_notes": "enforce_cohort_model now checks request_info[LLM_MODEL]; non-rewritable path/header models go through access.check and are refused 403; tests cover path-param and multipart routes.",
+      "fix": {
+        "change": "Proxy enforces on request_info[LLM_MODEL]; body model is rewritten, a path-param or header model is checked and refused with 403",
+        "test": "tests/enterprise/litellm/test_proxy_router.py::TestCohortModelAccess::test_path_param_model_outside_the_cohort_is_refused, test_header_model_on_a_non_json_body_outside_the_cohort_is_refused"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 338,
+      "title": "Embedding requests rewritten to a chat model",
+      "problem": "_enforce_cohort_model runs ModelAccess.choose on every JSON body with a 'model', endpoint-agnostic. A cohort-limited caller posting /v1/embeddings with an embedding model absent from the chat catalog and cohort fails the cohort step and is switched to an allowed chat model.",
+      "impact": "The embeddings call is sent to a chat model and fails, contradicting the spec non-goal that embedding models are not limited. Reachability unconfirmed: did not verify that /v1/embeddings routes through _proxy_to_llm_proxy for cohort-limited users.",
+      "recommendation": "Skip chat-model cohort substitution for embedding endpoints or for models absent from the chat catalog; pass them through unchanged and add a test for POST /v1/embeddings under a cohort limit.",
+      "status": "resolved",
+      "check_notes": "_cohort_step_applies skips embeddings endpoints via is_embeddings_endpoint; test_embeddings_request_is_not_limited.",
+      "fix": {
+        "change": "Embeddings endpoints and unbilled endpoints (listing, health, token counting) skip the cohort step",
+        "test": "tests/enterprise/litellm/test_proxy_router.py::TestCohortModelAccess::test_embeddings_request_is_not_limited"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 338,
+      "title": "Proxy requests skip project and override step",
+      "problem": "Spec requires platform -> cohort -> project on the final proxy/gateway model (AC14), but _enforce_cohort_model builds ModelAccess.for_user(user.id, None), so the personal-override and project-list steps never run on the proxy or gateway routes.",
+      "impact": "A limited member can be switched to a model their project or override excludes, and a cohort-vs-project mismatch never produces the no-common-model refusal on the proxy; spec requirement partially met.",
+      "recommendation": "Decide which project (and so which personal override) applies to a proxy or gateway request, e.g. the budget-attributed project, then build ModelAccess.for_user(user.id, <that project>); or the product owner narrows the spec row to platform -> cohort on the proxy.",
+      "status": "decided",
+      "check_notes": "Decision recorded (budget-attributed project); implemented via proxy_access_project passed to ModelAccess.for_user.",
+      "fix": {
+        "change": "Proxy and gateway apply the project step of the budget-attributed project (and the user's override in it)",
+        "test": "tests/enterprise/litellm/test_proxy_router.py::TestCohortModelAccess::test_project_step_applies_to_the_proxied_model, test_proxy_applies_the_default_project_list"
+      },
+      "decision": {
+        "outcome": "The project step on the proxy, gateway and /v1/models uses the budget-attributed project (and the user's personal override in that project)",
+        "rationale": "User decision recorded at the review gate. Implemented: enforce_cohort_model builds ModelAccess.for_user(user.id, proxy_access_project(request_info, user)), the project the request is attributed to (member header project, else default project; the personal project has no project step); proven by test_project_step_applies_to_the_proxied_model and test_proxy_applies_the_default_project_list."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted; user decision: the project step on the proxy, gateway and /v1/models uses the budget-attributed project (and the user's personal override in that project)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 354,
+      "title": "Proxied models list skips project step",
+      "problem": "Spec requires the proxied /v1/models list to be filtered the same way, but _narrow_models_to_cohort uses ModelAccess.for_user(user_id, None), so no project/override step applies to the list. Same root cause as CR-005.",
+      "impact": "CLI clients list models their project or override excludes; AC14 list half partially met.",
+      "recommendation": "Apply the same project decision as CR-005 in _narrow_models_to_cohort so /v1/models lists exactly what a request would be allowed; or the product owner narrows the spec row.",
+      "status": "decided",
+      "check_notes": "Same decision as CR-005; _build_proxy_response passes proxy_access_project to narrow_models_to_cohort.",
+      "fix": {
+        "change": "/v1/models narrowed with the attributed project; routers kept by the same allows rule as a request",
+        "test": "tests/enterprise/litellm/test_proxy_router.py::TestCohortModelAccess::test_models_list_applies_the_project_step"
+      },
+      "decision": {
+        "outcome": "The project step on the proxy, gateway and /v1/models uses the budget-attributed project (and the user's personal override in that project)",
+        "rationale": "Same decision as CR-005. Implemented: _build_proxy_response passes proxy_access_project(request_info, user) (the budget-attributed project after attribution) to narrow_models_to_cohort, and routers are kept by access.allows like a request; proven by test_models_list_applies_the_project_step."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted; user decision: the project step on the proxy, gateway and /v1/models uses the budget-attributed project (and the user's personal override in that project)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 2536,
+      "title": "Sync cohort read blocks proxy event loop",
+      "problem": "cohort_list_for_user uses a synchronous Session (existence check, assignments, user, membership, enrichment queries). On the proxy it runs directly inside async _proxy_to_llm_proxy via _enforce_cohort_model (:2536) and inside _build_proxy_response via _augment_models_list_response (:2424), with no thread offload; gateway routes open a fresh scope per call, so every call reads.",
+      "impact": "With the flag on, every proxy request blocks the event loop for at least one DB round-trip, slowing all concurrent proxy traffic; spec AC9(b) 'no blocking bridge on the event loop' and story AC9 are only partially met.",
+      "recommendation": "Offload the cohort enforcement and list narrowing from the async handlers, e.g. body_bytes, request_body = await asyncio.to_thread(_enforce_cohort_model, user, request_info, body_bytes, request_body), and the same for _augment_models_list_response; asyncio.to_thread shares the model-access ContextVar.",
+      "status": "resolved",
+      "check_notes": "Proxy enforcement and models-list narrowing run under asyncio.to_thread when the flag is on; off-loop tests added.",
+      "fix": {
+        "change": "Cohort enforcement and models-list narrowing run via asyncio.to_thread when the cohort flag is on",
+        "test": "tests/enterprise/litellm/test_proxy_router.py::TestCohortModelAccess::test_cohort_read_runs_off_the_event_loop, test_models_list_response_is_narrowed_for_the_caller"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/cohorts.py",
+      "line": 374,
+      "title": "Members response lacks enforcement indication",
+      "problem": "model_enforcement_enabled / model_enforcement_notice were added to create, get, list, by-user and set-models responses, but CohortMembersResponse (cohorts.py:332) for GET /v1/admin/cohorts/{cohort_id}/members does not carry them.",
+      "impact": "While the flag is off, one cohort admin API response does not say enforcement is disabled; spec rule and AC13 partially met.",
+      "recommendation": "Add the enforcement fields to CohortMembersResponse and spread **_enforcement_fields() where the members endpoint builds it; add a flag-off test.",
+      "status": "resolved",
+      "check_notes": "CohortMembersResponse gained enforcement fields; list_cohort_members spreads _enforcement_fields(); flag test covers members.",
+      "fix": {
+        "change": "CohortMembersResponse carries model_enforcement_enabled/model_enforcement_notice",
+        "test": "tests/codemie/rest_api/routers/test_cohorts_router.py::test_flag_off_responses_say_enforcement_is_disabled"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/catalog_helpers.py",
+      "line": 1,
+      "title": "New module lacks future annotations import",
+      "problem": "code-quality.md Types And Imports: new modules must add 'from __future__ import annotations'; catalog_helpers.py does not, while the other four new modules do.",
+      "impact": "Documented code-quality rule for new modules is not met.",
+      "recommendation": "Add 'from __future__ import annotations' after the license header.",
+      "status": "resolved",
+      "check_notes": "catalog_helpers.py now imports from __future__ import annotations.",
+      "fix": {
+        "change": "from __future__ import annotations added to catalog_helpers.py",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/llm/model_access.py",
+      "line": 168,
+      "title": "Capability-bound calls swap instead of refusing",
+      "problem": "Spec: any call needing a capability refuses naming the allowed models rather than swaps. ModelAccess.choose gained a require predicate, but no caller in src passes require=; only OCR refuses (via check in toolkit_service.py).",
+      "impact": "Under a cohort limit a capability-bound call other than OCR may be swapped to a model lacking the capability; spec requirement partially met. Reachability unconfirmed: the set of capability-bound callers was not established.",
+      "recommendation": "Identify the capability-bound callers the spec covers (beyond OCR) and pass require=<capability predicate> to ModelAccess.choose so they refuse naming the allowed models; add a test per caller.",
+      "status": "resolved",
+      "check_notes": "AIToolsAgent passes require=access.supports_tools when it has tools; tests cover swap-to-capable and refusal. Only tool-calling identified as capability-bound.",
+      "fix": {
+        "change": "ModelAccess.supports_tools; a tool-calling AIToolsAgent passes require= so it swaps only to a tool-capable model or is refused naming the allowed models",
+        "test": "tests/codemie/service/test_user_override_wiring.py::test_agent_with_tools_is_swapped_only_to_a_model_that_calls_tools, test_agent_with_tools_is_refused_naming_the_allowed_models_when_none_calls_tools"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/llm_service/llm_service.py",
+      "line": 1418,
+      "title": "Router picker and execution check differ",
+      "problem": "_narrow_router_options_by_cohort keeps a router option when its tier models pass router_allowed, while execution (_cohort_allows, model_access.py:122) checks tiers only for Switchyard routers and otherwise the router's own name against the cohort. For a litellm_auto router the two disagree.",
+      "impact": "The picker can offer a router that execution then silently swaps, or hide one execution allows, contradicting AC2. Reachability unconfirmed: litellm_auto option tiers were not traced to execution.",
+      "recommendation": "Apply one rule in both places: keep an option only if access.router_allowed(tiers) and access.allows(option.base_name) for non-Switchyard routers, or teach _cohort_allows the same tier rule.",
+      "status": "resolved",
+      "check_notes": "narrow_router_options_by_cohort also requires access.allows(base_name) for non-Switchyard routers, as recommended; test added.",
+      "fix": {
+        "change": "Router picker keeps a non-Switchyard option only when ModelAccess.allows its own name, as execution does",
+        "test": "tests/codemie/service/test_llm_service.py::TestCohortLimitedPickers::test_litellm_auto_router_shown_only_when_execution_allows_its_name"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/workflows/nodes/base_node.py",
+      "line": 102,
+      "title": "Cohort step escapes workflow fail_open",
+      "problem": "_apply_cohort runs after the resolvers' try/except (base_node.py:185, 230) by design for NoCommonModelException, but ModelAccess also builds ProjectModelPolicy.for_project(project) and loads overrides there, which can raise NotFoundException or other ModelAvailabilityException (deleted project, missing default).",
+      "impact": "On a fail_open=True setup path with a cohort limit and a deleted or broken project, the whole workflow run aborts instead of degrading this node's model. Reachability unconfirmed: did not read ProjectModelPolicy.for_project's raise path.",
+      "recommendation": "Wrap _apply_cohort so NoCommonModelException still re-raises but other ModelAvailabilityException/NotFoundException honour fail_open and return the resolved model.",
+      "status": "resolved",
+      "check_notes": "_apply_cohort re-raises NoCommonModelException but honours fail_open for other ModelAvailabilityException/NotFoundException; tests added.",
+      "fix": {
+        "change": "_apply_cohort honours fail_open for ModelAvailabilityException/NotFoundException; NoCommonModelException still re-raises",
+        "test": "tests/codemie/workflows/test_nodes_user_model_override.py::TestCohortBackstopInNodes::test_fail_open_honours_a_broken_project_in_the_cohort_step"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/agents/test_agent_spend_origin.py",
+      "title": "No real-agent scope re-entry test",
+      "problem": "regression-gap: capture_run_context now captures the model-access scope that with_captured_origin re-enters on the pool thread, but the only test uses a stand-in _Agent (test_model_access_wiring.py:242-246); real AIToolsAgent/LangGraphAgent pool tests assert only current_origin().",
+      "impact": "enforce_allowed_model takes the user from the scope; if either agent stopped capturing or re-entering it, tool LLMs built on assistant_executor would resolve with no user and silently skip both the personal override and the cohort limit, with no failing test.",
+      "recommendation": "Next to TestAIToolsAgentOrigin and the LangGraphAgent tests, build each real agent inside model_access_scope('u1'), run stream/generate with _run_on_bare_pool, record current_user_id() inside the patched _agent_streaming / _invoke_agent, and assert it equals 'u1'.",
+      "status": "resolved",
+      "check_notes": "TestModelAccessScopeReentry runs real AIToolsAgent and LangGraphAgent stream/generate on a bare pool and asserts current_user_id().",
+      "fix": {
+        "change": "Regression tests: real AIToolsAgent and LangGraphAgent re-enter the building scope on a bare pool thread",
+        "test": "tests/codemie/agents/test_agent_spend_origin.py::TestModelAccessScopeReentry"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/enterprise/litellm/test_proxy_router.py",
+      "title": "Models-list call site untested with caller id",
+      "problem": "regression-gap: _build_proxy_response (proxy_router.py:2424) passes user.id to _augment_models_list_response, but every test calls _augment_models_list_response directly (with no user or a literal 'user-1'); _build_proxy_response is never exercised for GET /v1/models.",
+      "impact": "If the call site dropped user.id, CLI clients would list every model and router regardless of cohort and no test would fail.",
+      "recommendation": "Add a proxy-level test in TestCohortModelAccess: cohort({'haiku','sonnet'}), send GET /v1/models through _proxy_to_llm_proxy or the gateway client with a mocked four-model downstream body, and assert only cohort-allowed models and routers are returned.",
+      "status": "resolved",
+      "check_notes": "test_models_list_response_is_narrowed_for_the_caller drives _build_proxy_response for /v1/models and asserts user-1 narrowing.",
+      "fix": {
+        "change": "Regression test: GET /v1/models through _build_proxy_response narrows by the calling user's id",
+        "test": "tests/enterprise/litellm/test_proxy_router.py::TestCohortModelAccess::test_models_list_response_is_narrowed_for_the_caller"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/dependecies.py",
+      "line": 343,
+      "title": "Unscoped paths may drop personal override",
+      "problem": "enforce_allowed_model now takes the user from current_user_id() instead of logging_user_id; a path that sets logging info but never opens or re-enters a model-access scope would resolve with no user. Scopes are opened in main.py middleware, datasource processors, workflow.py and re-entered by agents and the hedged handler.",
+      "impact": "Reachability unconfirmed: no concrete unscoped caller of get_llm_by_credentials was found; on such a path the personal override would be skipped.",
+      "recommendation": "Fall back to the logging user when no scope is open (current_user_id() or _normalise(logging_user_id.get(None))), or log the no-identity case at enforce_allowed_model.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/enterprise/litellm/proxy_router.py",
+      "line": 2536,
+      "title": "Router decision stale after cohort switch",
+      "problem": "_enforce_cohort_model runs after router_session.decide_and_rewrite and updates the body and request_info[LLM_MODEL] but leaves router_session.decision at the router's model.",
+      "impact": "Narrow trigger: only when a router-picked tier is outside the caller's cohort; routing headers and counterfactual cost then report a model that was never called.",
+      "recommendation": "When the cohort step changes the model and router_session.decision is set, update the decision (e.g. router_session.override_model(chosen)).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/handlers/hedged_handler.py",
+      "line": 489,
+      "title": "Failed cohort pre-read retried by both workers",
+      "problem": "The hedged pre-read warms scope.cohort only on success; a failed read is not memoised, so both worker threads retry it, and both share and mutate scope.overrides.",
+      "impact": "Narrow trigger: only after a cohort read failure; costs a duplicate DB read, no wrong result.",
+      "recommendation": "Memoise the failure for the request's hedged workers or pre-load the override entries before starting the threads.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/cohort/cohort_access_reader.py",
+      "line": 38,
+      "title": "Every assignment row loaded per request",
+      "problem": "Once any assignment exists, cohort_list_for_user loads every CohortModelAssignment row with no filter, plus user, membership and enrichment queries, per request or job.",
+      "impact": "Cost grows with the total number of assignments; small today since assignments track cohorts.",
+      "recommendation": "Load only the assignments for the user's cohorts after resolving membership.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/cohort/cohort_access_reader.py",
+      "line": 46,
+      "title": "Admin view and enforcement match enrichment differently",
+      "problem": "cohort_service.cohorts_for_user (admin by-user view) matches UserEnrichment by lower(email), while the enforcement reader matches by user_id; both feed user_cohorts.",
+      "impact": "Narrow trigger: when an enrichment email differs from the user's id mapping, the admin view can show predefined cohorts that are not enforced, or the reverse. Reachability unconfirmed.",
+      "recommendation": "Use the same enrichment key in both lookups.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/llm/model_access.py",
+      "line": 266,
+      "title": "Fallback chain can return a router name",
+      "problem": "_catalog_order appends router base names and _platform_default may itself be a router; on the proxy, choose runs after router resolution, so a router name could be forwarded to LiteLLM, which does not know router names.",
+      "impact": "Narrow trigger: only when no plain catalog model is allowed but a router is, or the platform default is a router; the forwarded call then fails. Reachability unconfirmed.",
+      "recommendation": "Exclude router names from the proxy's fallback chain (or resolve a chosen router before forwarding).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/llm/model_access.py",
+      "line": 289,
+      "title": "Display-only paths count fallbacks",
+      "problem": "Under a cohort limit ModelAccess.choose always logs and counts a substitution, so display-only or report=False paths (_resolve_effective_llm_model, _resolve_build_model(report=False), resolve_assistant_model(report_fallback=False)) now increment MODEL_AVAILABILITY_FALLBACKS_TOTAL_METRIC.",
+      "impact": "Inflated fallback metric for cohort-limited users on every detail view; no execution consequence.",
+      "recommendation": "Is counting display-only resolutions intended? If not, thread a report flag into ModelAccess.choose.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/llm/model_availability_service.py",
+      "title": "Cohort from scope, override from passed user",
+      "problem": "cohort_model_access and ModelAccess take the cohort from the ambient scope user but the override from the user_id passed in; at _narrow_by_cohort, _resolve_build_model, build_agent_for_workflow, validate_model_for_asset_creation and _build_ocr_model the two could differ.",
+      "impact": "Reachability unconfirmed: no call site found where the passed user differs from the scope user; if one exists, one user's cohort mixes with another's override.",
+      "recommendation": "Assert or log when the passed user differs from current_user_id(), or derive both from one identity.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/llm_service/llm_service.py",
+      "line": 1393,
+      "title": "Stale override empties cohort-limited picker",
+      "problem": "When an override's models have all left the catalog the picker falls back to the project list, but _narrow_by_cohort then filters with ModelAccess(user, project), whose project step still uses the stale override, so nothing passes.",
+      "impact": "Narrow trigger: a cohort-limited user whose override is entirely stale gets an empty picker despite the explicit fallback safeguard.",
+      "recommendation": "When the override contributed no models, narrow against the project list (ModelAccess without the stale override).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Cohort list = intersection of models of every Ready custom/predefined cohort; cohorts with no list ignored; no limited cohort skips step",
+      "status": "pass",
+      "notes": "cohort_list_for_user intersects non-None lists; user_cohorts keeps Ready custom + predefined"
+    },
+    {
+      "kind": "spec",
+      "item": "Allowed models decided platform -> cohort -> project; allowed only if every step passes",
+      "status": "pass",
+      "notes": "ModelAccess._allows"
+    },
+    {
+      "kind": "spec",
+      "item": "Cohort step matches via model_aliases; switchyard router passes when both its models pass",
+      "status": "pass",
+      "notes": "_in_cohort / _cohort_allows"
+    },
+    {
+      "kind": "spec",
+      "item": "Project step: personal override list when one exists, else project list, under existing flags and None/[] semantics",
+      "status": "pass",
+      "notes": "_project_allows; _override gated by userModelOverride"
+    },
+    {
+      "kind": "spec",
+      "item": "One model-access object per (user, project) offering allows, choose, check, filter",
+      "status": "pass",
+      "notes": "ModelAccess in service/llm/model_access.py"
+    },
+    {
+      "kind": "spec",
+      "item": "choose swap chain: override default -> project default -> platform default -> first allowed in catalog order",
+      "status": "pass",
+      "notes": "_fallback_chain / _choose_limited"
+    },
+    {
+      "kind": "spec",
+      "item": "Every override-else-project composition site calls the model-access object",
+      "status": "pass",
+      "notes": "listed sites route through ModelAccess or cohort_model_access"
+    },
+    {
+      "kind": "spec",
+      "item": "get_llm_by_credentials applies the cohort step with or without project, as backstop",
+      "status": "pass",
+      "notes": "enforce_allowed_model -> ModelAccess.for_user(current_user_id(), project).choose"
+    },
+    {
+      "kind": "spec",
+      "item": "Model-access context set with identity at request middleware and each job entry",
+      "status": "pass",
+      "notes": "middleware + authenticate; datasource and workflow scopes; hedged via logger snapshot"
+    },
+    {
+      "kind": "spec",
+      "item": "Email from users record by user_id; predefined cohorts from UserEnrichment by user_id",
+      "status": "pass",
+      "notes": "cohort_access_reader"
+    },
+    {
+      "kind": "spec",
+      "item": "Enforcement read is synchronous on the sync engine and shares one membership function with cohorts_for_user",
+      "status": "pass",
+      "notes": "both use cohort_membership.user_cohorts"
+    },
+    {
+      "kind": "spec",
+      "item": "None, '' and '-' mean no identity; such calls skip the cohort step, logged and counted",
+      "status": "pass",
+      "notes": "_NO_IDENTITY; COHORT_STEP_SKIPPED_TOTAL_METRIC"
+    },
+    {
+      "kind": "spec",
+      "item": "Failed cohort read skips the step, logged and counted, never cached as no cohort",
+      "status": "pass",
+      "notes": "cohort_list except branch does not memoise"
+    },
+    {
+      "kind": "spec",
+      "item": "Cohort lists read at most once per request or job, no cross-request cache; running job keeps its list",
+      "status": "pass",
+      "notes": "ModelAccessScope.cohort memoised per scope"
+    },
+    {
+      "kind": "spec",
+      "item": "Not allowed but an allowed model exists: switch silently on any path, logged and counted",
+      "status": "pass",
+      "notes": "ModelAccess.choose + _report_fallback"
+    },
+    {
+      "kind": "spec",
+      "item": "Nothing allowed: refuse on every path, background included, message naming both lists",
+      "status": "pass",
+      "notes": "NoCommonModelException; base_node re-raises past fail_open"
+    },
+    {
+      "kind": "spec",
+      "item": "Capability-bound calls: OCR keeps refusal; any call needing a capability refuses naming allowed models",
+      "status": "partial",
+      "notes": "OCR uses check; choose(require=) exists but no caller passes it (CR-010)"
+    },
+    {
+      "kind": "spec",
+      "item": "Saving an assistant with a model the user may not use is refused, including the cohort step",
+      "status": "pass",
+      "notes": "validate_model_for_asset_creation adds cohort check"
+    },
+    {
+      "kind": "spec",
+      "item": "LLM proxy and gateway: platform -> cohort -> project on the final model after router decision; switch or refuse",
+      "status": "partial",
+      "notes": "project=None on proxy, project/override step never runs (CR-005); path-param models bypass (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Proxied /v1/models list filtered the same way",
+      "status": "partial",
+      "notes": "filtered with project=None, no project/override step (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "Pickers show only allowed models",
+      "status": "pass",
+      "notes": "_narrow_by_cohort / _narrow_router_options_by_cohort"
+    },
+    {
+      "kind": "spec",
+      "item": "New customer flag features:cohortModelAccess, off by default, independent",
+      "status": "pass",
+      "notes": "customer-config.yaml enabled: false"
+    },
+    {
+      "kind": "spec",
+      "item": "Flag off: cohort step skipped and nothing read",
+      "status": "pass",
+      "notes": "cohort_list returns None before any read"
+    },
+    {
+      "kind": "spec",
+      "item": "While flag off, cohort admin API responses say enforcement is disabled",
+      "status": "partial",
+      "notes": "GET /cohorts/{cohort_id}/members lacks the indication (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder: catalog helpers module; enforcement reader free of service/llm imports",
+      "status": "pass",
+      "notes": "service/catalog_helpers.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: limited member picking a disallowed model is switched; refused only when none allowed",
+      "status": "pass",
+      "notes": "ModelAccess.choose"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: pickers offer only cohort models; router offered when both its models allowed",
+      "status": "pass",
+      "notes": "llm_service narrowing"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: several limited cohorts -> only models in every list",
+      "status": "pass",
+      "notes": "frozenset.intersection"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: predefined cohort applies to current Enrichment holder after sync",
+      "status": "pass",
+      "notes": "UserEnrichment read per request"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: cohort with no models places no limit",
+      "status": "pass",
+      "notes": "models None ignored"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: model must pass platform, then cohort, then project",
+      "status": "pass",
+      "notes": "ModelAccess._allows; proxy tracked on proxy row"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: no limited cohort, or flag off, behaves as today",
+      "status": "pass",
+      "notes": "_choose_unlimited reproduces today's chain"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: deleted custom cohort stops limiting next request; clearing predefined list lifts limit",
+      "status": "pass",
+      "notes": "per-scope read"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: no Enrichment data behaves as today",
+      "status": "pass",
+      "notes": "enrichment None handled"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9a: Creating or Failed cohort limits no one",
+      "status": "pass",
+      "notes": "effective_status READY filter"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: one existence check with no assignment; at most one indexed read per request, no blocking bridge on the event loop",
+      "status": "partial",
+      "notes": "sync reads run inside async proxy handlers (CR-007)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: model from configuration or system task not allowed is switched, not refused",
+      "status": "pass",
+      "notes": "choose used at composition sites"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: background calls follow AC11; no-common-model fails even where resolver fails open",
+      "status": "pass",
+      "notes": "base_node re-raises NoCommonModelException"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: flag off -> no cohort read, no limit, admin API responses say enforcement disabled",
+      "status": "partial",
+      "notes": "members endpoint lacks the indication (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: limited member via proxy/gateway served by allowed model or refused; /v1/models lists only allowed",
+      "status": "partial",
+      "notes": "project/override step skipped on both (CR-005, CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: custom member whose login differs from email, or with no Enrichment row, is limited",
+      "status": "pass",
+      "notes": "email from UserDB by user_id"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no cohort list cache across requests",
+      "status": "pass",
+      "notes": "scope-only memoisation"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new platform-wide allowed-models list or admin setting",
+      "status": "pass",
+      "notes": "reuses is_disabled_for_execution"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: override still replaces the project list",
+      "status": "pass",
+      "notes": "_project_allows"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: embedding models not limited",
+      "status": "pass",
+      "notes": "lens pass; triage found proxy embeddings rewrite risk (CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: CodeMinions sandboxes out of scope; admin API change limited to enforcement indication",
+      "status": "pass",
+      "notes": "cohorts.py adds enforcement fields only"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: user in one limited cohort using a model outside the list is refused naming allowed models",
+      "status": "pass",
+      "notes": "superseded at spec gate: switch, refuse only when none allowed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: model picker offers only the cohort's models",
+      "status": "pass",
+      "notes": "llm_service cohort narrowing"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: several limited cohorts -> only models allowed in every one",
+      "status": "pass",
+      "notes": "intersection"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: predefined cohort follows current Enrichment value without admin action",
+      "status": "pass",
+      "notes": "per-request read"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: cohort with no models places no limit",
+      "status": "pass",
+      "notes": "models None ignored"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: platform, cohort, project in that order",
+      "status": "pass",
+      "notes": "ModelAccess._allows"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: user in no limited cohort sees unchanged behaviour",
+      "status": "pass",
+      "notes": "today's resolution kept"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: deleted custom cohort stops applying; clearing predefined list lifts limit",
+      "status": "pass",
+      "notes": "no cross-request cache"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: no Enrichment data -> unchanged, no error",
+      "status": "pass",
+      "notes": "handled in user_cohorts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9a: Creating or Failed cohort applies no limit",
+      "status": "pass",
+      "notes": "READY filter"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: request not slowed noticeably for users in no cohort while lists are read",
+      "status": "partial",
+      "notes": "sync reads on the async proxy event loop (CR-007)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope NG1/NG2: storing cohorts, admin API, page; budgets",
+      "status": "pass",
+      "notes": "no storage, page or budget changes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: changes need tests for each rule",
+      "status": "pass",
+      "notes": "new test modules added"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 10 commit subjects in b63df728..HEAD follow the documented 'EPMCDME-####: Description' format from git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "catalog_helpers.py lacks future annotations import; untyped functions and bare generics in new code; cohort helpers appended to 2777-line proxy_router.py and 1573-line llm_service.py"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "security-practices.md absent, no documented standard; path-param cohort bypass reported in blocking_findings (proxy_router.py:326-345)"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 14 blocking findings, led by a proxy cohort-check bypass when the model is in the URL path or the body is not JSON, a sync cohort DB read on the async proxy event loop (AC9), and the members endpoint missing the AC13 indication, plus 2 decision_needed items on which project/override step the proxy and /v1/models should apply. 23 findings total including 9 advisory; 0 deferred; 10 dismissed as noise (see code-review-dismissed.local.md); several candidates were graded uncertain with reachability unconfirmed and capped at major.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Model access policy (project policy, user override, request override cache)",
+        "level": "critical",
+        "why": "Adds the cohort step to the order platform -> cohort -> project that decides which model a user may run.",
+        "files": 5
+      },
+      {
+        "name": "Model call enforcement (get_llm_by_credentials / enforce_allowed_model)",
+        "level": "critical",
+        "why": "Every model call passes here; the cohort step must apply on every call made on the user's behalf.",
+        "files": 1
+      },
+      {
+        "name": "Cohort membership reader",
+        "level": "critical",
+        "why": "Cohort lists and memberships now decide model access instead of only being stored and listed.",
+        "files": 3
+      },
+      {
+        "name": "Workflow nodes",
+        "level": "critical",
+        "why": "Workflow nodes and summaries swap to an allowed model or refuse when nothing is allowed.",
+        "files": 2
+      },
+      {
+        "name": "Enterprise LiteLLM (external-user list and LLM proxy routes)",
+        "level": "critical",
+        "why": "The LiteLLM external-user list is the platform step and a picker; the proxy route is where members pick models from CLI clients.",
+        "files": 2
+      },
+      {
+        "name": "LLM service pickers",
+        "level": "medium",
+        "why": "Pickers show only allowed models.",
+        "files": 1
+      },
+      {
+        "name": "Assistant resolution and agent",
+        "level": "medium",
+        "why": "Assistant configuration models swap; a model chosen when saving an assistant is refused; OCR model check.",
+        "files": 3
+      },
+      {
+        "name": "REST routers (llm_models, assistant catalog and management)",
+        "level": "medium",
+        "why": "The llm_models picker and assistant save/catalog apply the cohort step.",
+        "files": 1
+      },
+      {
+        "name": "Request and job scope",
+        "level": "medium",
+        "why": "Cohort lists are read at most once per request or job; datasource indexing summaries follow the rule.",
+        "files": 3
+      },
+      {
+        "name": "Customer feature flag",
+        "level": "minor",
+        "why": "New flag features:cohortModelAccess, off by default; behaviour unchanged when off.",
+        "files": 1
+      }
+    ],
+    "critical_hits": [
+      "Cohort membership reader",
+      "Enterprise LiteLLM (external-user list and LLM proxy routes)",
+      "Model access policy (project policy, user override, request override cache)",
+      "Model call enforcement (get_llm_by_credentials / enforce_allowed_model)",
+      "Workflow nodes"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/agents/agent_runtime_utils.py",
+      "src/codemie/agents/langgraph_agent.py",
+      "src/codemie/configs/logger.py",
+      "src/codemie/core/exceptions.py",
+      "src/codemie/rest_api/handlers/hedged_handler.py",
+      "src/codemie/rest_api/routers/cohorts.py",
+      "src/codemie/rest_api/security/authentication.py",
+      "src/codemie/service/catalog_helpers.py",
+      "src/codemie/service/monitoring/metrics_constants.py",
+      "tests/codemie/agents/test_agent_spend_origin.py",
+      "tests/codemie/core/test_dependecies.py",
+      "tests/codemie/core/test_prompt_caching.py",
+      "tests/codemie/rest_api/handlers/test_hedged_handler.py",
+      "tests/codemie/rest_api/router_guards/baselines/openapi.json",
+      "tests/codemie/rest_api/routers/test_cohorts_router.py",
+      "tests/codemie/service/assistant/test_model_resolution_chain.py",
+      "tests/codemie/service/cohort/test_cohort_access_reader.py",
+      "tests/codemie/service/cohort/test_cohort_membership.py",
+      "tests/codemie/service/llm/test_model_access.py",
+      "tests/codemie/service/llm/test_model_access_context.py",
+      "tests/codemie/service/llm/test_model_access_wiring.py",
+      "tests/codemie/service/llm/test_model_availability_service.py",
+      "tests/codemie/service/llm/test_user_override_cache.py",
+      "tests/codemie/service/test_catalog_helpers.py",
+      "tests/codemie/service/test_llm_service.py",
+      "tests/codemie/service/test_user_override_wiring.py",
+      "tests/codemie/workflows/test_nodes_user_model_override.py",
+      "tests/enterprise/litellm/test_proxy_router.py"
+    ],
+    "outside_plan": [
+      "src/codemie/agents/agent_runtime_utils.py",
+      "src/codemie/agents/langgraph_agent.py",
+      "src/codemie/datasource/file/file_datasource_update_processor.py",
+      "src/codemie/enterprise/litellm/proxy_cohort_access.py",
+      "src/codemie/service/llm/model_access_pickers.py",
+      "src/codemie/service/monitoring/metrics_constants.py",
+      "tests/codemie/agents/test_agent_spend_origin.py",
+      "tests/codemie/core/test_prompt_caching.py",
+      "tests/codemie/rest_api/handlers/test_hedged_handler.py",
+      "tests/codemie/rest_api/router_guards/baselines/openapi.json",
+      "tests/codemie/rest_api/routers/test_cohorts_router.py",
+      "tests/enterprise/litellm/test_proxy_router.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Cohort membership reader, Enterprise LiteLLM (external-user list and LLM proxy routes), Model access policy (project policy, user override, request override cache), Model call enforcement (get_llm_by_credentials / enforce_allowed_model), Workflow nodes touched"
+  }
+}

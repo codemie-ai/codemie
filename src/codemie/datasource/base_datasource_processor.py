@@ -58,6 +58,7 @@ from codemie.rest_api.models.index import (
 )
 from codemie.rest_api.security.user import User
 from codemie.rest_api.utils.default_applications import ensure_application_exists
+from codemie.service.llm.model_access_context import model_access_scope
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.request_summary_manager import LLMRun, request_summary_manager
@@ -229,7 +230,9 @@ class BaseDatasourceProcessor(ABC):
         # The whole run is indexing traffic. The chunk fan-out pool does not copy context variables,
         # but the embedding store is built on this thread before the fan-out and handed to the workers,
         # so the header still reads the origin where the model is constructed.
+        # The job runs on a pool thread outside any request: its models resolve for the datasource's user.
         with (
+            model_access_scope(getattr(self.user, "id", None)),
             spend_origin(TrafficOrigin.DATASOURCE_INDEXING),
             propagated_span(
                 self._otel_context,

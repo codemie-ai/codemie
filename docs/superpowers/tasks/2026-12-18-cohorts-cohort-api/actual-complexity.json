@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 22,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New cohort subsystem: admin cohorts router (10 routes), cohort service (list/create/populate/members/models/delete/by-user), cohort repository, cohort key resolver, cohort models, plus extensions to the shared user enrichment repository and reuse of the model availability catalog lookup. One new subsystem across API, Service and Persistence, so L rather than XL." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for the background creation state machine (Creating -> Ready/Failed with timeout expiry, conditional transitions, cleanup when a cohort is deleted mid-build) or for merging live-derived predefined cohorts with stored custom ones. Admin access reuses the existing router-level admin dependency, and the migration is additive with a working downgrade, so no bump beyond L." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 22 files (16+ maps to XXL), about 5,040 insertions. About 12 are new: the migration, router, service package, cohort key, cohort repository, models and test modules. The rest are modified: config, main router registration, the enrichment repository, its tests, a migration test and the OpenAPI/route-precedence baselines. Spans src/codemie, src/external/alembic and tests." },
+    { "dimension": "affected_layers", "reason": "API, Service and DB-Persistence, with a schema migration that creates three tables (cohort, cohort_member, cohort_model_assignment) and a unique coalesce index. A persistence migration puts this in the L band." },
+    { "dimension": "calibration", "reason": "This agrees with the bundled L anchor epmcdme-10401 (total 22). The score is 23, so it is not near a band boundary." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

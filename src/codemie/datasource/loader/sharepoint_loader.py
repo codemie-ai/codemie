@@ -47,7 +47,8 @@ from codemie.datasource.exceptions import (
 )
 from codemie.datasource.loader.base_datasource_loader import BaseDatasourceLoader
 from codemie.datasource.loader.file_extraction_utils import extract_documents_from_bytes
-from codemie.datasource.loader.file_processor_pool import maybe_pool_submit
+from codemie.datasource.loader.file_processor_pool import maybe_pool_submit, run_as_user
+from codemie.service.llm.model_access_context import current_user_id
 from codemie.rest_api.models.index import IndexDeletedException, StaleRunException
 
 _MAX_RETRY_AFTER_SECONDS = 60
@@ -1309,6 +1310,8 @@ class SharePointLoader(BaseLoader, BaseDatasourceLoader):
 
     def _extract_documents_from_bytes_multiprocess(self, file_bytes: bytes, file_name: str):
         return maybe_pool_submit(
+            run_as_user,
+            current_user_id(),
             extract_documents_from_bytes,
             file_bytes,
             file_name,

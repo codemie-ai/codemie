@@ -1290,9 +1290,9 @@ class TestLoggingContextConversationId:
 
         def _capture_restore(snapshot):
             restored.update(snapshot)
-            from codemie.configs.logger import set_logging_info as _set
+            from codemie.configs.logger import restore_logging_context as _restore
 
-            _set(**snapshot)
+            _restore(snapshot)
 
         self._run_handle_stream(
             handler,
@@ -1320,9 +1320,9 @@ class TestLoggingContextConversationId:
 
         def _capture_restore(snapshot):
             restored.update(snapshot)
-            from codemie.configs.logger import set_logging_info as _set
+            from codemie.configs.logger import restore_logging_context as _restore
 
-            _set(**snapshot)
+            _restore(snapshot)
 
         self._run_handle_stream(
             handler,

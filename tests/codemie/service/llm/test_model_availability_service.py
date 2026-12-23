@@ -17,9 +17,11 @@ import pytest
 from contextlib import ExitStack
 from unittest.mock import patch, MagicMock, PropertyMock
 
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.core.dependecies import enforce_allowed_model
 from codemie.core.exceptions import (
     ModelNotWhitelistedException,
+    NoCommonModelException,
     NoDefaultModelException,
     NotFoundException,
 )
@@ -1046,3 +1048,145 @@ class TestOverrideFallbackReporting:
 
         assert resolved is None
         monitoring.send_count_metric.assert_not_called()
+
+
+def _cohort_scope(cohort, catalog=("haiku", "sonnet"), deprecated=()):
+    """A model-access scope for user-1 whose cohort limits them to `cohort`, over a catalog of enabled models
+    (those named in `deprecated` are deprecated)."""
+    from codemie.configs.llm_config import LLMModel, ModelStatus
+    from codemie.service.llm.model_access_context import model_access_scope
+    from codemie.service.llm_service.llm_service import LLMService, llm_service
+
+    models = [
+        LLMModel(
+            base_name=n,
+            deployment_name=f"{n}-dep",
+            enabled=True,
+            status=ModelStatus.DEPRECATED if n in deprecated else ModelStatus.ENABLED,
+        )
+        for n in catalog
+    ]
+    stack = ExitStack()
+    ctx_config = stack.enter_context(patch("codemie.service.llm.model_access_context.customer_config"))
+    ctx_config.is_feature_enabled.return_value = True
+    stack.enter_context(
+        patch(
+            "codemie.service.llm.model_access_context.cohort_list_for_user",
+            return_value=cohort and CohortLimit(frozenset(cohort)),
+        )
+    )
+    stack.enter_context(patch("codemie.service.llm.model_access.load_user_override", return_value=None))
+    stack.enter_context(patch("codemie.service.llm.model_availability_service.load_user_override", return_value=None))
+    stack.enter_context(patch("codemie.service.llm.model_access.BaseMonitoringService.send_count_metric"))
+    stack.enter_context(patch.object(llm_service, "get_all_llm_model_info", return_value=models))
+    stack.enter_context(patch.object(llm_service, "get_llm_routers", return_value=[]))
+    stack.enter_context(patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="sonnet"))
+    stack.enter_context(model_access_scope("user-1"))
+    return stack
+
+
+def _unrestricted_project():
+    return patch(
+        "codemie.service.llm.model_availability_service.Application.get_by_id",
+        return_value=MagicMock(allowed_models=None, default_model=None),
+    )
+
+
+class TestCohortStep:
+    """The cohort step at the ModelAvailabilityService composition sites."""
+
+    def test_asset_creation_refuses_a_model_outside_the_cohort(self):
+        with _cohort_scope({"haiku"}), _unrestricted_project():
+            with pytest.raises(ModelNotWhitelistedException) as exc:
+                ModelAvailabilityService.validate_model_for_asset_creation("sonnet", "project", user_id="user-1")
+
+        assert "haiku" in exc.value.details
+
+    def test_asset_creation_allows_a_model_in_the_cohort(self):
+        with _cohort_scope({"haiku"}), _unrestricted_project():
+            ModelAvailabilityService.validate_model_for_asset_creation("haiku", "project", user_id="user-1")
+
+    def test_execution_swaps_a_model_outside_the_cohort(self):
+        with _cohort_scope({"haiku"}), _unrestricted_project():
+            assert ModelAvailabilityService.resolve_model_for_execution("sonnet", "project") == ("haiku", True)
+
+    def test_execution_keeps_a_model_in_the_cohort(self):
+        with _cohort_scope({"haiku"}), _unrestricted_project():
+            assert ModelAvailabilityService.resolve_model_for_execution("haiku", "project") == ("haiku", False)
+
+    def test_execution_without_a_cohort_limit_is_unchanged(self):
+        with _cohort_scope(None), _unrestricted_project():
+            assert ModelAvailabilityService.resolve_model_for_execution("sonnet", "project") == ("sonnet", False)
+
+    def test_execution_under_a_cohort_uses_the_override_when_the_project_list_allows_nothing(self):
+        empty_project = patch(
+            "codemie.service.llm.model_availability_service.Application.get_by_id",
+            return_value=MagicMock(allowed_models=[], default_model=None),
+        )
+        override = MagicMock(allowed_models=["haiku"], default_model="haiku")
+        with (
+            _cohort_scope({"haiku", "sonnet"}),
+            empty_project,
+            patch("codemie.service.llm.model_access.customer_config") as access_config,
+            patch("codemie.service.llm.model_access.load_user_override", return_value=override),
+        ):
+            access_config.is_feature_enabled.return_value = True
+            assert ModelAvailabilityService.resolve_model_for_execution("sonnet", "project") == ("haiku", True)
+
+    def test_execution_under_a_cohort_with_no_common_model_fails_with_the_no_common_model_message(self):
+        empty_project = patch(
+            "codemie.service.llm.model_availability_service.Application.get_by_id",
+            return_value=MagicMock(allowed_models=[], default_model=None),
+        )
+        with _cohort_scope({"haiku"}), empty_project:
+            with pytest.raises(NoCommonModelException):
+                ModelAvailabilityService.resolve_model_for_execution("sonnet", "project")
+
+    def test_execution_falls_back_to_the_project_default_before_the_callers_fallback(self):
+        project = patch(
+            "codemie.service.llm.model_availability_service.Application.get_by_id",
+            return_value=MagicMock(allowed_models=None, default_model="haiku"),
+        )
+        with _cohort_scope({"haiku", "sonnet"}, catalog=("haiku", "sonnet", "opus")), project:
+            resolved = ModelAvailabilityService.resolve_model_for_execution("opus", "project", fallback_model="sonnet")
+
+        assert resolved == ("haiku", True)
+
+    def test_execution_fallback_never_picks_a_deprecated_model(self):
+        project = patch(
+            "codemie.service.llm.model_availability_service.Application.get_by_id",
+            return_value=MagicMock(allowed_models=None, default_model="haiku"),
+        )
+        # The platform default (sonnet) is outside the cohort, so only a current cohort model (gpt) is left.
+        catalog = ("haiku", "sonnet", "opus", "gpt")
+        with _cohort_scope({"haiku", "gpt"}, catalog=catalog, deprecated={"haiku"}), project:
+            assert ModelAvailabilityService.resolve_model_for_execution("opus", "project") == ("gpt", True)
+
+    def test_execution_with_only_deprecated_models_left_says_none_can_be_selected(self):
+        with _cohort_scope({"haiku"}, deprecated={"haiku"}), _unrestricted_project():
+            with pytest.raises(NoCommonModelException) as exc:
+                ModelAvailabilityService.resolve_model_for_execution("sonnet", "project")
+
+        assert (exc.value.message, exc.value.details) == (
+            "Your cohort's models are all deprecated",
+            "Deprecated: haiku. Ask an administrator to update your cohort's models.",
+        )
+
+    def test_execution_keeps_a_saved_deprecated_model_the_cohort_allows(self):
+        catalog = ("haiku", "sonnet")
+        with _cohort_scope({"haiku", "sonnet"}, catalog=catalog, deprecated={"haiku"}), _unrestricted_project():
+            assert ModelAvailabilityService.resolve_model_for_execution("haiku", "project") == ("haiku", False)
+
+    def test_assistant_model_outside_the_cohort_is_swapped(self):
+        from codemie.service.llm.model_availability_service import resolve_assistant_model
+
+        assistant = MagicMock(project="project", is_global=False, llm_model_type="sonnet")
+        with _cohort_scope({"haiku"}), _unrestricted_project():
+            assert resolve_assistant_model(assistant, None) == "haiku"
+
+    def test_global_assistant_still_gets_the_cohort_step(self):
+        from codemie.service.llm.model_availability_service import resolve_assistant_model
+
+        assistant = MagicMock(project="project", is_global=True, llm_model_type="sonnet")
+        with _cohort_scope({"haiku"}):
+            assert resolve_assistant_model(assistant, "sonnet") == "haiku"

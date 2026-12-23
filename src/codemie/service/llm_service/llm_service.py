@@ -393,7 +393,12 @@ class LLMService:
         )
 
     def get_allowed_router_options(
-        self, include_all: bool = False, project: Application | None = None, user: User | None = None
+        self,
+        include_all: bool = False,
+        project: Application | None = None,
+        user: User | None = None,
+        *,
+        apply_cohort_limit: bool = True,
     ) -> list[LlmRouterOption]:
         """Router options, narrowed like the chat models: by the user's override when they have one for
         the project (it is their whole model set, so no router outside it is offered and one it grants
@@ -429,6 +434,11 @@ class LLMService:
             options = self._filter_router_options_by_user_override(options, user_override)
         else:
             options = self._filter_router_options_by_project(options, project)
+        # Imported at call time: model_access imports this module.
+        from codemie.service.llm.model_access_pickers import narrow_router_options_by_cohort
+
+        if apply_cohort_limit:
+            options = narrow_router_options_by_cohort(options, user)
         return [
             option.model_copy(
                 update=self._global_default_fields(option.default_for_categories, option.base_name == selected_name)
@@ -810,6 +820,10 @@ class LLMService:
         """Every name a multimodal model can be referred to by: its base_name and its deployment_name."""
         multimodal_models = [model for model in self.get_all_llm_model_info() if model.multimodal]
         return {name for model in multimodal_models for name in (model.base_name, model.deployment_name)}
+
+    def is_multimodal(self, name: str) -> bool:
+        """Whether a base_name or deployment_name names a model that reads images."""
+        return name in self.get_multimodal_llm_names()
 
     def get_react_llms(self) -> list[str]:
         # Get the active model source (LiteLLM or YAML)
@@ -1351,7 +1365,12 @@ class LLMService:
         return fallback
 
     def get_allowed_chat_models(
-        self, user: User, include_all: bool = False, project: Application | None = None
+        self,
+        user: User,
+        include_all: bool = False,
+        project: Application | None = None,
+        *,
+        apply_cohort_limit: bool = True,
     ) -> list[LLMModel]:
         """
         Get list of LLM models allowed for user, optionally filtering out web-forbidden models and by project.
@@ -1371,6 +1390,7 @@ class LLMService:
             user: User object with id, user_type, and applications
             include_all: If True, return all models. If False (default), filter out models forbidden for web
             project: Optional Application object to apply project-level model narrowing
+            apply_cohort_limit: False also lists the models the user's cohorts hide, for admin configuration
 
         Returns:
             List of LLMModel instances accessible to user, filtered by visibility and project rules
@@ -1389,6 +1409,10 @@ class LLMService:
         override_models = self._filter_models_by_user_override(models, user_override) if user_override else []
         # An override whose models all left the catalog must not leave the user with nothing to select.
         models = override_models or self._filter_models_by_project(models, project)
+        from codemie.service.llm.model_access_pickers import narrow_models_by_cohort
+
+        if apply_cohort_limit:
+            models = narrow_models_by_cohort(models, user, project)
 
         candidates = self._filter_models_by_visibility(user_models.chat_models, include_all)
         selected = self.resolve_global_default(candidates).model
@@ -1446,12 +1470,15 @@ class LLMService:
         a disabled or provider-disabled model must not remain selectable for
         image generation either.
         """
+        from codemie.service.llm.model_access_pickers import narrow_models_by_cohort
+
         user_models = self.get_allowed_models(user)
-        return [
+        models = [
             model
             for model in user_models.chat_models
             if model.supports_image_generation and model.enabled and not is_unavailable(model.status)
         ]
+        return narrow_models_by_cohort(models, user, None)
 
     def get_allowed_embedding_models(self, user: User, include_all: bool = False) -> list[LLMModel]:
         """

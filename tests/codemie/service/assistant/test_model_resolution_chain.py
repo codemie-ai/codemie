@@ -25,6 +25,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.core.models import AssistantChatRequest, ToolCallPolicy
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.security.user import User
@@ -275,6 +276,32 @@ def test_llm_context_uses_the_resolved_model():
     assert set_ctx.call_args.args[0] is parent
     assert set_ctx.call_args.args[1] is None
     assert set_ctx.call_args.args[3] == "D"
+
+
+def test_pick_outside_the_cohort_runs_on_an_allowed_model():
+    """Cohort step: whitelist [D, M], default D, cohort {M}; the pick X and the default D fall to M."""
+    from unittest.mock import PropertyMock
+
+    from codemie.configs.llm_config import LLMModel, ModelStatus
+    from codemie.service.llm.model_access_context import model_access_scope
+    from codemie.service.llm_service.llm_service import LLMService, llm_service
+
+    catalog = [LLMModel(base_name=n, deployment_name=n, enabled=True, status=ModelStatus.ENABLED) for n in "DMX"]
+    parent = _assistant("parent", own_model="D")
+    with (
+        patch(
+            "codemie.service.llm.model_access_context.cohort_list_for_user", return_value=CohortLimit(frozenset({"M"}))
+        ),
+        patch("codemie.service.llm.model_access.load_user_override", return_value=None),
+        patch.object(llm_service, "get_all_llm_model_info", return_value=catalog),
+        patch.object(llm_service, "get_llm_routers", return_value=[]),
+        patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="D"),
+        model_access_scope("user-id"),
+    ):
+        agent, seen = _run(parent, [], AssistantChatRequest(text="hi", llm_model="X"))
+
+    assert agent.llm_model == "M"
+    assert seen == ["M"]
 
 
 class TestOverrideDeniedRequestedModel:

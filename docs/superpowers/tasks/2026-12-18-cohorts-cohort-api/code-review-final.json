@@ -1,0 +1,562 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "user: fix set empty, CR-001..012 fixed and verified by check round, CR-013 accepted"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "user: fix all (CR-001..CR-012), CR-013 accepted"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "user: approved check round, all 12 resolved"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "user: fix set empty, CR-001..012 fixed and verified by check round, CR-013 accepted"
+    }
+  ],
+  "reviewed_head": "6dcbf9ceb9a4f8e26dbd882f23a278e269f5095e",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 12 fix-set findings (5 blocking, 7 advisory) were checked against current source at the finding locations and are resolved; no new findings were discovered.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "auth",
+    "migration",
+    "public-api",
+    "data-contract",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 5,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/user_enrichment_repository.py",
+      "line": 215,
+      "title": "User search ignores user_id",
+      "problem": "search_users and member search match email, first_name and last_name but never user_id, while spec design 1 requires search over email and user_id.",
+      "impact": "Admins cannot find users by user_id in the user list or members search.",
+      "recommendation": "Add user_id to the search predicate in search_users and the member search.",
+      "status": "resolved",
+      "check_notes": "user_id in search_users predicate; cohort_service._search_condition covers member search",
+      "fix": {
+        "change": "user_id added to search_users and member search",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_member_and_user_search_match_user_id"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/cohorts.py",
+      "line": 127,
+      "title": "Selection cap misses chosen ids and exceptions",
+      "problem": "Spec AC15 caps chosen ids plus exceptions at the request. create_cohort checks only the resolved member count (cohort_service.py:288) after resolving; chosen_ids, exceptions and filter value lists have no max_length, and unknown ids in exceptions are not validated.",
+      "impact": "Oversized request bodies are accepted and resolved before any limit applies; a required spec requirement is only partly met.",
+      "recommendation": "Bound chosen_ids, exceptions and filter value lists with max_length from config.COHORT_MAX_SELECTION, reject before resolving, and validate unknown exception ids.",
+      "status": "resolved",
+      "check_notes": "router max_length plus filter total bound; create_cohort caps entries and rejects unknown chosen/exception ids before resolving",
+      "fix": {
+        "change": "router max_length on lists, service caps entries and rejects unknown chosen/exception ids before resolving",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_too_many_selection_entries_rejected_before_resolving"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/cohort/cohort_service.py",
+      "line": 303,
+      "title": "Timed-out creation keeps members, can flip Ready",
+      "problem": "Spec AC16 requires interrupted creation to leave no members. A timed-out Creating cohort reads Failed via effective_status, but members are deleted only inside get_cohort_status polling, DB status stays Creating, populate_cohort adds batches with no status check and mark_ready can still succeed afterwards.",
+      "impact": "A never-polled timed-out cohort keeps member rows; late batches land on a Failed-reading cohort, and it can later read Ready.",
+      "recommendation": "Persist the timeout failure outside polling, make populate_cohort stop writing once the cohort is no longer Creating, and delete members only after mark_failed returns True.",
+      "status": "resolved",
+      "check_notes": "populate checks status/timeout per batch and persists failure via expire_cohort; list persists timeouts; mark_ready False deletes members",
+      "fix": {
+        "change": "populate checks status/timeout per batch, expire_cohort persists failure, list persists timeouts, mark_ready false deletes members",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_populate_stops_and_persists_failure_when_creation_timed_out"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/cohort/cohort_service.py",
+      "line": 339,
+      "title": "Poll can empty a just-Ready cohort",
+      "problem": "get_cohort_status calls delete_members (cohort_service.py:350) before the conditional mark_failed. If the background task marks Ready between the read and the delete, mark_failed no-ops.",
+      "impact": "A Ready cohort ends with member_count above zero and no member rows; requires a poll at the exact timeout boundary.",
+      "recommendation": "Call mark_failed first (conditional on Creating) and delete_members only when it returned True.",
+      "status": "resolved",
+      "check_notes": "expire_cohort calls mark_failed first and deletes members only on transition",
+      "fix": {
+        "change": "expire_cohort marks failed first, deletes members only if it transitioned",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_poll_does_not_empty_a_cohort_that_became_ready"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/routers/test_cohorts_router.py",
+      "title": "No admin HTTP tests for by-user and models routes",
+      "problem": "The only HTTP tests for GET /cohorts/by-user and PUT/DELETE /cohorts/{id}/models assert 403, which passes regardless of handler behavior. Service tests call functions directly.",
+      "impact": "Route-order regressions (by-user vs {cohort_id}), dropped 400/404 mappings or response shape changes would ship unnoticed.",
+      "recommendation": "Add admin-success HTTP tests for by-user and the models PUT/DELETE routes including 400 and 404 mappings.",
+      "status": "resolved",
+      "check_notes": "admin by-user and models PUT/DELETE HTTP tests with 400/404 mappings added",
+      "fix": {
+        "change": "added admin HTTP tests for by-user and models routes",
+        "test": "tests/codemie/rest_api/routers/test_cohorts_router.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cohort_repository.py",
+      "line": 104,
+      "title": "Concurrent assignment upsert gives 500",
+      "problem": "upsert_assignment reads then inserts; two concurrent PUTs both see no row and the second violates the unique index.",
+      "impact": "Narrow trigger: simultaneous PUT on one cohort by admins; retry works.",
+      "recommendation": "Catch IntegrityError and retry as update, or use INSERT ON CONFLICT.",
+      "status": "resolved",
+      "check_notes": "upsert_assignment retries as update on IntegrityError",
+      "fix": {
+        "change": "upsert_assignment retries as update on IntegrityError",
+        "test": "tests/codemie/repository/test_cohort_repository.py::test_concurrent_upsert_that_lost_the_insert_race_updates_instead"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/cohort/cohort_service.py",
+      "line": 145,
+      "title": "Filter value Mixed may match Mixed cohorts",
+      "problem": "A filter value literally equal to Mixed can match cohorts whose common value is the Mixed marker, contradicting the docstring.",
+      "impact": "Reachability unconfirmed; only when an admin filters on the value Mixed.",
+      "recommendation": "Skip MIXED-valued items when matching filters.",
+      "status": "resolved",
+      "check_notes": "_matches excludes MIXED",
+      "fix": {
+        "change": "_matches skips Mixed values",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_mixed_filter_value_never_matches_mixed_cohorts"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/cohort/cohort_service.py",
+      "line": 317,
+      "title": "Limit not re-checked after background resolve",
+      "problem": "populate_cohort re-resolves emails without re-applying the max selection, so enrichment changes between request and task can exceed the limit.",
+      "impact": "Narrow trigger: enrichment data changes within seconds of creation.",
+      "recommendation": "Fail the cohort when len(emails) exceeds config.COHORT_MAX_SELECTION.",
+      "status": "resolved",
+      "check_notes": "populate aborts when emails exceed COHORT_MAX_SELECTION",
+      "fix": {
+        "change": "populate fails cohort when emails exceed max",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_populate_fails_when_selection_grew_past_the_limit"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/cohort/cohort_service.py",
+      "line": 326,
+      "title": "Raw exception text stored as failure reason",
+      "problem": "failure_reason is f\"{type(e).__name__}: {e}\" and returned to admin clients.",
+      "impact": "Admin-only; may expose SQL or internal detail.",
+      "recommendation": "Store a sanitized reason and log the detail.",
+      "status": "resolved",
+      "check_notes": "failure reason sanitised to 'Creation failed (<ExceptionType>)'",
+      "fix": {
+        "change": "sanitized failure reason",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_failure_reason_is_sanitised"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/cohort/cohort_service.py",
+      "line": 481,
+      "title": "Orphan assignment if cohort deleted mid set_models",
+      "problem": "A cohort deleted between resolve and upsert_assignment leaves an assignment row for a missing id.",
+      "impact": "Narrow race between two admin actions; harmless row.",
+      "recommendation": "Re-check existence in the same transaction or clear on delete.",
+      "status": "resolved",
+      "check_notes": "set_models deletes assignment and raises 404 when cohort vanished",
+      "fix": {
+        "change": "set_models removes assignment and 404s if cohort vanished",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_set_models_removes_assignment_when_cohort_deleted_meanwhile"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/cohort/cohort_service.py",
+      "line": 545,
+      "title": "by-user 500 on case-duplicate enrichment rows",
+      "problem": "scalar_one_or_none on lower(email) raises when two rows differ only by case.",
+      "impact": "Reachability unconfirmed; depends on whether email is case-unique.",
+      "recommendation": "Use scalars().first().",
+      "status": "resolved",
+      "check_notes": "by-user enrichment lookup uses scalars().first() at cohort_service.py:598-601",
+      "fix": {
+        "change": "scalars().first() for by-user enrichment lookup",
+        "test": "tests/codemie/service/cohort/test_cohort_creation.py::test_by_user_tolerates_case_duplicate_enrichment_rows"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/external/alembic/versions/b3c5d7e9f1a2_create_cohorts.py",
+      "title": "Member email index name differs from model",
+      "problem": "Model index=True names ix_cohort_member_email; migration creates ix_codemie_cohort_member_email.",
+      "impact": "Alembic autogenerate proposes drop/create of the index; no runtime effect.",
+      "recommendation": "Align the index name between model and migration.",
+      "status": "resolved",
+      "check_notes": "migration index name is ix_cohort_member_email, matching the model",
+      "fix": {
+        "change": "migration index renamed to ix_cohort_member_email",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Predefined attribute allow-list intent",
+      "problem": "Story AC13 says attributes come from the data, not a fixed list, and names a track; the spec fixes four attributes.",
+      "impact": "job_function, level, city and track yield no predefined cohorts.",
+      "recommendation": "Confirm with the product owner that excluding job_function, level, city and track is intended.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: user list, page sizes, search, filters, distinct values",
+      "status": "pass",
+      "notes": "routers and repository tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: create accepted as Creating, members resolved in background",
+      "status": "pass",
+      "notes": "202 Creating, background task, polling"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: duplicate name or empty selection rejected",
+      "status": "pass",
+      "notes": "_validate_name, empty check, unique index"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: cohort list with filters, paging, attributes, count, models",
+      "status": "pass",
+      "notes": "list_cohorts, _matches"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: predefined cohort per held attribute value",
+      "status": "pass",
+      "notes": "4-attribute allow-list per spec; PO confirmation advisable (CR-013)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: predefined cohort live members, models, delete rejected",
+      "status": "pass",
+      "notes": "cohort_key.resolve; delete refused"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: members paged with search, read-only",
+      "status": "pass",
+      "notes": "GET /cohorts/{id}/members"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: save/clear catalog-valid models list",
+      "status": "pass",
+      "notes": "PUT/DELETE models"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: delete custom cohort removes it and assignment",
+      "status": "pass",
+      "notes": "delete_cohort"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: non-admin refused on every endpoint",
+      "status": "pass",
+      "notes": "router-level admin dependencies"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: missing Enrichment data gives empty results",
+      "status": "pass",
+      "notes": "empty-table test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: ~6000 users, no user list in body, non-blocking creation",
+      "status": "pass",
+      "notes": "background task, batched writes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: Ready/Failed with reason, any-status delete",
+      "status": "pass",
+      "notes": "mark_ready/mark_failed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: models on Creating/Failed cohort rejected",
+      "status": "pass",
+      "notes": "set_models status check"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: zero, unknown ids, over-maximum rejected at request",
+      "status": "partial",
+      "notes": "cap on resolved count not chosen+exceptions; no max_length; unknown exceptions unchecked (CR-002)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: failed or interrupted creation leaves no members",
+      "status": "partial",
+      "notes": "cleanup only on poll; late task can mark Ready (CR-003, CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: one assignment store; user-to-cohorts lookup",
+      "status": "pass",
+      "notes": "cohort_model_assignment, by-user"
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: orphaned predefined assignments listed",
+      "status": "pass",
+      "notes": "orphaned list"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: user search over email and user_id",
+      "status": "partial",
+      "notes": "user_id not searched (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 4/AC10: background creation off event loop, own session",
+      "status": "pass",
+      "notes": "BackgroundTasks, async session"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "8 subjects in range all match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new source files carry license headers; new concern placed in new modules; no violation of documented rules found"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "guide .ai-run/guides/security/security-practices.md is absent from the repo; spot check found admin auth router-wide and no raw SQL"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Spec AC15 and AC16 are only partly met, plus a poll race that can empty a Ready cohort, a user_id search gap and missing admin HTTP tests. The edge-case lens spent its budget (partial coverage). 12 candidates dismissed as noise, 0 deferred, 8 advisory included in the findings total; sidecars written to the run dir.",
+    "confidence": "medium",
+    "risk_flags": [
+      "auth",
+      "migration",
+      "public-api",
+      "data-contract",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Admin cohort router (access control for admin-only endpoints)",
+        "level": "critical",
+        "why": "New /v1/admin endpoints exposing personal data of about 6,000 users and changing model access; every route must be platform-admin only",
+        "files": 1
+      },
+      {
+        "name": "Cohort tables and migration",
+        "level": "critical",
+        "why": "New tables for custom cohorts, members and predefined assignments need a schema migration",
+        "files": 1
+      },
+      {
+        "name": "Enrichment repository and cohort repositories",
+        "level": "medium",
+        "why": "Adds paged search, distinct values and cohort storage queries to the existing repository",
+        "files": 2
+      },
+      {
+        "name": "Cohort models and enrichment model",
+        "level": "medium",
+        "why": "New cohort entities and request/response shapes; the enrichment model is read, not changed",
+        "files": 1
+      },
+      {
+        "name": "Cohort service and background creation",
+        "level": "medium",
+        "why": "Creation in a background task, catalog validation of model names",
+        "files": 3
+      }
+    ],
+    "critical_hits": [
+      "Admin cohort router (access control for admin-only endpoints)",
+      "Cohort tables and migration"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/configs/config.py",
+      "src/codemie/rest_api/main.py",
+      "tests/codemie/repository/test_cohort_repository.py",
+      "tests/codemie/repository/test_user_enrichment_repository.py",
+      "tests/codemie/rest_api/routers/test_cohorts_delete.py",
+      "tests/codemie/rest_api/routers/test_cohorts_list_members.py",
+      "tests/codemie/rest_api/routers/test_cohorts_router.py",
+      "tests/codemie/service/cohort/__init__.py",
+      "tests/codemie/service/cohort/test_cohort_creation.py",
+      "tests/codemie/service/cohort/test_cohort_models.py",
+      "tests/codemie/service/cohort/test_cohort_service.py"
+    ],
+    "outside_plan": [
+      "src/codemie/service/cohort/__init__.py",
+      "src/external/alembic/versions/b3c5d7e9f1a2_create_cohorts.py",
+      "tests/codemie/service/cohort/__init__.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Admin cohort router (access control for admin-only endpoints), Cohort tables and migration touched"
+  }
+}

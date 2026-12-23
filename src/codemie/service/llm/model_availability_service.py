@@ -14,16 +14,28 @@
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from collections.abc import Iterable
 from typing import TYPE_CHECKING
 from uuid import UUID
 
 
 from codemie.configs import logger
 from codemie.configs.customer_config import customer_config
-from codemie.core.exceptions import ModelNotWhitelistedException, NoDefaultModelException, NotFoundException
+from codemie.core.exceptions import (
+    ModelNotSelectableError,
+    ModelNotWhitelistedException,
+    NoDefaultModelException,
+    NotFoundException,
+)
 from codemie.core.models import Application
 from codemie.rest_api.models.user_model_override import UserModelOverride
+from codemie.service.catalog_helpers import (  # noqa: F401
+    catalog_base_name,
+    catalog_entry,
+    model_aliases,
+    model_in_override,
+)
+from codemie.service.catalog_helpers import catalog_entry as _catalog_entry
+from codemie.service.llm.model_access_context import cohort_list, current_user_id
 from codemie.service.llm.user_override_cache import load_user_override
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
 from codemie.service.monitoring.metrics_constants import (
@@ -34,6 +46,7 @@ from codemie.service.monitoring.metrics_constants import (
 
 if TYPE_CHECKING:
     from codemie.rest_api.models.assistant import Assistant
+    from codemie.service.llm.model_access import ModelAccess
 
 PROJECT_MODEL_OVERRIDE_FEATURE = "projectModelOverride"
 USER_MODEL_OVERRIDE_FEATURE = "userModelOverride"
@@ -43,43 +56,6 @@ class PolicyMode(StrEnum):
     UNRESTRICTED = "unrestricted"
     DENY_ALL = "deny_all"
     WHITELIST = "whitelist"
-
-
-def model_aliases(model: str) -> set[str]:
-    """The names a model can be referred to by: the given name plus the base_name and deployment_name
-    of the one catalog model it names. An unknown name (a router, a test value) is only itself.
-
-    The name picks a single catalog entry, by base_name first and by deployment_name otherwise, so a
-    name that also appears on another entry never pulls in that entry's names.
-    """
-    entry = _catalog_entry(model)
-    if entry is None:
-        return {model}
-    return {model} | {name for name in (entry.base_name, entry.deployment_name) if name}
-
-
-def model_in_override(allowed_models: Iterable[str], *names: str | None) -> bool:
-    """Whether a model, named by any of the given names, is in a user override's model list.
-
-    The one rule behind every "does the override allow this model" question (resolution, asset creation,
-    the OCR model and the model and router lists). Callers pass the names the model can be referred to by:
-    model_aliases() for a name taken from a request, base_name and deployment_name for a catalog entry,
-    base_name alone for a router.
-    """
-    allowed = set(allowed_models)
-    return any(name in allowed for name in names if name)
-
-
-def catalog_base_name(model: str | None) -> str | None:
-    """The base_name of the catalog model a name refers to; an unknown name (a router) is returned as is.
-
-    Project settings store deployment names, while execution looks models up by base_name (the
-    ReAct check, file tools, history replay), so a model taken from project settings is converted.
-    """
-    if not model:
-        return model
-    entry = _catalog_entry(model)
-    return entry.base_name if entry is not None and entry.base_name else model
 
 
 def is_known_model(model: str) -> bool:
@@ -101,26 +77,39 @@ def is_known_model(model: str) -> bool:
     return known and not llm_service.is_disabled_for_execution(model, catalog)
 
 
+def _selectable_for_new_work(name: str) -> bool:
+    """Whether a model may be newly chosen: not deprecated and not disabled."""
+    from codemie.service.llm_service.llm_service import llm_service
+
+    try:
+        llm_service.assert_model_selectable(name)
+    except ModelNotSelectableError:
+        return False
+    return True
+
+
+def cohort_model_access(
+    user_id: str | UUID | None, project: str | None, is_global: bool = False, *, context: str
+) -> "ModelAccess | None":
+    """The user's ModelAccess when a cohort limit applies, else None: the caller keeps today's resolution.
+
+    The cohort list comes from the open model-access scope; user_id selects the personal override, so pass
+    None where today's resolution never consults one. A global asset has no project step.
+    """
+    if cohort_list(context) is None:
+        return None
+    # Imported at call time: model_access imports this module.
+    from codemie.service.llm.model_access import ModelAccess
+
+    return ModelAccess.for_user(str(user_id) if user_id else None, None if is_global else project or None)
+
+
 def _is_live_for_override(model: str, tier: str) -> bool:
     """is_known_model, logging the fallback tier a disabled model is skipped at."""
     if is_known_model(model):
         return True
     logger.info(f"user_model_override=model_not_live tier={tier} model={model!r}; skipping to the next fallback tier")
     return False
-
-
-def _catalog_entry(model: str, catalog: list | None = None):
-    """The one catalog model a name refers to: by base_name first, then by deployment_name.
-
-    A caller that already holds the catalog passes it, so it is not read again.
-    """
-    if catalog is None:
-        from codemie.service.llm_service.llm_service import llm_service
-
-        catalog = llm_service.get_all_llm_model_info()
-    return next((m for m in catalog if m.base_name == model), None) or next(
-        (m for m in catalog if m.deployment_name == model), None
-    )
 
 
 @dataclass
@@ -418,9 +407,19 @@ class ModelAvailabilityService:
             ModelNotWhitelistedException: if the user's override leaves the model out
             ModelNotWhitelistedException: if model not in allowed list (only if whitelist is configured)
             ModelNotWhitelistedException: if project has empty whitelist (configured but empty)
+            ModelNotWhitelistedException: if the user's cohort list does not allow the model
+            NoCommonModelException: if the cohort list and the override or project list share no model
             NoDefaultModelException: if whitelist is configured but default_model is not
             NotFoundException: if project doesn't exist
         """
+        ModelAvailabilityService._validate_override_or_project(model_id, project_name, user_id)
+        access = cohort_model_access(user_id, project_name, context="asset_creation")
+        if access is not None:
+            access.check(model_id)
+
+    @staticmethod
+    def _validate_override_or_project(model_id: str, project_name: str, user_id: str | UUID | None) -> None:
+        """Today's asset-creation check: the user's override when one exists, else the project whitelist."""
         override_allows = ModelAvailabilityService.user_override_allows_model(model_id, user_id, project_name)
         if override_allows:
             ModelAvailabilityService._send_validation_metric(project_name, model_id, "allowed")
@@ -464,8 +463,22 @@ class ModelAvailabilityService:
         is_global: bool = False,
         fallback_model: str = "",
     ) -> tuple[str, bool]:
-        """Apply project availability rules, then replace any administratively disabled model."""
+        """Apply project availability rules, then replace any administratively disabled model.
+
+        Under a cohort limit one selection applies every rule instead: the combined rule (platform, cohort, then
+        the user's override or the project list) keeps the requested model when it passes, else falls back in the
+        AC1 order (override default, project default, platform default, first allowed). A fallback must be
+        selectable for new work, so it is never a deprecated model; a saved deprecated model that still passes
+        is kept. A run with no allowed model fails with the no-common-model message.
+        """
         from codemie.service.llm_service.llm_service import llm_service
+
+        access = cohort_model_access(current_user_id(), project_name, is_global, context="workflow_execution")
+        if access is not None:
+            model = access.choose_for_new_work(
+                requested_model, context="workflow_execution", selectable=_selectable_for_new_work
+            )
+            return model, bool(requested_model) and model != requested_model
 
         model, overridden = ModelAvailabilityService._resolve_project_model_for_execution(
             requested_model, project_name, is_global, fallback_model
@@ -531,6 +544,10 @@ def resolve_assistant_model(
 
     A global assistant, a missing project and a project without a whitelist are unrestricted.
     report_fallback=False resolves without logging or counting a substitution.
+    Under a cohort limit the cohort step applies too; it reports a substitution whatever report_fallback says.
     """
+    access = cohort_model_access(None, assistant.project, assistant.is_global, context="assistant_execution")
+    if access is not None:
+        return access.choose([user_pick, assistant.llm_model_type], context="assistant_execution")
     policy = ProjectModelPolicy.for_project(assistant.project or None, assistant.is_global)
     return policy.choose([user_pick, assistant.llm_model_type], context="assistant_execution", report=report_fallback)

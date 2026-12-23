@@ -15,51 +15,43 @@
 """Reads a user's model override, remembering the answer for the duration of one request.
 
 A chat resolves the model several times and a model list twice, and each resolution reads the override
-through a new synchronous session, including the common case where the user has none. Inside a request scope
-(see request_override_cache) the answer is remembered per (user, project), so a request reads it once.
+through a new synchronous session, including the common case where the user has none. Inside a model-access
+scope (see model_access_context) the answer is remembered per (user, project), so a request reads it once.
 
-The scope is a context variable holding a dict, so every thread that inherits the request's context shares it
-(asyncio.to_thread does). A plain thread started inside a request does not inherit it and reads the database
+The entries live in the model-access scope, so every thread that inherits the request's context shares them
+(asyncio.to_thread does). A plain thread started inside a request does not inherit them and reads the database
 each time, which is correct, only not cached. Outside any scope nothing is remembered.
 """
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from contextvars import ContextVar
 from collections.abc import Iterator
-from typing import TYPE_CHECKING
+from contextlib import contextmanager
 from uuid import UUID
 
 from codemie.rest_api.models.user_model_override import UserModelOverride
-
-if TYPE_CHECKING:
-    _Cache = dict[tuple[str, str], UserModelOverride | None]
-
-_request_cache: ContextVar[_Cache | None] = ContextVar("user_model_override_request_cache", default=None)
+from codemie.service.llm.model_access_context import current_scope, model_access_scope
 
 
 @contextmanager
 def request_override_cache() -> Iterator[None]:
-    """Remember overrides read inside the block, for the duration of one request."""
-    token = _request_cache.set({})
-    try:
+    """Remember overrides read inside the block; an identity-less model-access scope until the middleware sets one."""
+    with model_access_scope(None):
         yield
-    finally:
-        _request_cache.reset(token)
 
 
 def clear_request_override_cache() -> None:
     """Forget what the current request has read; called when the request itself changes an override."""
-    cache = _request_cache.get()
-    if cache is not None:
-        cache.clear()
+    scope = current_scope()
+    if scope is not None:
+        scope.overrides.clear()
 
 
 def load_user_override(user_id: str | UUID, project_name: str) -> UserModelOverride | None:
     """The user's override for the project, or None when they have none."""
     key = (str(user_id), project_name)
-    cache = _request_cache.get()
+    scope = current_scope()
+    cache = scope.overrides if scope is not None else None
     if cache is not None and key in cache:
         return cache[key]
     override = UserModelOverride.get_by_fields({"user_id": key[0], "project_name": project_name})

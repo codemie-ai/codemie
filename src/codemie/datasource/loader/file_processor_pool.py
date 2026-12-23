@@ -155,6 +155,14 @@ def _wait_for(future: Any) -> Any:
         raise FileParsingTimeoutError(timeout) from None
 
 
+def run_as_user(user_id: str | None, fn: Callable, *args: Any, **kwargs: Any) -> Any:
+    """Call fn acting for user_id: a pool worker does not inherit the caller's model-access scope."""
+    from codemie.service.llm.model_access_context import model_access_scope
+
+    with model_access_scope(user_id):
+        return fn(*args, **kwargs)
+
+
 def maybe_pool_submit(fn: Callable, *args: Any, **kwargs: Any) -> Any:
     if FileProcessPoolManager._in_pool_worker or not (
         config.ENABLE_FILE_MULTIPROCESSING and file_process_pool.is_initialized()

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import importlib
 import json
 import traceback
@@ -80,6 +81,7 @@ from codemie.enterprise.litellm.proxy_router import (
 )
 from codemie.rest_api.models.settings import LiteLLMCredentials
 from codemie.service.budget.budget_enums import BudgetCategory as CoreBudgetCategory
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 
 
 class TestReadRequestBody:
@@ -4694,3 +4696,874 @@ class TestProxyCallerBodyFields:
 
         assert response.status_code == 200
         assert seen == [raw]
+
+
+class TestCohortModelAccess:
+    """A cohort-limited caller's model is switched to an allowed one, or refused (EPMCDME-19241, AC14)."""
+
+    MA = "codemie.service.llm.model_access"
+    MAS = "codemie.service.llm.model_availability_service"
+    CTX = "codemie.service.llm.model_access_context"
+    PR = "codemie.enterprise.litellm.proxy_router"
+
+    @staticmethod
+    def _model(name):
+        from codemie.configs.llm_config import LLMModel, ModelStatus
+
+        return LLMModel(base_name=name, deployment_name=f"{name}-dep", enabled=True, status=ModelStatus.ENABLED)
+
+    @staticmethod
+    def _router(name, capable, efficient, classifier=None):
+        return SimpleNamespace(
+            base_name=name,
+            label=name,
+            enabled=True,
+            switchyard=SimpleNamespace(capable_model=capable, efficient_model=efficient, classifier_model=classifier),
+        )
+
+    @pytest.fixture
+    def projects(self):
+        """Project name -> (allowed_models, default_model); a project not listed has no whitelist."""
+        return {}
+
+    @pytest.fixture
+    def cohort(self, projects):
+        """Yields a setter for the cohort list; None means no limit."""
+        from unittest.mock import PropertyMock
+
+        from codemie.service.llm_service.llm_service import LLMService, llm_service
+
+        state = {"list": None}
+        catalog = [self._model(n) for n in ("haiku", "sonnet", "opus", "gpt")]
+        routers = [
+            self._router("sy-ok", "sonnet", "haiku"),
+            self._router("sy-out", "opus", "haiku"),
+            self._router("sy-judged", "sonnet", "haiku", classifier="gpt"),
+        ]
+
+        def read(_user_id):
+            return state["list"]
+
+        def project(name):
+            allowed, default = projects.get(name, (None, None))
+            return SimpleNamespace(name=name, id=name, allowed_models=allowed, default_model=default)
+
+        with (
+            patch(f"{self.CTX}.customer_config") as ctx_cfg,
+            patch(f"{self.MA}.customer_config") as cfg,
+            patch(f"{self.MAS}.customer_config") as cfg2,
+            patch(f"{self.CTX}.cohort_list_for_user", side_effect=read),
+            patch(f"{self.CTX}.BaseMonitoringService.send_count_metric"),
+            patch(f"{self.MAS}.Application.get_by_id", side_effect=project),
+            patch(f"{self.MA}.load_user_override", return_value=None),
+            patch(f"{self.MA}.BaseMonitoringService.send_count_metric"),
+            patch.object(llm_service, "get_all_llm_model_info", return_value=catalog),
+            patch.object(llm_service, "get_llm_routers", return_value=routers),
+            patch.object(llm_service, "get_all_routers", return_value=routers),
+            patch.object(llm_service, "get_all_embedding_model_info", return_value=[self._model("embed")]),
+            patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="gpt"),
+        ):
+            ctx_cfg.is_feature_enabled.return_value = True
+            cfg.is_feature_enabled.return_value = True
+            cfg2.is_feature_enabled.return_value = True
+
+            def set_list(models, defaults=()):
+                state["list"] = None if models is None else CohortLimit(frozenset(models), tuple(defaults))
+
+            yield set_list
+
+    @staticmethod
+    def _body(model):
+        return json.dumps({"model": model, "messages": []}).encode()
+
+    @staticmethod
+    def _enforce(*args, **kwargs):
+        from codemie.enterprise.litellm.proxy_cohort_access import enforce_cohort_model
+
+        return enforce_cohort_model(*args, **kwargs)
+
+    @staticmethod
+    def _user(default_project=None):
+        user = MagicMock()
+        user.id = "user-1"
+        user.username = "u"
+        user.email = "u@example.com"
+        user.project_names = [default_project] if default_project else []
+        user.admin_project_names = []
+        user.default_project = default_project
+        return user
+
+    @staticmethod
+    def _request(body, headers=None):
+        request = MagicMock()
+        request.method = "POST"
+        request.headers = Headers({HEADER_CODEMIE_CLIENT: "cli", **(headers or {})})
+        request.body = AsyncMock(return_value=body)
+        return request
+
+    def test_disallowed_model_is_rewritten_to_an_allowed_one(self, cohort):
+        cohort({"haiku"})
+        body_bytes = self._body("opus")
+        info = {LLM_MODEL: "opus"}
+
+        new_bytes, new_body = self._enforce(MagicMock(id="user-1"), info, body_bytes, json.loads(body_bytes))
+
+        assert new_body["model"] == "haiku"
+        assert json.loads(new_bytes)["model"] == "haiku"
+        assert info[LLM_MODEL] == "haiku"
+
+    def test_allowed_model_body_is_untouched(self, cohort):
+        cohort({"haiku", "opus"})
+        body_bytes = self._body("opus")
+
+        new_bytes, _ = self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes))
+
+        assert new_bytes is body_bytes
+
+    def test_without_a_cohort_limit_nothing_changes(self, cohort):
+        cohort(None)
+        body_bytes = self._body("opus")
+
+        new_bytes, _ = self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes))
+
+        assert new_bytes is body_bytes
+
+    def test_nothing_allowed_is_refused_403_with_the_no_common_model_message(self, cohort):
+        cohort({"not-in-catalog"})
+        body_bytes = self._body("opus")
+
+        with pytest.raises(HTTPException) as caught:
+            self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes))
+
+        assert (caught.value.status_code, caught.value.detail) == (
+            403,
+            "None of your cohort's models can be used. Ask an administrator to update your cohort's models.",
+        )
+
+    def test_switch_never_lands_on_a_router_the_proxy_cannot_forward(self, cohort, projects):
+        """Only the router passes project and cohort here; a fallback to it would forward a virtual model name."""
+        cohort({"sy-ok", "sonnet", "haiku"})
+        projects["p1"] = (["sy-ok"], None)
+        body_bytes = self._body("opus")
+
+        with pytest.raises(HTTPException) as caught:
+            self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes), "p1")
+
+        assert caught.value.status_code == 403
+
+    def test_router_the_caller_asked_for_is_kept(self, cohort, projects):
+        cohort({"sy-ok", "sonnet", "haiku"})
+        projects["p1"] = (["sy-ok"], None)
+        body_bytes = self._body("sy-ok")
+
+        new_bytes, _ = self._enforce(
+            MagicMock(id="user-1"), {LLM_MODEL: "sy-ok"}, body_bytes, json.loads(body_bytes), "p1"
+        )
+
+        assert new_bytes is body_bytes
+
+    def test_project_step_applies_to_the_proxied_model(self, cohort, projects):
+        """CR-005: the budget-attributed project's list decides the switch, not only the cohort."""
+        projects["Proj"] = (["sonnet-dep"], "sonnet-dep")
+        cohort({"haiku", "sonnet"})
+        body_bytes = self._body("opus")
+
+        _, new_body = self._enforce(
+            MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes), "Proj"
+        )
+
+        assert new_body["model"] == "sonnet"
+
+    def test_project_and_cohort_without_a_common_model_is_refused(self, cohort, projects):
+        projects["Proj"] = (["opus-dep"], "opus-dep")
+        cohort({"haiku"})
+        body_bytes = self._body("opus")
+
+        with pytest.raises(HTTPException) as caught:
+            self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes), "Proj")
+
+        assert caught.value.status_code == 403
+        assert "have no model in common" in caught.value.detail
+
+    def test_proxy_access_project_is_the_attributed_project_and_never_the_personal_one(self):
+        from codemie.enterprise.litellm.proxy_cohort_access import proxy_access_project
+
+        user = self._user()
+        assert proxy_access_project({PROJECT: "Proj"}, user) == "Proj"
+        assert proxy_access_project({PROJECT: user.email}, user) is None
+        assert proxy_access_project({PROJECT: user.username}, user) is None
+        assert proxy_access_project({}, user) is None
+
+    @pytest.mark.asyncio
+    async def test_proxy_forwards_the_chosen_model(self, cohort):
+        cohort({"haiku"})
+
+        class Stop(Exception):
+            pass
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock(side_effect=Stop)) as stream,
+            pytest.raises(Stop),
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(self._body("opus")),
+                user=self._user(),
+                endpoint="/v1/chat/completions",
+                background_tasks=MagicMock(),
+            )
+
+        assert json.loads(stream.call_args.kwargs["body_bytes"])["model"] == "haiku"
+
+    @pytest.mark.asyncio
+    async def test_proxy_applies_the_default_project_list(self, cohort, projects):
+        """CR-005 through the proxy: the caller's default project is the one the request is attributed to."""
+        projects["Proj"] = (["sonnet-dep"], "sonnet-dep")
+        cohort({"haiku", "sonnet"})
+
+        class Stop(Exception):
+            pass
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock(side_effect=Stop)) as stream,
+            pytest.raises(Stop),
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(self._body("opus")),
+                user=self._user(default_project="Proj"),
+                endpoint="/v1/chat/completions",
+                background_tasks=MagicMock(),
+            )
+
+        assert json.loads(stream.call_args.kwargs["body_bytes"])["model"] == "sonnet"
+
+    @pytest.mark.asyncio
+    async def test_cohort_read_runs_off_the_event_loop(self, cohort):
+        """CR-007: the synchronous cohort read never blocks the proxy's event loop."""
+        import threading
+
+        cohort({"haiku"})
+        loop_thread = threading.current_thread()
+        seen = []
+
+        def read(_user_id):
+            seen.append(threading.current_thread())
+            return CohortLimit(frozenset({"haiku"}))
+
+        class Stop(Exception):
+            pass
+
+        with (
+            patch(f"{self.CTX}.cohort_list_for_user", side_effect=read),
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock(side_effect=Stop)),
+            pytest.raises(Stop),
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(self._body("opus")),
+                user=self._user(),
+                endpoint="/v1/chat/completions",
+                background_tasks=MagicMock(),
+            )
+
+        assert seen
+        assert all(thread is not loop_thread for thread in seen)
+
+    @pytest.mark.asyncio
+    async def test_path_param_model_outside_the_cohort_is_refused(self, cohort):
+        """CR-003: a Gemini-style model in the URL path cannot be rewritten, so it is refused."""
+        cohort({"haiku"})
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock()) as stream,
+            pytest.raises(HTTPException) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(json.dumps({"contents": []}).encode()),
+                user=self._user(),
+                endpoint="/v1beta/models/opus:generateContent",
+                background_tasks=MagicMock(),
+                path_params={"model_name": "opus"},
+            )
+
+        assert caught.value.status_code == 403
+        assert "opus" in caught.value.detail
+        stream.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_path_param_model_is_checked_whatever_the_body_names(self, cohort):
+        """The downstream URL keeps the path model, so an allowed model in the JSON body cannot cover for it."""
+        cohort({"haiku"})
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock()) as stream,
+            pytest.raises(HTTPException) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(json.dumps({"model": "haiku", "contents": []}).encode()),
+                user=self._user(),
+                endpoint="/v1beta/models/opus:generateContent",
+                background_tasks=MagicMock(),
+                path_params={"model_name": "opus"},
+            )
+
+        assert caught.value.status_code == 403
+        assert "opus" in caught.value.detail
+        stream.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_unreadable_cohort_lists_refuse_503_without_dispatching(self, cohort):
+        """A failed cohort read leaves model access undecided: the request is refused as retryable, never sent."""
+        with (
+            patch(f"{self.CTX}.cohort_list_for_user", side_effect=RuntimeError("db down")),
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock()) as stream,
+            pytest.raises(HTTPException) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(self._body("haiku")),
+                user=self._user(),
+                endpoint="/v1/chat/completions",
+                background_tasks=MagicMock(),
+            )
+
+        assert caught.value.status_code == 503
+        stream.assert_not_called()
+
+    def test_unreadable_cohort_lists_refuse_the_models_list_503(self, cohort):
+        from codemie.enterprise.litellm.proxy_cohort_access import narrow_models_to_cohort
+
+        with (
+            patch(f"{self.CTX}.cohort_list_for_user", side_effect=RuntimeError("db down")),
+            pytest.raises(HTTPException) as caught,
+        ):
+            narrow_models_to_cohort([{"id": "haiku"}], [], "user-1")
+
+        assert caught.value.status_code == 503
+
+    def test_disallowed_router_is_switched_to_an_allowed_model(self, cohort):
+        cohort({"haiku"})
+        body_bytes = self._body("sy-out")
+
+        _, new_body = self._enforce(
+            MagicMock(id="user-1"), {LLM_MODEL: "sy-out"}, body_bytes, json.loads(body_bytes), can_route=True
+        )
+
+        assert new_body["model"] == "haiku"
+
+    def test_router_whose_classifier_is_outside_the_cohort_is_switched(self, cohort):
+        cohort({"sy-judged", "sonnet", "haiku"})
+        body_bytes = self._body("sy-judged")
+
+        _, new_body = self._enforce(
+            MagicMock(id="user-1"), {LLM_MODEL: "sy-judged"}, body_bytes, json.loads(body_bytes), can_route=True
+        )
+
+        assert new_body["model"] == "haiku"
+
+    @pytest.mark.parametrize("models", [{"sy-judged", "sonnet", "haiku", "gpt"}, None])
+    def test_router_is_kept_when_its_classifier_is_allowed_or_nothing_limits_the_caller(self, cohort, models):
+        cohort(models)
+        body_bytes = self._body("sy-judged")
+
+        new_bytes, _ = self._enforce(
+            MagicMock(id="user-1"), {LLM_MODEL: "sy-judged"}, body_bytes, json.loads(body_bytes), can_route=True
+        )
+
+        assert new_bytes is body_bytes
+
+    def test_refused_router_403_names_the_classifier(self, cohort):
+        cohort({"sy-judged", "sy-ok", "sonnet", "haiku"})
+
+        with pytest.raises(HTTPException) as caught:
+            self._enforce(MagicMock(id="user-1"), {}, b"{}", {}, path_model="sy-judged")
+
+        assert caught.value.status_code == 403
+        assert "it uses gpt (classifier), which your cohort does not allow" in caught.value.detail
+        assert "Available models: haiku, sonnet, sy-ok" in caught.value.detail
+
+    @pytest.mark.parametrize(
+        ("models", "detail"),
+        [
+            pytest.param(
+                {"sy-ok", "gpt"},
+                "Model 'sy-ok' is not allowed by your cohort: it uses sonnet and haiku, which your cohort does not "
+                "allow. Available models: gpt",
+                id="router-ticked-without-its-models",
+            ),
+            pytest.param(
+                {"sonnet", "haiku"},
+                "Model 'sy-ok' is not allowed by your cohort: the router itself is not selected. "
+                "Available models: haiku, sonnet",
+                id="models-ticked-without-the-router",
+            ),
+        ],
+    )
+    def test_router_is_refused_unless_it_and_its_models_are_ticked(self, cohort, models, detail):
+        cohort(models)
+
+        with pytest.raises(HTTPException) as caught:
+            self._enforce(MagicMock(id="user-1"), {}, b"{}", {}, path_model="sy-ok")
+
+        assert caught.value.status_code == 403
+        assert caught.value.detail.endswith(detail)
+
+    def test_disallowed_model_is_switched_to_the_cohort_default(self, cohort):
+        cohort({"haiku", "sonnet"}, defaults=["sonnet-dep"])
+        body_bytes = self._body("opus")
+
+        _, new_body = self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes))
+
+        assert new_body["model"] == "sonnet"
+
+    @pytest.fixture
+    def auto_router(self, cohort):
+        """Adds 'auto', a LiteLLM auto-router calling haiku and sonnet with gpt as its classifier."""
+        from codemie.configs.llm_config import LiteLLMRouterConfig, RouterTier, RouterTiers
+        from codemie.service.llm_service.llm_service import llm_service
+
+        low, high = RouterTier(model="haiku"), RouterTier(model="sonnet")
+        tiers = RouterTiers(simple=low, medium=low, complex=high, reasoning=high)
+        auto = self._model("auto").model_copy(
+            update={"litellm_router": LiteLLMRouterConfig(tiers=tiers, classifier_model="gpt")}
+        )
+        catalog = [*llm_service.get_all_llm_model_info(), auto]
+        with patch.object(llm_service, "get_all_llm_model_info", return_value=catalog):
+            yield cohort
+
+    @pytest.mark.parametrize(
+        ("models", "chosen"),
+        [
+            pytest.param({"auto", "haiku", "sonnet", "gpt"}, "auto", id="router-and-every-model-allowed"),
+            pytest.param({"haiku", "sonnet", "gpt"}, "gpt", id="models-ticked-without-the-router"),
+            pytest.param({"auto", "haiku", "sonnet"}, "haiku", id="classifier-missing"),
+            pytest.param({"auto", "haiku", "gpt"}, "gpt", id="tier-missing"),
+        ],
+    )
+    def test_auto_router_is_kept_only_when_it_and_every_model_it_calls_are_allowed(self, auto_router, models, chosen):
+        auto_router(models)
+        body_bytes = self._body("auto")
+
+        _, new_body = self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "auto"}, body_bytes, json.loads(body_bytes))
+
+        assert new_body["model"] == chosen
+
+    @pytest.mark.parametrize(
+        ("models", "listed"),
+        [
+            pytest.param(
+                {"auto", "sy-ok", "sy-judged", "haiku", "sonnet", "gpt"},
+                ["haiku", "sonnet", "gpt", "auto", "sy-ok", "sy-judged"],
+                id="every-model-allowed",
+            ),
+            pytest.param({"haiku", "sonnet", "gpt"}, ["haiku", "sonnet", "gpt"], id="routers-not-ticked"),
+            pytest.param({"auto", "sy-ok", "haiku", "sonnet"}, ["haiku", "sonnet", "sy-ok"], id="classifier-missing"),
+        ],
+    )
+    def test_models_list_offers_an_auto_router_only_when_it_and_every_model_it_calls_are_allowed(
+        self, auto_router, models, listed
+    ):
+        auto_router(models)
+        body = json.dumps({"object": "list", "data": [{"id": i} for i in ("haiku", "sonnet", "gpt", "auto")]})
+
+        result = json.loads(_augment_models_list_response(body.encode(), "user-1"))
+
+        assert [e["id"] for e in result["data"]] == listed
+
+    def test_switch_lands_on_an_allowed_router_where_the_endpoint_can_route_it(self, cohort, projects):
+        cohort({"sy-ok", "sonnet", "haiku"})
+        projects["p1"] = (["sy-ok"], None)
+        body_bytes = self._body("opus")
+
+        _, new_body = self._enforce(
+            MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes), "p1", can_route=True
+        )
+
+        assert new_body["model"] == "sy-ok"
+
+    @pytest.mark.asyncio
+    async def test_refused_router_never_reaches_its_classifier(self, cohort):
+        cohort({"not-in-catalog"})
+
+        with (
+            patch("codemie.core.router_proxy_session.RouterProxySession.decide_and_rewrite", new=AsyncMock()) as decide,
+            pytest.raises(HTTPException) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(self._body("sy-ok")),
+                user=self._user(),
+                endpoint="/v1/chat/completions",
+                background_tasks=MagicMock(),
+            )
+
+        assert caught.value.status_code == 403
+        decide.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"fallbacks": ["opus"]},
+            {"context_window_fallbacks": [{"haiku": ["opus"]}]},
+            {"content_policy_fallbacks": [{"haiku": ["opus"]}]},
+            {"router_settings_override": {"fallbacks": [{"haiku": ["opus"]}]}},
+        ],
+    )
+    def test_fallback_models_are_dropped_for_a_limited_caller(self, cohort, extra):
+        cohort({"haiku"})
+        body = {"model": "haiku", "messages": [], **extra}
+
+        new_bytes, _ = self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "haiku"}, json.dumps(body).encode(), body)
+
+        assert b"opus" not in new_bytes
+        assert json.loads(new_bytes)["model"] == "haiku"
+
+    def test_fallback_models_are_kept_without_a_cohort_limit(self, cohort):
+        cohort(None)
+        body = {"model": "haiku", "fallbacks": ["opus"]}
+        body_bytes = json.dumps(body).encode()
+
+        new_bytes, _ = self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "haiku"}, body_bytes, body)
+
+        assert new_bytes is body_bytes
+
+    def test_models_list_keeps_embedding_models(self, cohort):
+        from codemie.enterprise.litellm.proxy_cohort_access import narrow_models_to_cohort
+
+        cohort({"haiku"})
+        data = [{"id": "haiku"}, {"id": "opus"}, {"id": "embed"}, {"id": "embed-dep"}]
+
+        kept, _ = narrow_models_to_cohort(data, [], "user-1")
+
+        assert [entry["id"] for entry in kept] == ["haiku", "embed", "embed-dep"]
+
+    def test_gateway_call_without_a_project_uses_the_default_project(self):
+        from codemie.enterprise.litellm.proxy_cohort_access import proxy_access_project
+
+        assert proxy_access_project({PROJECT: None}, self._user(default_project="Proj")) == "Proj"
+
+    @staticmethod
+    def _multipart(model):
+        fields = [("file", "a.wav", "audio-bytes")] + ([("model", None, model)] if model else [])
+        parts = []
+        for name, filename, value in fields:
+            disposition = f'form-data; name="{name}"' + (f'; filename="{filename}"' if filename else "")
+            parts.append(f"--XB\r\nContent-Disposition: {disposition}\r\n\r\n{value}\r\n")
+        return ("".join(parts) + "--XB--\r\n").encode(), "multipart/form-data; boundary=XB"
+
+    @pytest.mark.parametrize(
+        "content_type,body,expected",
+        [
+            ("application/x-www-form-urlencoded", b"model=opus&prompt=hi", "opus"),
+            ("application/x-www-form-urlencoded", b"prompt=hi", None),
+            ("application/x-www-form-urlencoded", b"model=haiku&model=opus", None),
+            ("application/x-www-form-urlencoded", b"model=&model=opus", None),
+        ],
+    )
+    def test_form_model_reads_urlencoded_bodies(self, content_type, body, expected):
+        from codemie.enterprise.litellm.proxy_cohort_access import form_model
+
+        assert form_model(content_type, body) == expected
+
+    def test_form_model_reads_multipart_bodies(self):
+        from codemie.enterprise.litellm.proxy_cohort_access import form_model
+
+        body, content_type = self._multipart("opus")
+        assert form_model(content_type, body) == "opus"
+        body, content_type = self._multipart(None)
+        assert form_model(content_type, body) is None
+        first, content_type = self._multipart("haiku")
+        second, _ = self._multipart("opus")
+        assert form_model(content_type, first.replace(b"--XB--\r\n", b"") + second) is None
+
+    async def _proxy_form(self, body, content_type):
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock()) as stream,
+            pytest.raises(HTTPException) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(body, headers={"content-type": content_type}),
+                user=self._user(),
+                endpoint="/v1/audio/transcriptions",
+                background_tasks=MagicMock(),
+            )
+        stream.assert_not_called()
+        return caught.value
+
+    @pytest.mark.asyncio
+    async def test_form_request_model_outside_the_cohort_is_refused(self, cohort):
+        cohort({"haiku"})
+        body, content_type = self._multipart("opus")
+
+        refusal = await self._proxy_form(body, content_type)
+
+        assert refusal.status_code == 403
+        assert "opus" in refusal.detail
+
+    @pytest.mark.asyncio
+    async def test_form_request_whose_model_cannot_be_read_is_refused_for_a_limited_caller(self, cohort):
+        from codemie.enterprise.litellm.proxy_cohort_access import FORM_MODEL_UNREADABLE
+
+        cohort({"haiku"})
+        body, content_type = self._multipart(None)
+
+        refusal = await self._proxy_form(body, content_type)
+
+        assert refusal.status_code == 403
+        assert refusal.detail == FORM_MODEL_UNREADABLE
+
+    async def _proxy_chat(self, body: bytes, headers: dict):
+        class Stop(Exception):
+            pass
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock(side_effect=Stop)),
+            pytest.raises((HTTPException, Stop)) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(body, headers={"content-type": "application/json", **headers}),
+                user=self._user(),
+                endpoint="/v1/chat/completions",
+                background_tasks=MagicMock(),
+            )
+        return caught.value
+
+    @staticmethod
+    def _chat_body(model: str) -> bytes:
+        return json.dumps({"model": model, "messages": [{"role": "user", "content": "hi"}]}).encode()
+
+    @pytest.mark.parametrize(
+        ("body", "headers"),
+        [
+            pytest.param(gzip.compress(b'{"model": "opus", "messages": []}'), {"content-encoding": "gzip"}, id="gzip"),
+            pytest.param(b'{"model": "opus", "messages": []}', {"content-encoding": "zstd"}, id="encoded-json"),
+            pytest.param(b"\x1f\x8b not json", {}, id="unreadable"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_body_the_proxy_cannot_read_is_refused_for_a_limited_caller(self, cohort, body, headers):
+        from codemie.enterprise.litellm.proxy_cohort_access import BODY_UNREADABLE
+
+        cohort({"haiku"})
+
+        refusal = await self._proxy_chat(body, headers)
+
+        assert isinstance(refusal, HTTPException)
+        assert (refusal.status_code, refusal.detail) == (403, BODY_UNREADABLE)
+
+    @pytest.mark.asyncio
+    async def test_compressed_body_passes_unchanged_without_a_cohort_limit(self, cohort):
+        cohort(None)
+
+        outcome = await self._proxy_chat(gzip.compress(self._chat_body("opus")), {"content-encoding": "gzip"})
+
+        assert not isinstance(outcome, HTTPException)
+
+    @pytest.mark.asyncio
+    async def test_identity_encoded_json_body_is_checked_as_usual(self, cohort):
+        cohort({"haiku"})
+
+        outcome = await self._proxy_chat(self._chat_body("haiku"), {"content-encoding": "identity"})
+
+        assert not isinstance(outcome, HTTPException)
+
+    @pytest.mark.asyncio
+    async def test_form_request_model_inside_the_cohort_passes(self, cohort):
+        cohort({"haiku"})
+        body, content_type = self._multipart("haiku")
+
+        class Stop(Exception):
+            pass
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock(side_effect=Stop)),
+            pytest.raises(Stop),
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(body, headers={"content-type": content_type}),
+                user=self._user(),
+                endpoint="/v1/audio/transcriptions",
+                background_tasks=MagicMock(),
+            )
+
+    @pytest.mark.asyncio
+    async def test_path_param_model_inside_the_cohort_passes(self, cohort):
+        cohort({"haiku"})
+
+        class Stop(Exception):
+            pass
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock(side_effect=Stop)),
+            pytest.raises(Stop),
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(json.dumps({"contents": []}).encode()),
+                user=self._user(),
+                endpoint="/v1beta/models/haiku:generateContent",
+                background_tasks=MagicMock(),
+                path_params={"model_name": "haiku"},
+            )
+
+    @pytest.mark.asyncio
+    async def test_header_model_on_a_non_json_body_outside_the_cohort_is_refused(self, cohort):
+        """CR-003: a multipart body's model is taken from the CLI model header and checked, never skipped."""
+        cohort({"haiku"})
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock()) as stream,
+            pytest.raises(HTTPException) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(b"--boundary\r\nmultipart", {HEADER_CODEMIE_CLI_MODEL: "opus"}),
+                user=self._user(),
+                endpoint="/v1/audio/transcriptions",
+                background_tasks=MagicMock(),
+            )
+
+        assert caught.value.status_code == 403
+        stream.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_embeddings_request_is_not_limited(self, cohort):
+        """CR-004: embedding models are a non-goal, so an embeddings call keeps its model."""
+        cohort({"haiku"})
+
+        class Stop(Exception):
+            pass
+
+        body = json.dumps({"model": "text-embedding-3", "input": "x"}).encode()
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock(side_effect=Stop)) as stream,
+            pytest.raises(Stop),
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(body),
+                user=self._user(),
+                endpoint="/v1/embeddings",
+                background_tasks=MagicMock(),
+            )
+
+        assert json.loads(stream.call_args.kwargs["body_bytes"])["model"] == "text-embedding-3"
+
+    @pytest.mark.asyncio
+    async def test_proxy_refuses_when_nothing_is_allowed(self, cohort):
+        cohort({"not-in-catalog"})
+
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock()) as stream,
+            pytest.raises(HTTPException) as caught,
+        ):
+            await _proxy_to_llm_proxy(
+                request=self._request(self._body("opus")),
+                user=self._user(),
+                endpoint="/v1/chat/completions",
+                background_tasks=MagicMock(),
+            )
+
+        assert caught.value.status_code == 403
+        stream.assert_not_called()
+
+    def test_gateway_route_refuses_when_nothing_is_allowed(self, cohort):
+        from fastapi.testclient import TestClient
+
+        cohort({"not-in-catalog"})
+        with (
+            patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+            patch(f"{self.PR}.config.LITE_LLM_PROXY_ENDPOINTS", [{"path": "/v1/chat/completions"}]),
+            patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
+            patch(f"{self.PR}._resolve_budget_attribution_stream", new=AsyncMock()),
+        ):
+            app = TestGatewayProxyRoutes._app(_gateway_user(), "Proj")
+            response = TestClient(app).post("/gw/v1/chat/completions", json={"model": "opus", "messages": []})
+
+        assert response.status_code == 403
+        assert "None of your cohort's models can be used" in response.text
+
+    @staticmethod
+    def _models_body():
+        ids = ("haiku", "sonnet", "opus", "gpt")
+        return json.dumps({"object": "list", "data": [{"id": i, "object": "model"} for i in ids]}).encode()
+
+    def test_models_list_keeps_only_allowed_models_and_routers(self, cohort):
+        cohort({"sy-ok", "haiku", "sonnet"})
+
+        result = json.loads(_augment_models_list_response(self._models_body(), "user-1"))
+
+        assert [e["id"] for e in result["data"]] == ["haiku", "sonnet", "sy-ok"]
+
+    def test_models_list_applies_the_project_step(self, cohort, projects):
+        """CR-006: the list is what a request in the attributed project would be allowed."""
+        projects["Proj"] = (["haiku-dep", "opus-dep"], "haiku-dep")
+        cohort({"haiku", "sonnet"})
+
+        result = json.loads(_augment_models_list_response(self._models_body(), "user-1", "Proj"))
+
+        assert [e["id"] for e in result["data"]] == ["haiku"]
+
+    def test_models_list_unchanged_in_content_without_a_limit(self, cohort):
+        cohort(None)
+
+        result = json.loads(_augment_models_list_response(self._models_body(), "user-1"))
+
+        assert [e["id"] for e in result["data"]] == ["haiku", "sonnet", "opus", "gpt", "sy-ok", "sy-out", "sy-judged"]
+
+    @pytest.mark.asyncio
+    async def test_models_list_response_is_narrowed_for_the_caller(self, cohort):
+        """CR-014: GET /v1/models through the response builder narrows by the calling user, off the loop."""
+        import threading
+
+        from codemie.enterprise.litellm.proxy_router import _build_proxy_response
+
+        cohort({"haiku", "sonnet"})
+        loop_thread = threading.current_thread()
+        seen = []
+
+        def read(_user_id):
+            seen.append((_user_id, threading.current_thread()))
+            return CohortLimit(frozenset({"sy-ok", "haiku", "sonnet"}))
+
+        downstream = MagicMock()
+        downstream.aread = AsyncMock(return_value=self._models_body())
+        downstream.aclose = AsyncMock()
+        downstream.headers = {"content-type": "application/json"}
+        with patch(f"{self.CTX}.cohort_list_for_user", side_effect=read):
+            response = await _build_proxy_response(
+                downstream_response=downstream,
+                response_headers={},
+                response_status=200,
+                endpoint="/v1/models",
+                user=self._user(),
+                request_info={},
+                llm_model="unknown",
+                background_tasks=MagicMock(),
+                router_session=MagicMock(),
+                session_id=None,
+                request_id=None,
+            )
+
+        assert [e["id"] for e in json.loads(response.body)["data"]] == ["haiku", "sonnet", "sy-ok"]
+        assert [user_id for user_id, _ in seen] == ["user-1"]
+        assert all(thread is not loop_thread for _, thread in seen)

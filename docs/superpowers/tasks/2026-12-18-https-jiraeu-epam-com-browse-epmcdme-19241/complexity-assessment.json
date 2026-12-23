@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Enforce cohort allowed-models lists (intersection across a user's Ready custom and live predefined cohorts, ordered platform -> cohort -> project) on every model call path and in model pickers, composing with existing project and per-user override lists without slowing requests for users in no cohort.",
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base L: a new cohort policy tier composed into ProjectModelPolicy, enforce_allowed_model, the user-override resolver, resolve_model_for_execution/resolve_assistant_model, and the picker (get_allowed_chat_models, get_allowed_router_options, llm_models router, possibly LiteLLM external-user list). Bumped to XL because it affects every workflow node (via BaseNode), assistant agent/service and summary paths." },
+    { "dimension": "requirements_clarity", "reason": "ACs are enumerated and no open questions are listed, but code contradicts several assumptions: AC1 asks for refusal while execution paths substitute a fallback; composition of cohort with a user override that replaces the project list is unstated; AC5 'platform restriction' has no existing allowed-list counterpart; most get_llm_by_credentials callers pass no project." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is ProjectModelPolicy + user override with per-request contextvar cache, but bridging a synchronous, user_id-keyed enforcement path to the async, email-keyed cohorts_for_user (which loads all assignments per call) has no precedent; AC9 latency constraint for non-cohort users; cohort data exists only on unmerged EPMCDME-19240. Bumped to XL as it changes the authorization path of every model call." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 10-13 modified source files (model_availability_service, llm_service, core dependecies, base_node, assistant_agent, assistant_service, catalog and management routers, toolkit_service, user_override_cache, llm_models router, LiteLLM models) plus 2-4 new (cohort access resolver/cache, tests) across service, core, workflows, agents, rest_api and enterprise directories." },
+    { "dimension": "affected_layers", "reason": "API (picker and assistant routers), Service (availability/LLM services, agent and workflow resolution), DB-Persistence reads of cohort and UserEnrichment tables (no new migration here), and External-fed enrichment/LiteLLM data; a cross-cutting authorization concern added in several layers." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows and agents (all workflow nodes, assistant agent, summaries)",
+    "Technical Risk bumped from L to XL: affects authorization (model access enforcement on every call path)"
+  ],
+  "split_recommendation": null
+}

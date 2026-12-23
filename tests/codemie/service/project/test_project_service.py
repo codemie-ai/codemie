@@ -504,7 +504,9 @@ class TestCreateSharedProjectInSession:
 
         project = ProjectService.create_shared_project_in_session(MagicMock(), actor=service_account, name="epm-aimf")
 
-        mock_llm_service.get_allowed_chat_models.assert_called_once_with(service_account, include_all=True)
+        mock_llm_service.get_allowed_chat_models.assert_called_once_with(
+            service_account, include_all=True, apply_cohort_limit=False
+        )
         assert project.allowed_models is None
         assert project.default_model == "gpt-4o"
 

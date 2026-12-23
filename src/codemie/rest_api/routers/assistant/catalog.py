@@ -35,7 +35,12 @@ from codemie.rest_api.models.assistant import (
     AssistantSortBy,
 )
 from codemie.service.mcp.access_control import uses_catalogue_entry
-from codemie.service.llm.model_availability_service import ModelAvailabilityService, PolicyMode, ProjectModelPolicy
+from codemie.service.llm.model_availability_service import (
+    ModelAvailabilityService,
+    PolicyMode,
+    ProjectModelPolicy,
+    cohort_model_access,
+)
 from codemie.rest_api.models.index import SortOrder
 from codemie.rest_api.models.prebuilt_assistants import PrebuiltAssistant
 from codemie.rest_api.routers.assistant._shared import (
@@ -234,13 +239,19 @@ def _resolve_effective_llm_model(assistant: Assistant, response_data: dict, user
     restrictions and platform fallbacks."""
     effective_llm_model = assistant.llm_model_type
     try:
-        # Display-only: no execution falls back here, so the substitution is not logged or counted.
-        picked = ModelAvailabilityService.resolve_user_override_model(
-            effective_llm_model, user.id, assistant.project, is_global=assistant.is_global, report=False
-        )
-    except ModelAvailabilityException:
-        # Display-only: the override leaves the user no model; execution rejects it, the detail view does not.
-        return effective_llm_model, "assistant"
+        access = cohort_model_access(user.id, assistant.project, assistant.is_global, context="assistant_detail")
+        if access is not None:
+            # Under a cohort limit ModelAccess decides, and reports a substitution as execution would.
+            picked = access.choose([effective_llm_model], context="assistant_detail")
+        else:
+            # Display-only: no execution falls back here, so the substitution is not logged or counted.
+            picked = ModelAvailabilityService.resolve_user_override_model(
+                effective_llm_model, user.id, assistant.project, is_global=assistant.is_global, report=False
+            )
+    except ModelAvailabilityException as exc:
+        # The override or cohort leaves the user no model, so execution would refuse it.
+        response_data["effective_llm_model_reason"] = f"{exc.message}. {exc.details}"
+        return None, "unavailable"
     if not picked:
         policy = ProjectModelPolicy.for_project(assistant.project, is_global=assistant.is_global)
         if policy.mode != PolicyMode.WHITELIST:
@@ -267,7 +278,9 @@ def _resolve_effective_llm_model(assistant: Assistant, response_data: dict, user
     # Ensure UI form doesn't display a disabled model
     response_data["llm_model_type"] = picked
     response_data["effective_llm_model_reason"] = (
-        "The configured model is not available in this project. An available project fallback is used."
+        access.substitution_reason(effective_llm_model, picked)
+        if access is not None
+        else "The configured model is not available in this project. An available project fallback is used."
     )
     return picked, "project_default"
 

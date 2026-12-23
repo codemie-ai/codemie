@@ -265,8 +265,9 @@ class ProjectService:
         # Initialize project-level model availability + default model so the UI shows a checked "DEFAULT"
         # radio on first open. allowed_models stays NULL: every model and router is allowed, including
         # ones added to the platform later, and only the default is stored. It comes from the
-        # web-available models, since web chat starts on it.
-        models = llm_service.get_allowed_chat_models(actor, include_all=True)
+        # web-available models, since web chat starts on it. It is for every member, so the creator's own
+        # cohort limit does not apply.
+        models = llm_service.get_allowed_chat_models(actor, include_all=True, apply_cohort_limit=False)
         deployment_names = [m.deployment_name for m in models]
         validated_models = cls.validate_allowed_models(deployment_names)
         cls.ensure_chat_model_allowed(validated_models)

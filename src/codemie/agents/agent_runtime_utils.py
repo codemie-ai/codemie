@@ -14,6 +14,7 @@
 
 import contextlib
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from functools import wraps
 from typing import Any, Sequence
@@ -29,7 +30,8 @@ from codemie.agents.agent_log_utils import (
 from codemie.agents.utils import validate_json_schema
 from codemie.configs.logger import logger
 from codemie.core.constants import ChatRole
-from codemie.service.spend.origin_context import spend_origin
+from codemie.service.llm.model_access_context import ModelAccessScope, current_scope, enter_scope
+from codemie.service.spend.origin_context import current_origin, spend_origin
 
 
 def preprocess_output_schema(
@@ -223,6 +225,26 @@ def serialize_response(response: Any) -> str:
     return truncate_log_content(str(response))
 
 
+def capture_run_context(agent: Any) -> None:
+    """Capture, at construction, the request or job context with_captured_origin re-enters for the run."""
+    agent._origin = current_origin()
+    agent._model_access = current_scope()
+
+
+@contextlib.contextmanager
+def _reentered_model_access(scope: ModelAccessScope | None) -> Iterator[None]:
+    """Re-enter the scope the agent was built in; the pooled thread gets its previous scope back afterwards."""
+    if scope is None:
+        yield
+        return
+    previous = current_scope()
+    enter_scope(scope)
+    try:
+        yield
+    finally:
+        enter_scope(previous)
+
+
 def with_captured_origin(method):
     """Re-publish the origin the agent captured at construction around an agent entry point.
 
@@ -234,12 +256,18 @@ def with_captured_origin(method):
     started with, and the token form restores whatever the pooled thread carried before, so a
     finished run leaves nothing behind for the next one. Lives here rather than on an agent class
     because the tool-call-resume mixin needs it too, and the mixin is imported by the agents.
+
+    The model-access scope (who the run acts for, their cohort and overrides) is re-entered the same way, so a
+    tool's own LLM (a KB search, say) resolves for the requesting user and shares the request's cohort read.
     """
 
     @wraps(method)
     def invoke_with_origin(self, *args, **kwargs):
         origin = getattr(self, "_origin", None)
-        with spend_origin(origin) if origin else contextlib.nullcontext():
+        with (
+            spend_origin(origin) if origin else contextlib.nullcontext(),
+            _reentered_model_access(getattr(self, "_model_access", None)),
+        ):
             return method(self, *args, **kwargs)
 
     return invoke_with_origin

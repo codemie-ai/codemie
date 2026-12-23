@@ -42,7 +42,7 @@ from codemie.rest_api.models.assistant import (
     ToolKitDetails,
     get_current_time,
 )
-from codemie.core.exceptions import ModelNotWhitelistedException, NoDefaultModelException
+from codemie.core.exceptions import ModelNotWhitelistedException, NoCommonModelException, NoDefaultModelException
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.index import IndexInfo
 from codemie.rest_api.security.user import User
@@ -65,6 +65,7 @@ from codemie.service.aws_bedrock.bedrock_orchestration_service import BedrockOrc
 from codemie.service.llm.model_availability_service import (
     ModelAvailabilityService,
     catalog_base_name,
+    cohort_model_access,
     is_known_model,
     model_aliases,
     resolve_assistant_model,
@@ -162,20 +163,28 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         substitution, so this pre-build resolution does not log or count it again.
         """
         conversation = Conversation.find_by_id(request.conversation_id) if request.conversation_id else None
-        return cls._resolve_pick(assistant, cls._user_model_pick(request, conversation), user)
+        user_pick = cls._user_model_pick(request, conversation)
+        return cls._resolve_build_model(assistant, user_pick, user, report=False)
 
     @staticmethod
-    def _resolve_pick(assistant: Assistant, user_pick: str | None, user: User | None) -> str | None:
-        """The model ``assistant`` runs on for ``user_pick`` (None: its own): the user's override first, then the
-        project's policy. Silent: it never logs or counts a substitution."""
+    def _resolve_build_model(assistant: Assistant, user_pick: str | None, user: User | None, *, report: bool) -> str:
+        """The user's pick, else the assistant's model, under the user's override, else the project's policy.
+
+        Under a cohort limit ModelAccess decides, the cohort list intersecting the override or project list;
+        its substitution is reported whatever report says.
+        """
+        user_id = getattr(user, "id", None)
+        access = cohort_model_access(user_id, assistant.project, assistant.is_global, context="assistant_execution")
+        if access is not None:
+            return access.choose([user_pick, assistant.llm_model_type], context="assistant_execution")
         user_override_model = ModelAvailabilityService.resolve_user_override_model(
             user_pick or assistant.llm_model_type,
-            getattr(user, "id", None),
+            user_id,
             assistant.project,
             is_global=assistant.is_global,
-            report=False,
+            report=report,
         )
-        return user_override_model or resolve_assistant_model(assistant, user_pick, report_fallback=False)
+        return user_override_model or resolve_assistant_model(assistant, user_pick, report_fallback=report)
 
     @classmethod
     def resolve_requested_model(cls, assistant: Assistant, requested: str, user: User | None = None) -> str | None:
@@ -192,8 +201,8 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         ):
             return None
         try:
-            resolved = cls._resolve_pick(assistant, requested, user)
-        except (ModelNotWhitelistedException, NoDefaultModelException):
+            resolved = cls._resolve_build_model(assistant, requested, user, report=False)
+        except (ModelNotWhitelistedException, NoCommonModelException, NoDefaultModelException):
             return None
         if not resolved or not is_known_model(requested):
             return None
@@ -205,7 +214,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
     def resolve_default_model(cls, assistant: Assistant, user: User | None = None) -> str | None:
         """The model ``assistant`` runs on when nothing picks one: its own, resolved through the user's override and
         the project's policy (the resolver's substitution is the rule here, not an error)."""
-        return cls._resolve_pick(assistant, None, user)
+        return cls._resolve_build_model(assistant, None, user, report=False)
 
     @classmethod
     def get_tools_info(cls, user: User, show_for_ui: bool = False):
@@ -721,17 +730,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         # Calling the guard unconditionally during inference would break existing conversations
         # whose model was deprecated after the conversation was created.
         is_builtin_clone = LangGraphAssistantBuilder._safe_get_runtime_attr(assistant, "_runtime_builtin_subagent")
-        requested_llm_model = user_pick or assistant.llm_model_type
-        user_override_model = ModelAvailabilityService.resolve_user_override_model(
-            requested_llm_model,
-            getattr(user, "id", None),
-            assistant.project,
-            is_global=assistant.is_global,
-            report=is_builtin_clone is None,
-        )
-        llm_model = user_override_model or resolve_assistant_model(
-            assistant, user_pick, report_fallback=is_builtin_clone is None
-        )
+        llm_model = cls._resolve_build_model(assistant, user_pick, user, report=is_builtin_clone is None)
         llm_model = llm_service.resolve_disabled_model(llm_model, assistant.project, is_global=assistant.is_global)
         # The LiteLLM budget scope is decided for the model the agent actually runs on: a conversation override can
         # move it to another budget category than the saved model, and models built below fix their billing headers.
@@ -995,6 +994,19 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         )
         return LangGraphAgent if condition else AIToolsAgent
 
+    @staticmethod
+    def _workflow_user_model(model: str, user: User, project_name: str | None, is_global: bool) -> str:
+        """The model a workflow assistant runs on for this user: chosen under a cohort limit, else the user's
+        override when one applies, else the given model."""
+        user_id = getattr(user, "id", None)
+        access = cohort_model_access(user_id, project_name, is_global, context="workflow_assistant")
+        if access is not None:
+            return access.choose([model], context="workflow_assistant")
+        override = ModelAvailabilityService.resolve_user_override_model(
+            model, user_id, project_name, is_global=is_global
+        )
+        return override or model
+
     @classmethod
     def build_agent_for_workflow(  # noqa: PLR0913 - one argument per workflow execution option
         cls,
@@ -1032,13 +1044,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
 
         # The user's model override (feature-flag gated) wins over whatever the node or project resolved,
         # same as chat. LangGraphAgent uses llm_model as given, so it must be settled before the agent is built.
-        from codemie.service.llm.model_availability_service import ModelAvailabilityService
-
-        user_override_model = ModelAvailabilityService.resolve_user_override_model(
-            assistant.llm_model_type, getattr(user, "id", None), project_name, is_global=is_global
-        )
-        if user_override_model:
-            assistant.llm_model_type = user_override_model
+        assistant.llm_model_type = cls._workflow_user_model(assistant.llm_model_type, user, project_name, is_global)
 
         llm_model = llm_service.resolve_disabled_model(
             assistant.llm_model_type, assistant.project, is_global=assistant.is_global

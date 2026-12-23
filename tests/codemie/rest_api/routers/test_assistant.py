@@ -1465,7 +1465,7 @@ class TestResolveModelProjectLookup:
         # Display-only: the detail page must not count a fallback.
         mock_send_metric.assert_not_called()
 
-    def test_resolve_effective_llm_model_shows_own_model_when_override_leaves_no_model(self):
+    def test_resolve_effective_llm_model_is_unavailable_when_override_leaves_no_model(self):
         from codemie.core.exceptions import ModelNotWhitelistedException
         from codemie.rest_api.routers.assistant.catalog import _resolve_effective_llm_model
 
@@ -1478,8 +1478,11 @@ class TestResolveModelProjectLookup:
             response_data = {}
             model, source = _resolve_effective_llm_model(assistant, response_data, MagicMock(id="user-1"))
 
-        assert (model, source) == ("own-model", "assistant")
-        assert response_data == {}
+        assert (model, source) == (None, "unavailable")
+        assert response_data == {
+            "effective_llm_model_reason": "Model 'own-model' is not allowed for project 'proj'. "
+            "Model is not in the project's whitelist. Please use available models."
+        }
 
     def test_resolve_effective_llm_model_empty_whitelist_shows_own_model_without_marker(self):
         from codemie.rest_api.routers.assistant.catalog import _resolve_effective_llm_model

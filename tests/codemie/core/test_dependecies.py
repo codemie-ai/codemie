@@ -14,7 +14,6 @@
 
 """Tests for get_indexed_repo and get_repo_from_fields in dependecies.py."""
 
-import contextvars
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -27,8 +26,9 @@ from codemie.core.dependecies import (
     get_llm_by_credentials,
     get_repo_from_fields,
 )
-from codemie.core.exceptions import ModelNotWhitelistedException
+from codemie.core.exceptions import ModelNotWhitelistedException, NoCommonModelException
 from codemie.core.models import CodeFields
+from codemie.service.llm.model_access_context import model_access_scope
 from codemie.service.llm.model_availability_service import PolicyMode, ProjectModelPolicy
 
 
@@ -255,67 +255,63 @@ class TestEnforceAllowedModel:
         ):
             assert enforce_allowed_model("gpt-4", project) == "gpt-4"
 
-    _OVERRIDE = "codemie.core.dependecies.ModelAvailabilityService.resolve_user_override_model"
+    _OVERRIDE_LOAD = "codemie.service.llm.model_access.load_user_override"
+    _CFG = "codemie.service.llm.model_access.customer_config"
+    _AVAILABILITY = "codemie.service.llm.model_availability_service"
+
+    def _override(self, allowed, default=None):
+        row = MagicMock()
+        row.allowed_models = allowed
+        row.default_model = default
+        return row
+
+    def _with_user(self, override):
+        """Enter a scope for u1 whose personal override lookup returns `override`."""
+        from contextlib import ExitStack
+
+        stack = ExitStack()
+        stack.enter_context(patch(self._CFG, is_feature_enabled=MagicMock(return_value=True)))
+        stack.enter_context(patch(self._OVERRIDE_LOAD, return_value=override))
+        stack.enter_context(patch(f"{self._AVAILABILITY}.load_user_override", return_value=override))
+        stack.enter_context(
+            patch(f"{self._AVAILABILITY}.customer_config", is_feature_enabled=MagicMock(return_value=True))
+        )
+        stack.enter_context(patch("codemie.service.llm.model_access.cohort_list", return_value=None))
+        stack.enter_context(patch("codemie.service.llm.model_availability_service.is_known_model", return_value=True))
+        stack.enter_context(model_access_scope("u1"))
+        return stack
 
     def test_user_override_model_wins_over_the_project_whitelist(self):
         """A model the override grants outside the whitelist is kept, not replaced by the project default."""
-        with self._whitelist(["gpt-4"], "gpt-4"), patch(self._OVERRIDE, return_value="o3-mini") as override:
-            assert enforce_allowed_model("o3-mini", self._project(), "u1") == "o3-mini"
-
-        override.assert_called_once_with("o3-mini", "u1", "my-project")
+        with self._whitelist(["gpt-4"], "gpt-4"), self._with_user(self._override(["o3-mini"], "o3-mini")):
+            assert enforce_allowed_model("o3-mini", self._project()) == "o3-mini"
 
     def test_override_fallback_is_returned_instead_of_the_project_default(self):
-        with self._whitelist(["gpt-4"], "gpt-4"), patch(self._OVERRIDE, return_value="claude"):
-            assert enforce_allowed_model("o3-mini", self._project(), "u1") == "claude"
+        with self._whitelist(["gpt-4"], "gpt-4"), self._with_user(self._override(["claude"], "claude")):
+            assert enforce_allowed_model("o3-mini", self._project()) == "claude"
 
     def test_project_policy_applies_when_the_user_has_no_override(self):
-        with self._whitelist(["gpt-4"], "gpt-4"), patch(self._OVERRIDE, return_value=None):
-            assert enforce_allowed_model("o3-mini", self._project(), "u1") == "gpt-4"
+        with self._whitelist(["gpt-4"], "gpt-4"), self._with_user(None):
+            assert enforce_allowed_model("o3-mini", self._project()) == "gpt-4"
 
     def test_project_deny_all_still_rejects_when_the_user_has_no_override(self):
-        with self._policy(PolicyMode.DENY_ALL, default="gpt-4"), patch(self._OVERRIDE, return_value=None):
+        with self._policy(PolicyMode.DENY_ALL, default="gpt-4"), self._with_user(None):
             with pytest.raises(ModelNotWhitelistedException):
-                enforce_allowed_model("gpt-4", self._project(), "u1")
+                enforce_allowed_model("gpt-4", self._project())
 
     def test_override_is_not_looked_up_without_a_user(self):
-        with self._whitelist(["gpt-4"], "gpt-4"), patch(self._OVERRIDE) as override:
+        with self._whitelist(["gpt-4"], "gpt-4"), patch(self._OVERRIDE_LOAD) as load:
+            with model_access_scope(None):
+                assert enforce_allowed_model("o3-mini", self._project()) == "gpt-4"
             assert enforce_allowed_model("o3-mini", self._project()) == "gpt-4"
-            assert enforce_allowed_model("o3-mini", self._project(), None) == "gpt-4"
 
-        override.assert_not_called()
+        load.assert_not_called()
 
     def test_override_is_not_looked_up_without_a_project(self):
-        with patch(self._OVERRIDE) as override:
-            assert enforce_allowed_model("o3-mini", None, "u1") == "o3-mini"
+        with patch(self._OVERRIDE_LOAD) as load, model_access_scope("u1"):
+            assert enforce_allowed_model("o3-mini", None) == "o3-mini"
 
-        override.assert_not_called()
-
-    def test_get_llm_by_credentials_passes_the_request_user(self):
-        """The user comes from the request context, so no caller has to thread it through."""
-        project = self._project()
-        token = logging_user_id.set("u1")
-        try:
-            with patch("codemie.core.dependecies.enforce_allowed_model", side_effect=RuntimeError("stop")) as enforce:
-                with pytest.raises(RuntimeError, match="stop"):
-                    get_llm_by_credentials("gpt-4", project=project)
-        finally:
-            logging_user_id.reset(token)
-
-        enforce.assert_called_once_with("gpt-4", project, "u1")
-
-    def test_get_llm_by_credentials_passes_no_user_outside_a_request(self):
-        """Run in an empty context: other tests leave logging_user_id set, and a context variable cannot be unset."""
-        project = self._project()
-
-        def call():
-            with patch("codemie.core.dependecies.enforce_allowed_model", side_effect=RuntimeError("stop")) as enforce:
-                with pytest.raises(RuntimeError, match="stop"):
-                    get_llm_by_credentials("gpt-4", project=project)
-            return enforce
-
-        enforce = contextvars.Context().run(call)
-
-        enforce.assert_called_once_with("gpt-4", project, None)
+        load.assert_not_called()
 
 
 class TestNativeEmbeddingsRequestTimeout:
@@ -341,3 +337,85 @@ class TestNativeEmbeddingsRequestTimeout:
         kwargs = azure_embeddings.call_args.kwargs
         assert kwargs["request_timeout"] == 321
         assert kwargs["max_retries"] == 10
+
+
+# --- cohort backstop in enforce_allowed_model / get_llm_by_credentials (EPMCDME-19241) ---
+
+_MA = "codemie.service.llm.model_access"
+
+
+def _cohort_catalog():
+    from codemie.configs.llm_config import LLMModel, ModelStatus
+
+    return [
+        LLMModel(base_name=n, deployment_name=f"{n}-dep", enabled=True, status=ModelStatus.ENABLED)
+        for n in ("haiku", "sonnet", "gpt")
+    ]
+
+
+@pytest.fixture
+def cohort_env():
+    from unittest.mock import PropertyMock
+
+    from codemie.service.llm_service.llm_service import LLMService, llm_service
+
+    with (
+        patch(f"{_MA}.customer_config") as cfg,
+        patch("codemie.service.llm.model_availability_service.customer_config") as mas_cfg,
+        patch(f"{_MA}.cohort_list", return_value=frozenset({"haiku"})) as cohort,
+        patch(f"{_MA}.load_user_override", return_value=None),
+        patch(f"{_MA}.BaseMonitoringService.send_count_metric"),
+        patch.object(llm_service, "get_all_llm_model_info", return_value=_cohort_catalog()),
+        patch.object(llm_service, "get_llm_routers", return_value=[]),
+        patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="gpt"),
+    ):
+        cfg.is_feature_enabled.return_value = True
+        mas_cfg.is_feature_enabled.return_value = True
+        yield cohort
+
+
+class TestCohortBackstop:
+    def test_limited_user_without_project_gets_a_disallowed_model_swapped(self, cohort_env):
+        with model_access_scope("user-1"):
+            assert enforce_allowed_model("sonnet", None) == "haiku"
+
+    def test_limited_user_keeps_an_allowed_model(self, cohort_env):
+        with model_access_scope("user-1"):
+            assert enforce_allowed_model("haiku", None) == "haiku"
+
+    def test_nothing_allowed_raises_no_common_model(self, cohort_env):
+        project = MagicMock()
+        project.id = project.name = "proj"
+        project.allowed_models = ["sonnet"]
+        project.default_model = "sonnet"
+        with model_access_scope("user-1"), pytest.raises(NoCommonModelException):
+            enforce_allowed_model("sonnet", project)
+
+    def test_no_identity_is_unchanged(self, cohort_env):
+        cohort_env.return_value = None
+        with model_access_scope(None):
+            assert enforce_allowed_model("sonnet", None) == "sonnet"
+
+    def test_identity_comes_from_the_model_access_scope_not_the_logging_user(self, cohort_env):
+        token = logging_user_id.set("someone-else")
+        try:
+            with model_access_scope("user-1"), patch("codemie.core.dependecies.ModelAccess.for_user") as for_user:
+                for_user.return_value.choose.return_value = "haiku"
+                enforce_allowed_model("sonnet", None)
+        finally:
+            logging_user_id.reset(token)
+        for_user.assert_called_once_with("user-1", None)
+        for_user.return_value.choose.assert_called_once_with(["sonnet"], context="enforce_allowed_model", require=None)
+
+    def test_replacement_meets_the_callers_condition(self, cohort_env):
+        cohort_env.return_value = frozenset({"haiku", "gpt"})
+        with model_access_scope("user-1"):
+            assert enforce_allowed_model("sonnet", None, require=lambda name: name == "haiku") == "haiku"
+
+    def test_get_llm_by_credentials_raises_for_a_limited_user_with_nothing_allowed(self, cohort_env):
+        project = MagicMock()
+        project.id = project.name = "proj"
+        project.allowed_models = ["sonnet"]
+        project.default_model = "sonnet"
+        with model_access_scope("user-1"), pytest.raises(NoCommonModelException):
+            get_llm_by_credentials("sonnet", project=project)

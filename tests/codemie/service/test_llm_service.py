@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 from pathlib import Path
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.service.llm_service.llm_service import LLMService, LLMModel, LLMConfig
 from codemie.configs.llm_config import (
     LiteLLMRouterConfig,
@@ -1974,3 +1975,179 @@ class TestCatalogGlobalDefaultProjection:
         assert [m.base_name for m in reloaded.get_allowed_chat_models(user) if m.default] == ['configured']
         assert selected.default is False
         assert selected.default_for_categories == []
+
+
+class TestCohortLimitedPickers:
+    """A cohort-limited user sees only cohort + project/override + platform models in the chat pickers."""
+
+    CTX = "codemie.service.llm.model_access_context"
+
+    @staticmethod
+    def _model(name, status=ModelStatus.ENABLED):
+        return LLMModel(label=name, base_name=name, deployment_name=f"{name}-dep", enabled=True, status=status)
+
+    def _service(self, extra_models=()):
+        models = [self._model(n) for n in ("m-a", "m-b", "m-c", "m-off")]
+        models[3].status = ModelStatus.DISABLED
+        models.extend(extra_models)
+        config = LLMConfig(
+            yaml_file=Path('tests/service/llm_test_config.yaml'), llm_models=models, embeddings_models=[]
+        )
+        return LLMService(config)
+
+    @contextlib.contextmanager
+    def _cohort(self, names, service, flag=True):
+        from codemie.service.llm.model_access_context import model_access_scope
+
+        with (
+            model_access_scope("user-1"),
+            patch(f"{self.CTX}.customer_config") as cfg,
+            patch(
+                f"{self.CTX}.cohort_list_for_user",
+                return_value=None if names is None else CohortLimit(frozenset(names)),
+            ),
+        ):
+            cfg.is_feature_enabled.side_effect = lambda feature: flag if feature == "cohortsEnabled" else False
+            # ModelAccess reads the platform catalog from the shared service. The picker's own catalog merges
+            # persisted statuses in place, so give ModelAccess a copy that keeps the disabled status.
+            catalog = [m.model_copy() for m in service.llm_config.llm_models]
+            with patch(
+                "codemie.service.llm_service.llm_service.llm_service.get_all_llm_model_info",
+                return_value=catalog,
+            ):
+                yield
+
+    @staticmethod
+    def _project(allowed):
+        from codemie.core.models import Application
+
+        return Application(name="proj", id="proj-1", allowed_models=allowed)
+
+    def test_limited_user_lists_only_cohort_models(self):
+        service = self._service()
+        with self._cohort({"m-a", "m-c"}, service):
+            names = [m.base_name for m in service.get_allowed_chat_models(Mock(id="user-1", is_external_user=False))]
+        assert names == ["m-a", "m-c"]
+
+    def test_admin_page_list_ignores_the_admins_own_cohort(self):
+        service = self._service()
+        user = Mock(id="user-1", is_external_user=False)
+        today = [m.base_name for m in service.get_allowed_chat_models(user)]
+        with self._cohort({"m-a"}, service):
+            names = [m.base_name for m in service.get_allowed_chat_models(user, apply_cohort_limit=False)]
+        assert names == today
+
+    def test_limited_user_lists_only_cohort_image_models(self):
+        images = [self._model(n).model_copy(update={"supports_image_generation": True}) for n in ("i-a", "i-b")]
+        service = self._service(images)
+        user = Mock(id="user-1", is_external_user=False)
+        with self._cohort({"m-a", "i-b"}, service):
+            names = [m.base_name for m in service.get_allowed_image_generation_models(user)]
+        assert names == ["i-b"]
+
+    def test_limited_user_list_is_cohort_intersect_project(self):
+        service = self._service()
+        project = self._project(["m-a", "m-b"])
+        with (
+            self._cohort({"m-a", "m-c"}, service),
+            patch("codemie.service.llm_service.llm_service.customer_config") as cfg,
+        ):
+            cfg.is_feature_enabled.return_value = True
+            names = [
+                m.base_name
+                for m in service.get_allowed_chat_models(Mock(id="user-1", is_external_user=False), project=project)
+            ]
+        assert names == ["m-a"]
+
+    def test_limited_user_list_excludes_platform_disabled_model(self):
+        service = self._service()
+        with self._cohort({"m-a", "m-off"}, service):
+            names = [m.base_name for m in service.get_allowed_chat_models(Mock(id="user-1", is_external_user=False))]
+        assert names == ["m-a"]
+
+    def test_flag_off_returns_todays_list(self):
+        service = self._service()
+        user = Mock(id="user-1", is_external_user=False)
+        today = [m.base_name for m in service.get_allowed_chat_models(user)]
+        with self._cohort({"m-a"}, service, flag=False):
+            names = [m.base_name for m in service.get_allowed_chat_models(user)]
+        assert names == today
+        assert len(names) > 1
+
+    def test_unlimited_cohort_returns_todays_list(self):
+        service = self._service()
+        user = Mock(id="user-1", is_external_user=False)
+        today = [m.base_name for m in service.get_allowed_chat_models(user)]
+        with self._cohort(None, service):
+            assert [m.base_name for m in service.get_allowed_chat_models(user)] == today
+
+    def test_litellm_external_user_list_is_narrowed_too(self):
+        service = self._service()
+        external = Mock(chat_models=[self._model("m-a"), self._model("m-b")], embedding_models=[])
+        with self._cohort({"m-b"}, service), patch.object(service, "get_allowed_models", return_value=external):
+            names = [m.base_name for m in service.get_allowed_chat_models(Mock(id="user-1", is_external_user=True))]
+        assert names == ["m-b"]
+
+    def _service_with_routers(self):
+        from codemie.configs.llm_config import ModelSwitchyard
+
+        def auto(name, simple, reasoning, classifier=None):
+            low, high = RouterTier(model=simple), RouterTier(model=reasoning)
+            tiers = RouterTiers(simple=low, medium=low, complex=high, reasoning=high)
+            router = LiteLLMRouterConfig(tiers=tiers, classifier_model=classifier)
+            return self._model(name).model_copy(update={"litellm_router": router})
+
+        service = self._service(
+            extra_models=[
+                auto("auto-ac", "m-a", "m-c"),
+                auto("auto-ac-judged-b", "m-a", "m-c", classifier="m-b"),
+                LLMModel(
+                    base_name="m-d",
+                    deployment_name="m-d-dep",
+                    enabled=True,
+                    switchyard=[
+                        ModelSwitchyard(base_name="sy-da", efficient="m-a", mode=RoutingMode.SIGNAL),
+                        ModelSwitchyard(
+                            base_name="sy-da-judged-b",
+                            efficient="m-a",
+                            mode=RoutingMode.CLASSIFIER,
+                            classifier_model="m-b",
+                        ),
+                    ],
+                ),
+            ]
+        )
+        return service
+
+    @pytest.mark.parametrize(
+        ("cohort", "shown"),
+        [
+            pytest.param({"sy-da", "sy-da-judged-b", "m-d", "m-a"}, ["sy-da"], id="switchyard-classifier-missing"),
+            pytest.param(
+                {"sy-da", "sy-da-judged-b", "m-d", "m-a", "m-b"},
+                ["sy-da", "sy-da-judged-b"],
+                id="switchyard-classifier-allowed",
+            ),
+            pytest.param({"sy-da", "m-d", "m-b"}, [], id="switchyard-tier-missing"),
+            pytest.param({"auto-ac", "auto-ac-judged-b", "m-a", "m-c"}, ["auto-ac"], id="auto-classifier-missing"),
+            pytest.param(
+                {"auto-ac", "auto-ac-judged-b", "m-a", "m-b", "m-c"},
+                ["auto-ac", "auto-ac-judged-b"],
+                id="auto-classifier-allowed",
+            ),
+            pytest.param({"auto-ac", "auto-ac-judged-b", "m-a", "m-b"}, [], id="auto-tier-missing"),
+            pytest.param({"m-a", "m-b", "m-c", "m-d"}, [], id="models-ticked-without-the-routers"),
+            pytest.param({"sy-da", "auto-ac"}, [], id="routers-ticked-without-their-models"),
+        ],
+    )
+    def test_router_shown_only_when_it_and_every_model_it_calls_are_allowed(self, cohort, shown):
+        service = self._service_with_routers()
+        with self._cohort(cohort, service):
+            options = service.get_allowed_router_options(user=Mock(id="user-1", is_external_user=False))
+        assert [o.base_name for o in options] == shown
+
+    def test_router_options_unchanged_without_cohort_limit(self):
+        service = self._service_with_routers()
+        with self._cohort({"m-a"}, service, flag=False):
+            options = service.get_allowed_router_options(user=Mock(id="user-1", is_external_user=False))
+        assert [o.base_name for o in options] == ["sy-da", "sy-da-judged-b", "auto-ac", "auto-ac-judged-b"]

@@ -30,6 +30,7 @@ class LoggingContextSnapshot(TypedDict):
     user_id: str
     conversation_id: str
     username: str
+    model_access: Any
 
 
 class LogFormatter(uvicorn.logging.DefaultFormatter):
@@ -204,11 +205,14 @@ def copy_logging_context() -> LoggingContextSnapshot:
         # Inside the hedged task (before any logger call):
         restore_logging_context(ctx_snapshot)
     """
+    from codemie.service.llm.model_access_context import current_scope
+
     return {
         "uuid": logging_uuid.get("-"),
         "user_id": logging_user_id.get("-"),
         "conversation_id": logging_conversation_id.get("-"),
         "username": current_username.get("unknown"),
+        "model_access": current_scope(),
     }
 
 
@@ -216,7 +220,11 @@ def restore_logging_context(snapshot: LoggingContextSnapshot) -> None:
     """
     Restore logging ContextVar values captured by copy_logging_context().
     Must be called at the start of a forked task/thread, before any logging.
+    Also re-enters the model-access scope, so the fork shares the request's cohort and override entries.
     """
+    from codemie.service.llm.model_access_context import enter_scope
+
+    enter_scope(snapshot.get("model_access"))
     set_logging_info(
         uuid=snapshot["uuid"],
         user_id=snapshot["user_id"],

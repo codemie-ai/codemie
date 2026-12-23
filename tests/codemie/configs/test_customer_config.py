@@ -1294,6 +1294,7 @@ class TestShippedWorkspaceScriptToolCalls(unittest.TestCase):
                 "features:mcpServerInstructions",
                 "features:hostedApplications",
                 "features:codeminions",
+                "features:cohortsEnabled",
             ],
         )
 

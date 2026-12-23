@@ -27,6 +27,7 @@ from codemie.datasource.loader.base_datasource_loader import BaseDatasourceLoade
 from codemie.datasource.loader.file_loader import FilesDatasourceLoader
 from codemie.rest_api.models.index import GuardrailBlockedException, IndexDeletedException, ProgressUpdate
 from codemie.rest_api.utils.default_applications import ensure_application_exists
+from codemie.service.llm.model_access_context import model_access_scope
 from codemie.service.spend.origin_context import spend_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 
@@ -176,7 +177,9 @@ class FileDatasourceUpdateProcessor(FileDatasourceProcessor):
         from codemie.service.llm_service.utils import set_llm_context
 
         # Same binding as the base processor: the whole update run is indexing traffic.
+        # The job runs on a pool thread outside any request: its models resolve for the datasource's user.
         with (
+            model_access_scope(self.user.id if self.user else None),
             spend_origin(TrafficOrigin.DATASOURCE_INDEXING),
             propagated_span(
                 self._otel_context,

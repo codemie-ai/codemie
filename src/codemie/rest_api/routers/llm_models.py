@@ -26,6 +26,7 @@ from codemie.enterprise.litellm import proxy_router, register_proxy_endpoints  #
 from codemie.repository.application_repository import application_repository
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
+from codemie.service.llm.model_access_pickers import cohort_default_models
 from codemie.service.llm.model_availability_service import USER_MODEL_OVERRIDE_FEATURE
 from codemie.service.llm_service.llm_service import llm_service
 
@@ -38,35 +39,51 @@ router = APIRouter(
 ChatChoice = Union[LLMModel, LlmRouterOption]
 
 
-def _get_accessible_chat_choices(user: User, include_all: bool, project: Application | None = None) -> list[ChatChoice]:
+def _get_accessible_chat_choices(
+    user: User, include_all: bool, project: Application | None = None, *, apply_cohort_limit: bool = True
+) -> list[ChatChoice]:
     """Use the same user-scoped projections for catalog and default responses."""
-    models: list[ChatChoice] = list(llm_service.get_allowed_chat_models(user, include_all=include_all, project=project))
-    models.extend(llm_service.get_allowed_router_options(include_all=include_all, project=project, user=user))
+    models: list[ChatChoice] = list(
+        llm_service.get_allowed_chat_models(
+            user, include_all=include_all, project=project, apply_cohort_limit=apply_cohort_limit
+        )
+    )
+    models.extend(
+        llm_service.get_allowed_router_options(
+            include_all=include_all, project=project, user=user, apply_cohort_limit=apply_cohort_limit
+        )
+    )
 
-    # Default chain: the user override's default, then the project's default, then the platform default.
-    # A model disabled at platform level is not selectable, so it is skipped to the next link.
+    # Default chain, as execution picks: the user override's default, then the project's default, then the
+    # platform default, then the defaults of the user's cohorts. A model the list leaves out is skipped.
     user_override = llm_service.get_user_model_override(user, project)
     override_default = user_override.default_model if user_override else None
     project_default = project.default_model if project else None
-    if override_default or project_default:
-        return _apply_project_default(models, override_default, project_default)
+    cohort_defaults = cohort_default_models(user) if apply_cohort_limit else ()
+    if override_default or project_default or cohort_defaults:
+        return _apply_project_default(models, override_default, project_default, cohort_defaults=cohort_defaults)
     return models
 
 
-def _apply_project_default(models: list[ChatChoice], *default_names: str | None) -> list[ChatChoice]:
-    """Give models and routers one consistent effective default: the first selectable of default_names,
-    else the platform default."""
-    selectable = [m for m in models if m.enabled and m.status in (None, ModelStatus.ENABLED)]
-    selected = next(
-        (
-            m
-            for default_name in default_names
-            if default_name
-            for m in selectable
-            if default_name in (m.base_name, getattr(m, "deployment_name", None))
-        ),
+def _first_named(selectable: list[ChatChoice], names: tuple[str | None, ...]) -> ChatChoice | None:
+    return next(
+        (m for name in names if name for m in selectable if name in (m.base_name, getattr(m, "deployment_name", None))),
         None,
-    ) or _default_for_category(selectable, ModelCategory.GLOBAL)
+    )
+
+
+def _apply_project_default(
+    models: list[ChatChoice], *default_names: str | None, cohort_defaults: tuple[str, ...] = ()
+) -> list[ChatChoice]:
+    """Give models and routers one consistent effective default: the first selectable of default_names,
+    else the platform default, else the first selectable cohort default, else the first selectable."""
+    selectable = [m for m in models if m.enabled and m.status in (None, ModelStatus.ENABLED)]
+    selected = (
+        _first_named(selectable, default_names)
+        or _platform_default(selectable)
+        or _first_named(selectable, cohort_defaults)
+        or next(iter(selectable), None)
+    )
     return [
         m.model_copy(
             update=llm_service._global_default_fields(
@@ -87,10 +104,13 @@ def _default_for_category(choices: list[ChatChoice], category: ModelCategory) ->
         specific = next((choice for choice in selectable if category in choice.default_for_categories), None)
         if specific is not None:
             return specific
-    global_default = next((choice for choice in selectable if choice.default), None) or next(
+    return _platform_default(selectable) or next(iter(selectable), None)
+
+
+def _platform_default(selectable: list[ChatChoice]) -> ChatChoice | None:
+    return next((choice for choice in selectable if choice.default), None) or next(
         (choice for choice in selectable if ModelCategory.GLOBAL in choice.default_for_categories), None
     )
-    return global_default or next(iter(selectable), None)
 
 
 def get_project_from_id(
@@ -127,6 +147,7 @@ def get_project_from_id(
 def get_llm_models(
     user: User = Depends(authenticate),
     include_all: bool = False,
+    apply_cohort_limit: bool = True,
     project: Application | None = Depends(get_project_from_id),
 ) -> list[Union[LLMModel, LlmRouterOption]]:
     """
@@ -142,12 +163,14 @@ def get_llm_models(
     Args:
         user: Authenticated user
         include_all: If True, return all models. If False (default), filter out models forbidden for web
+        apply_cohort_limit: False also lists the models the caller's own cohorts hide, for pages where an admin
+            configures models for others. It changes this list only, never what the caller may run.
         project: Optional Application object for model narrowing (resolved via dependency)
 
     Returns:
         List of available LLM models and router options
     """
-    return _get_accessible_chat_choices(user, include_all, project)
+    return _get_accessible_chat_choices(user, include_all, project, apply_cohort_limit=apply_cohort_limit)
 
 
 @router.get(

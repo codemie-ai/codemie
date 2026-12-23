@@ -45,6 +45,7 @@ from codemie.rest_api.handlers.assistant_handlers import (
 from codemie.rest_api.models.base import ConversationStatus
 from codemie.rest_api.utils.request_utils import extract_custom_headers
 from codemie.service.assistant.assistant_engine_builder import BuildChannel
+from codemie.service.llm.model_access_context import cohort_list, current_user_id
 from codemie.service.monitoring.hedging_monitoring_service import HedgingMetricPayload, HedgingMonitoringService
 from codemie.service.tools.dynamic_value_utils import process_string
 from codemie.service.tools.hedging_tool_service import HedgingToolService
@@ -484,6 +485,10 @@ class HedgedAssistantHandler(StandardAssistantHandler):
             request_uuid=self.request_uuid or getattr(raw_request.state, "uuid", "-"),
         )
         logging_ctx = copy_logging_context()
+        # Both workers restore this snapshot and so share the request's model-access scope. Read the cohort here,
+        # before they start, so the two of them racing to resolve a model cannot each read it.
+        if current_user_id() is not None:
+            cohort_list("hedged_chat")
         set_disable_prompt_cache(request.disable_cache or False)
 
         def _fast_path_with_winner():

@@ -415,6 +415,8 @@ class Config(BaseSettings):
     CLI_ANALYTICS_ROLLUP_BATCH_SIZE: int = Field(default=5_000, ge=1)
     CLI_ANALYTICS_PARTITION_PREMAKE_WEEKS: int = Field(default=4, ge=1)
     CLI_ANALYTICS_MAINTENANCE_INTERVAL_MINUTES: int = Field(default=60, ge=1)
+    COHORT_MAX_SELECTION: int = Field(default=10_000, ge=1)  # max members of one custom cohort
+    COHORT_CREATION_TIMEOUT_MINUTES: int = Field(default=15, ge=1)  # Creating older than this reads Failed
     # The Sessions list reads the stored sort keys unless more than this many sessions of the whole table lack a usable
     # stamp (the count is not bounded by the request's window); above it the request runs the per-session statements
     # over the whole window.

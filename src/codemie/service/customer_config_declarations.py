@@ -354,6 +354,22 @@ CODEMINIONS = SettingDeclaration(
     ],
 )
 
+COHORTS = SettingDeclaration(
+    component_id="features:cohortsEnabled",
+    label="Cohorts",
+    description=(
+        "Cohorts pages in Administration, where admins group users and assign them allowed models, and the limit "
+        "that keeps each cohort member to the models allowed for their cohorts on every model call and in pickers."
+    ),
+    fields=[
+        FieldDeclaration(
+            name="enabled",
+            type=FieldType.SWITCH,
+            label="Enable cohorts",
+        ),
+    ],
+)
+
 CLI_ANALYTICS = SettingDeclaration(
     component_id="features:cliAnalytics",
     label="CLI analytics",
@@ -608,6 +624,7 @@ DECLARATIONS: tuple[SettingDeclaration, ...] = (
     SCHEDULERS,
     HOSTED_APPLICATIONS,
     CODEMINIONS,
+    COHORTS,
     MCP_CUSTOM_SERVERS_DISABLED,
     WORKSPACE_SCRIPT_BRIDGE,
     CLI_ANALYTICS,

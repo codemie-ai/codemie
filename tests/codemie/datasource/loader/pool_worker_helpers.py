@@ -26,3 +26,9 @@ def nested_square(x):
 
 def plain_initializer(*args, **kwargs):
     return None
+
+
+def acting_user():
+    from codemie.service.llm.model_access_context import current_user_id
+
+    return current_user_id()

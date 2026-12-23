@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Cohort storage and admin API in codemie: filtered user listing, server-resolved cohort creation, cohort list/members/delete, per-cohort allowed-model lists.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New cohort models, repository, selection-resolution service, allowed-model handling and admin router, plus extension of the read-only UserEnrichmentRepository." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the admin routers (cost_centers, budget) with singleton repositories, but no filter/count/distinct query exists. Resolving filters plus exceptions for about 6,000 users on the server is new, and the member list exposes personal data (authz needed)." },
+    { "dimension": "file_change_estimate", "reason": "New models, migration, repository, service, router and tests, plus edits to the enrichment repository and router registration." },
+    { "dimension": "affected_layers", "reason": "API, Service and DB-Persistence with a schema migration. The model catalog is read, with no new external integration." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped: security-sensitive personal data exposure on the member list and admin authorization"
+  ],
+  "split_recommendation": null
+}

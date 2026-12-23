@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+from collections.abc import Iterable
 from typing import Any, Optional
 
 NOT_FOUND_MESSAGE = "Not Found"
@@ -452,11 +453,76 @@ class ModelAvailabilityException(ExtendedHTTPException):
 class ModelNotWhitelistedException(ModelAvailabilityException):
     """Raised when a model is not in the project's whitelist."""
 
-    def __init__(self, model_id: str, project_name: str, details: str = ""):
-        message = f"Model '{model_id}' is not allowed for project '{project_name}'"
+    def __init__(self, model_id: str, project_name: str, details: str = "", *, cause: str = ""):
+        """cause replaces the project wording when the cohort refused the model."""
+        message = (
+            f"Model '{model_id}' {cause}"
+            if cause
+            else f"Model '{model_id}' is not allowed for project '{project_name}'"
+        )
         if not details:
             details = "Model is not in the project's whitelist. Please use available models."
         super().__init__(code=400, message=message, details=details)
+
+
+class NoCommonModelException(ModelAvailabilityException):
+    """Raised when a user's cohort list and their project or personal override list allow no model in common."""
+
+    def __init__(
+        self,
+        cohort_models: Iterable[str],
+        other_models: Iterable[str] | None,
+        *,
+        other_list: str,
+        project_name: str = "",
+        unselectable: Iterable[str] = (),
+        reason: str = "",
+    ):
+        """other_list names the second list ("project" or "personal override"); other_models None means it
+        sets no limit, so only platform-disabled models or the router rule emptied the cohort. unselectable names
+        the models both lists allow but that cannot be selected for new work (deprecated). reason says why the
+        requested model itself was refused. The model lists are not printed: they grow with the catalog."""
+        if not list(cohort_models):
+            # Only the intersection of several cohorts is empty: a cohort without models limits no one.
+            message = "Your cohorts' model lists have no model in common"
+            action = "Ask an administrator to align the cohorts' model lists."
+        elif other_models is None:
+            message = "None of your cohort's models can be used"
+            action = "Ask an administrator to update your cohort's models."
+        else:
+            if other_list == "project":
+                other = f"the models of project '{project_name}'" if project_name else "the project's models"
+            else:
+                other = f"your {other_list} models"
+            message = f"Your cohort's models and {other} have no model in common"
+            action = "Ask an administrator to align them."
+        details = f"{reason}. " if reason else ""
+        if blocked := list(unselectable):
+            message = (
+                "Your cohort's models are all deprecated"
+                if other_models is None
+                else message.replace("have no model in common", "have only deprecated models in common")
+            )
+            details += f"Deprecated: {capped_names(blocked)}. "
+        super().__init__(code=400, message=message, details=f"{details}{action}")
+
+
+def capped_names(names: Iterable[str], limit: int = 5) -> str:
+    """The first few names, then how many more: the full list can run to dozens of models."""
+    names = list(names)
+    shown = ", ".join(names[:limit])
+    return f"{shown} and {len(names) - limit} more" if len(names) > limit else shown
+
+
+class CohortAccessUnavailableException(ModelAvailabilityException):
+    """Raised when the cohort model lists cannot be read: model access is undecided, so the call does not run."""
+
+    def __init__(self):
+        super().__init__(
+            code=503,
+            message="Model access could not be checked",
+            details="The cohort model lists could not be read. Please try again shortly.",
+        )
 
 
 class NoDefaultModelException(ModelAvailabilityException):

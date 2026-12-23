@@ -221,3 +221,66 @@ class TestLangGraphAgentOrigin:
             _run_on_bare_pool(agent.stream)
 
         assert seen["origin"] is TrafficOrigin.WORKFLOW
+
+
+class TestModelAccessScopeReentry:
+    """CR-013: the real agents re-enter the model-access scope they were built in on the pool thread.
+
+    A tool's own LLM takes the user from that scope; without it the personal override and the cohort limit
+    would silently be skipped on assistant_executor.
+    """
+
+    def test_bare_pool_thread_sees_no_scope(self):
+        from codemie.service.llm.model_access_context import current_user_id, model_access_scope
+
+        with model_access_scope("u1"):
+            assert _run_on_bare_pool(current_user_id) is None
+
+    @pytest.mark.parametrize("entry", ["stream", "generate"])
+    def test_ai_tools_agent_runs_for_the_building_user(self, chat_request, user, thread_generator, entry):
+        from codemie.service.llm.model_access_context import current_user_id, model_access_scope
+
+        with model_access_scope("u1"):
+            agent = _build_ai_tools_agent(chat_request, user, thread_generator)
+
+        seen = {}
+
+        def record(*_):
+            seen["user_id"] = current_user_id()
+            return {"output": "done"}
+
+        with (
+            patch.object(AIToolsAgent, "_agent_streaming", side_effect=record),
+            patch.object(AIToolsAgent, "_invoke_agent", side_effect=record),
+            patch.object(AIToolsAgent, "_get_inputs", return_value={}),
+            patch.object(AIToolsAgent, "_persist_generated_workspace_files"),
+        ):
+            _run_on_bare_pool(getattr(agent, entry))
+
+        assert seen["user_id"] == "u1"
+
+    @pytest.mark.parametrize("entry", ["stream", "generate"])
+    def test_langgraph_agent_runs_for_the_building_user(self, chat_request, user, thread_generator, entry):
+        from codemie.service.llm.model_access_context import current_user_id, model_access_scope
+
+        with model_access_scope("u1"):
+            agent = _build_langgraph_agent(chat_request, user, thread_generator)
+
+        seen = {}
+        generated = GenerationResult(
+            generated="done", time_elapsed=0.0, input_tokens_used=None, tokens_used=1, success=True
+        )
+
+        def record(*_):
+            seen["user_id"] = current_user_id()
+            return generated if entry == "generate" else "done"
+
+        with (
+            patch.object(LangGraphAgent, "_agent_streaming", side_effect=record),
+            patch.object(LangGraphAgent, "_invoke_agent", side_effect=record),
+            patch.object(LangGraphAgent, "_get_inputs", return_value={}),
+            patch.object(LangGraphAgent, "_persist_generated_workspace_files"),
+        ):
+            _run_on_bare_pool(getattr(agent, entry))
+
+        assert seen["user_id"] == "u1"

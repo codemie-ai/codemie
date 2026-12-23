@@ -6993,6 +6993,508 @@
         "title": "CodeMinionRepository",
         "type": "object"
       },
+      "CohortDetailResponse": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Attributes",
+            "type": "object"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "member_count": {
+            "title": "Member Count",
+            "type": "integer"
+          },
+          "mixed_values": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Mixed Values",
+            "type": "object"
+          },
+          "model_enforcement_enabled": {
+            "default": true,
+            "title": "Model Enforcement Enabled",
+            "type": "boolean"
+          },
+          "model_enforcement_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Enforcement Notice"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "type": {
+            "enum": [
+              "custom",
+              "predefined"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type",
+          "attributes",
+          "member_count"
+        ],
+        "title": "CohortDetailResponse",
+        "type": "object"
+      },
+      "CohortListEntry": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Attributes",
+            "type": "object"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "member_count": {
+            "title": "Member Count",
+            "type": "integer"
+          },
+          "mixed_values": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Mixed Values",
+            "type": "object"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "type": {
+            "enum": [
+              "custom",
+              "predefined"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type",
+          "attributes",
+          "member_count"
+        ],
+        "title": "CohortListEntry",
+        "type": "object"
+      },
+      "CohortListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CohortListEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "model_enforcement_enabled": {
+            "default": true,
+            "title": "Model Enforcement Enabled",
+            "type": "boolean"
+          },
+          "model_enforcement_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Enforcement Notice"
+          },
+          "orphaned": {
+            "items": {
+              "$ref": "#/components/schemas/OrphanedAssignmentEntry"
+            },
+            "title": "Orphaned",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page",
+          "orphaned"
+        ],
+        "title": "CohortListResponse",
+        "type": "object"
+      },
+      "CohortMemberEntry": {
+        "properties": {
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "first_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name"
+          },
+          "job_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Title"
+          },
+          "job_title_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Title Group"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
+          },
+          "primary_skill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Skill"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "CohortMemberEntry",
+        "type": "object"
+      },
+      "CohortMembersResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CohortMemberEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "model_enforcement_enabled": {
+            "default": true,
+            "title": "Model Enforcement Enabled",
+            "type": "boolean"
+          },
+          "model_enforcement_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Enforcement Notice"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "title": "CohortMembersResponse",
+        "type": "object"
+      },
+      "CohortModelsResponse": {
+        "properties": {
+          "default_model": {
+            "title": "Default Model",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "model_enforcement_enabled": {
+            "default": true,
+            "title": "Model Enforcement Enabled",
+            "type": "boolean"
+          },
+          "model_enforcement_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Enforcement Notice"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "models",
+          "default_model"
+        ],
+        "title": "CohortModelsResponse",
+        "type": "object"
+      },
+      "CohortStatusResponse": {
+        "properties": {
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "member_count": {
+            "default": 0,
+            "title": "Member Count",
+            "type": "integer"
+          },
+          "model_enforcement_enabled": {
+            "default": true,
+            "title": "Model Enforcement Enabled",
+            "type": "boolean"
+          },
+          "model_enforcement_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Enforcement Notice"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status"
+        ],
+        "title": "CohortStatusResponse",
+        "type": "object"
+      },
       "ColumnDefinition": {
         "description": "Column definition for tabular data.",
         "properties": {
@@ -9824,6 +10326,49 @@
         "title": "CreateAgentWorkspaceRequest",
         "type": "object"
       },
+      "CreateCohortRequest": {
+        "additionalProperties": false,
+        "description": "Selection rule only: filters minus exceptions plus chosen ids. No user list is accepted.",
+        "properties": {
+          "chosen_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "title": "Chosen Ids",
+            "type": "array"
+          },
+          "exceptions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "title": "Exceptions",
+            "type": "array"
+          },
+          "filters": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Filters",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateCohortRequest",
+        "type": "object"
+      },
       "CreateConversationRequest": {
         "properties": {
           "folder": {
@@ -11694,6 +12239,149 @@
           "size_in_bytes"
         ],
         "title": "ElasticsearchStatsResponse",
+        "type": "object"
+      },
+      "EnrichmentUserItem": {
+        "description": "Only what the user picker needs; other enrichment columns are not exposed.\n\nEvery platform user is listed; the enrichment fields are empty for a user Enrichment has no row for.",
+        "properties": {
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "first_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Name"
+          },
+          "job_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Title"
+          },
+          "job_title_group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Title Group"
+          },
+          "last_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Name"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "primary_skill": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary Skill"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "title": "EnrichmentUserItem",
+        "type": "object"
+      },
+      "EnrichmentUserListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/EnrichmentUserItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "page",
+          "per_page"
+        ],
+        "title": "EnrichmentUserListResponse",
+        "type": "object"
+      },
+      "EnrichmentValuesResponse": {
+        "properties": {
+          "attribute": {
+            "title": "Attribute",
+            "type": "string"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "attribute",
+          "values"
+        ],
+        "title": "EnrichmentValuesResponse",
         "type": "object"
       },
       "Entities": {
@@ -23798,6 +24486,48 @@
         "title": "Operator",
         "type": "object"
       },
+      "OrphanedAssignmentEntry": {
+        "properties": {
+          "attribute": {
+            "title": "Attribute",
+            "type": "string"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "attribute",
+          "value",
+          "models"
+        ],
+        "title": "OrphanedAssignmentEntry",
+        "type": "object"
+      },
       "OverrideMemberAllocationRequest": {
         "properties": {
           "allocated_max_budget": {
@@ -30024,6 +30754,34 @@
           "enabled"
         ],
         "title": "SetEnabledRequest",
+        "type": "object"
+      },
+      "SetModelsRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "title": "SetModelsRequest",
         "type": "object"
       },
       "SetUserModelOverrideRequest": {
@@ -36718,6 +37476,90 @@
           }
         },
         "title": "UserBudgetResetRequest",
+        "type": "object"
+      },
+      "UserCohortResponseItem": {
+        "properties": {
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "models": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Models"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "custom",
+              "predefined"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "type"
+        ],
+        "title": "UserCohortResponseItem",
+        "type": "object"
+      },
+      "UserCohortsResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UserCohortResponseItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "model_enforcement_enabled": {
+            "default": true,
+            "title": "Model Enforcement Enabled",
+            "type": "boolean"
+          },
+          "model_enforcement_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Enforcement Notice"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "UserCohortsResponse",
         "type": "object"
       },
       "UserCreateRequest": {
@@ -45395,6 +46237,575 @@
         ]
       }
     },
+    "/v1/admin/cohorts": {
+      "get": {
+        "description": "Predefined and custom cohorts merged, ordered by (name, id), zero-based paged; q searches the name.",
+        "operationId": "list_cohorts_v1_admin_cohorts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "enum": [
+                      "custom",
+                      "predefined"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Type"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "country",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Country"
+            }
+          },
+          {
+            "in": "query",
+            "name": "job_title",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Title"
+            }
+          },
+          {
+            "in": "query",
+            "name": "primary_skill",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Primary Skill"
+            }
+          },
+          {
+            "in": "query",
+            "name": "job_title_group",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Title Group"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CohortListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Cohorts",
+        "tags": [
+          "Cohorts"
+        ]
+      },
+      "post": {
+        "description": "Validate, store the cohort as Creating and build its members in the background.",
+        "operationId": "create_cohort_v1_admin_cohorts_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCohortRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CohortStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Create Cohort",
+        "tags": [
+          "Cohorts"
+        ]
+      }
+    },
+    "/v1/admin/cohorts/by-user": {
+      "get": {
+        "description": "Cohorts that contain the email, each with its allowed model list and default (null when none assigned).",
+        "operationId": "cohorts_by_user_v1_admin_cohorts_by_user_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "email",
+            "required": true,
+            "schema": {
+              "maxLength": 320,
+              "minLength": 1,
+              "title": "Email",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserCohortsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Cohorts By User",
+        "tags": [
+          "Cohorts"
+        ]
+      }
+    },
+    "/v1/admin/cohorts/{cohort_id}": {
+      "delete": {
+        "description": "Delete a custom cohort in any status, with its members and model assignment. Predefined: 400.",
+        "operationId": "delete_cohort_v1_admin_cohorts__cohort_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cohort_id",
+            "required": true,
+            "schema": {
+              "title": "Cohort Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Delete Cohort",
+        "tags": [
+          "Cohorts"
+        ]
+      },
+      "get": {
+        "description": "One custom or predefined cohort in its list shape; also polled for a custom cohort's creation status.\n\nWith Cohorts switched off no cohort is read: 404 saying Cohorts is off.",
+        "operationId": "get_cohort_v1_admin_cohorts__cohort_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cohort_id",
+            "required": true,
+            "schema": {
+              "title": "Cohort Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CohortDetailResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get Cohort",
+        "tags": [
+          "Cohorts"
+        ]
+      }
+    },
+    "/v1/admin/cohorts/{cohort_id}/members": {
+      "get": {
+        "description": "Members of a custom (snapshot) or predefined (live) cohort; a Failed or Creating cohort has none.",
+        "operationId": "list_cohort_members_v1_admin_cohorts__cohort_id__members_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cohort_id",
+            "required": true,
+            "schema": {
+              "title": "Cohort Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CohortMembersResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Cohort Members",
+        "tags": [
+          "Cohorts"
+        ]
+      }
+    },
+    "/v1/admin/cohorts/{cohort_id}/models": {
+      "delete": {
+        "description": "Remove the cohort's model assignment and its default (also clears an orphaned predefined one).",
+        "operationId": "clear_cohort_models_v1_admin_cohorts__cohort_id__models_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cohort_id",
+            "required": true,
+            "schema": {
+              "title": "Cohort Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Clear Cohort Models",
+        "tags": [
+          "Cohorts"
+        ]
+      },
+      "put": {
+        "description": "Replace the cohort's allowed models and default model (catalog names; a model is stored as its deployment\nname, a router as its own name). Not enforced here.",
+        "operationId": "set_cohort_models_v1_admin_cohorts__cohort_id__models_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cohort_id",
+            "required": true,
+            "schema": {
+              "title": "Cohort Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetModelsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CohortModelsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Set Cohort Models",
+        "tags": [
+          "Cohorts"
+        ]
+      }
+    },
     "/v1/admin/conversations": {
       "get": {
         "description": "Paginated, cross-user conversation list for admin/scheduler use. Filter by\nisFinished and optional project so callers do not paginate the full table\n(EPMCDME-11067).",
@@ -45941,6 +47352,230 @@
         "summary": "Get Cost Center Project Budgets",
         "tags": [
           "Cost Centers"
+        ]
+      }
+    },
+    "/v1/admin/enrichment-users": {
+      "get": {
+        "operationId": "list_enrichment_users_v1_admin_enrichment_users_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "country",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Country"
+            }
+          },
+          {
+            "in": "query",
+            "name": "job_title",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Title"
+            }
+          },
+          {
+            "in": "query",
+            "name": "primary_skill",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Primary Skill"
+            }
+          },
+          {
+            "in": "query",
+            "name": "job_title_group",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Job Title Group"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrichmentUserListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Enrichment Users",
+        "tags": [
+          "Cohorts"
+        ]
+      }
+    },
+    "/v1/admin/enrichment-values": {
+      "get": {
+        "operationId": "list_enrichment_values_v1_admin_enrichment_values_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "attribute",
+            "required": true,
+            "schema": {
+              "title": "Attribute",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrichmentValuesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Enrichment Values",
+        "tags": [
+          "Cohorts"
         ]
       }
     },
@@ -82411,7 +84046,7 @@
     },
     "/v1/llm_models": {
       "get": {
-        "description": "Return the list of available LLM models for the authenticated user.\n\nLogic:\n- Regular users: all enabled models from config\n- External users with LLM Proxy integration: models from their integration\n- External users without integration: default LLM Proxy models\n- When include_all=False (default): filter out models with forbidden_for_web=True\n- When project is provided: filter models to only those allowed by the project\n\nArgs:\n    user: Authenticated user\n    include_all: If True, return all models. If False (default), filter out models forbidden for web\n    project: Optional Application object for model narrowing (resolved via dependency)\n\nReturns:\n    List of available LLM models and router options",
+        "description": "Return the list of available LLM models for the authenticated user.\n\nLogic:\n- Regular users: all enabled models from config\n- External users with LLM Proxy integration: models from their integration\n- External users without integration: default LLM Proxy models\n- When include_all=False (default): filter out models with forbidden_for_web=True\n- When project is provided: filter models to only those allowed by the project\n\nArgs:\n    user: Authenticated user\n    include_all: If True, return all models. If False (default), filter out models forbidden for web\n    apply_cohort_limit: False also lists the models the caller's own cohorts hide, for pages where an admin\n        configures models for others. It changes this list only, never what the caller may run.\n    project: Optional Application object for model narrowing (resolved via dependency)\n\nReturns:\n    List of available LLM models and router options",
         "operationId": "get_llm_models_v1_llm_models_get",
         "parameters": [
           {
@@ -82421,6 +84056,16 @@
             "schema": {
               "default": false,
               "title": "Include All",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "apply_cohort_limit",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Apply Cohort Limit",
               "type": "boolean"
             }
           },

@@ -44,6 +44,7 @@ from codemie.agents.agent_runtime_utils import (
     serialize_tool_calls,
     transform_history,
     truncate_log_value,
+    capture_run_context,
     with_captured_origin,
 )
 from codemie.agents.agent_callback_factory import build_tool_callbacks
@@ -104,7 +105,6 @@ from codemie.service.constants import AI_AGENT_CONVERSATION_REPLAY_V2_ENABLED_KE
 from codemie.service.dynamic_config_service import DynamicConfigService
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.models import MCPToolInvocationResponse
-from codemie.service.spend.origin_context import current_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 from codemie.templates.agents.assistant_base import (
     escape_template_braces,
@@ -229,7 +229,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
         self.output_schema = self._preprocess_output_schema(output_schema) if output_schema else None
         self.assistant = assistant
         self.trace_context = trace_context  # Store for trace unification
-        self._origin = current_origin()
+        capture_run_context(self)  # origin and model-access scope, re-entered by with_captured_origin
         self._resolved_llm_model: Optional[str] = None
         self.tool_error_callback = (
             ToolErrorCaptureCallback(agent_name=agent_name) if self._is_conversation_replay_v2_enabled() else None
@@ -336,14 +336,29 @@ class AIToolsAgent(WorkspaceAwareAgent):
             self._resolved_llm_model = self.llm_model
             return self._resolved_llm_model
 
-        from codemie.service.llm.model_availability_service import ModelAvailabilityService, ProjectModelPolicy
-
-        resolved_model = ModelAvailabilityService.resolve_user_override_model(
-            requested_model=self.llm_model,
-            user_id=getattr(self.user, "id", None),
-            project_name=self.assistant.project,
-            is_global=self.assistant.is_global,
+        from codemie.service.llm.model_availability_service import (
+            ModelAvailabilityService,
+            ProjectModelPolicy,
+            cohort_model_access,
         )
+
+        user_id = getattr(self.user, "id", None)
+        access = cohort_model_access(
+            user_id, self.assistant.project, self.assistant.is_global, context="assistant_agent"
+        )
+        if access is not None:
+            # A tool-calling agent never runs on a model that cannot call tools, and is refused, naming the
+            # allowed models, when none can. A ReAct model gets the ReAct agent, which needs no function calling.
+            needs_function_calling = self.tools and self.llm_model not in llm_service.get_react_llms()
+            require = access.supports_tools if needs_function_calling else None
+            resolved_model = access.choose([self.llm_model], context="assistant_agent", require=require)
+        else:
+            resolved_model = ModelAvailabilityService.resolve_user_override_model(
+                requested_model=self.llm_model,
+                user_id=user_id,
+                project_name=self.assistant.project,
+                is_global=self.assistant.is_global,
+            )
         if not resolved_model:
             policy = ProjectModelPolicy.for_project(self.assistant.project, self.assistant.is_global)
             resolved_model = policy.choose([self.llm_model], context="assistant_agent") or self.llm_model

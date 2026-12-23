@@ -21,8 +21,8 @@ from pathlib import Path
 import psutil
 import pytest
 
-from codemie.datasource.loader.file_processor_pool import _pool_worker_initializer
-from tests.codemie.datasource.loader.pool_worker_helpers import nested_square, plain_initializer
+from codemie.datasource.loader.file_processor_pool import _pool_worker_initializer, run_as_user
+from tests.codemie.datasource.loader.pool_worker_helpers import acting_user, nested_square, plain_initializer
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 TASK_COUNT = 5
@@ -90,3 +90,9 @@ def test_nested_submits_past_task_limit_hang_without_worker_initializer(spawn_po
 
     with pytest.raises(TimeoutError):
         _run_nested_tasks(executor, worker_pids)
+
+
+def test_worker_process_acts_for_the_given_user(spawn_pool_factory):
+    executor, _ = spawn_pool_factory(plain_initializer, ())
+
+    assert executor.submit(run_as_user, "user-1", acting_user).result(timeout=RESULT_TIMEOUT_SECONDS) == "user-1"

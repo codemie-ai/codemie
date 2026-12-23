@@ -93,6 +93,7 @@ from codemie.rest_api.routers import (
     settings,
     projects,
     cost_centers,
+    cohorts,
     llm_models,
     files,
     user,
@@ -120,7 +121,7 @@ from codemie.rest_api.routers import gitlab_oauth
 from codemie.rest_api.routers import jira_oauth
 from codemie.rest_api.routers import confluence_oauth
 from codemie.rest_api.routers.provisioning import mount_provisioning_api
-from codemie.service.llm.user_override_cache import request_override_cache
+from codemie.service.llm.model_access_context import model_access_scope
 from codemie.service.oauth_security import (
     assert_oauth_state_signing_secret_configured,
     assert_token_vault_available,
@@ -1787,6 +1788,7 @@ app.include_router(project_settings.router)
 app.include_router(settings.router)
 app.include_router(projects.router)
 app.include_router(cost_centers.router)
+app.include_router(cohorts.router)
 app.include_router(llm_models.router)
 app.include_router(llm_models.proxy_router)
 app.include_router(guardrail.router)
@@ -1853,8 +1855,8 @@ async def add_disconnect_handler(request: Request, call_next):
 
 @app.middleware("http")
 async def remember_user_model_overrides_per_request(request: Request, call_next):
-    """Let a request read a user's model override once, however many times the model is resolved."""
-    with request_override_cache():
+    """Open the request's model-access scope; authentication sets its user, so cohort and overrides are read once."""
+    with model_access_scope(None):
         return await call_next(request)
 
 

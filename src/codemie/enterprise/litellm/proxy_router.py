@@ -15,10 +15,12 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import uuid
 from dataclasses import dataclass, field
+from functools import partial
 from datetime import datetime
 from hashlib import sha256
 from http import HTTPStatus
@@ -125,7 +127,15 @@ from codemie.core.proxy_routing_headers import (
 )
 from codemie.core.routing_info import RoutingInfo
 from codemie.core.routing_costs import compute_original_cost, is_top_tier, with_counterfactual_costs
+from codemie.core.router import is_routable_endpoint
 from codemie.core.router_proxy_session import RouterProxySession
+from codemie.service.llm.model_access_context import cohort_feature_enabled
+from .proxy_cohort_access import (
+    enforce_cohort_model,
+    is_embeddings_endpoint,
+    narrow_models_to_cohort,
+    proxy_access_project,
+)
 
 
 CODEMIE_CACHE_HIT_HEADER = "x-codemie-litellm-cache-hit"
@@ -282,6 +292,28 @@ def _charges_budget(endpoint: str) -> bool:
     return route not in _UNBILLED_ENDPOINTS and not route.endswith(_GEMINI_COUNT_ACTION_SUFFIX)
 
 
+def _cohort_step_applies(
+    endpoint: str, request_info: dict[str, Any], *, is_form: bool = False, body_unreadable: bool = False
+) -> bool:
+    """Whether a proxied call's model goes through the cohort step: a billed, non-embeddings call naming a model,
+    a form request, whose model is read from the form itself, or a body the proxy cannot read.
+
+    Listing, health and token counting run no model, and embedding models are not limited by cohorts.
+    """
+    return (
+        cohort_feature_enabled()
+        and _charges_budget(endpoint)
+        and not is_embeddings_endpoint(endpoint)
+        and (is_form or body_unreadable or request_info.get(LLM_MODEL, UNKNOWN) != UNKNOWN)
+    )
+
+
+def _is_unreadable_body(request: Request, body_bytes: bytes, request_body: Any) -> bool:
+    """A compressed body, which LiteLLM decompresses after the proxy has read it, or one that is not a JSON object."""
+    encoding = request.headers.get("content-encoding", "").strip().lower()
+    return encoding not in ("", "identity") or not _is_json_object_body(body_bytes, request_body)
+
+
 def _build_router_model_entry(
     template: dict[str, object] | None, model_id: str, label: str | None
 ) -> dict[str, object]:
@@ -303,8 +335,11 @@ def _build_router_model_entry(
     return entry
 
 
-def _augment_models_list_response(body: bytes) -> bytes:
+def _augment_models_list_response(body: bytes, user_id: str | None = None, project: str | None = None) -> bytes:
     """Append configured Switchyard routers to a LiteLLM /v1/models response.
+
+    For a cohort-limited user_id the list is first narrowed to the models and routers a request in project
+    would be allowed (platform, cohort, then the project or the user's override in it).
 
     LiteLLM lists only concrete deployments; routers are virtual models resolved
     inside this proxy and never reach LiteLLM, so a client that validates a
@@ -322,17 +357,22 @@ def _augment_models_list_response(body: bytes) -> bytes:
     if not isinstance(data, list):
         return body
 
-    existing_ids = {entry.get("id") for entry in data if isinstance(entry, dict)}
     template = next((entry for entry in data if isinstance(entry, dict)), None)
+    routers = llm_service.get_all_routers()
+    narrowed, routers = narrow_models_to_cohort(data, routers, user_id, project)
+    changed = len(narrowed) != len(data)
+    data = narrowed
+    payload["data"] = data
+    existing_ids = {entry.get("id") for entry in data if isinstance(entry, dict)}
 
     appended = False
-    for router in llm_service.get_all_routers():
+    for router in routers:
         if router.base_name in existing_ids:
             continue
         data.append(_build_router_model_entry(template, router.base_name, router.label))
         appended = True
 
-    if not appended:
+    if not appended and not changed:
         return body
     return json.dumps(payload).encode("utf-8")
 
@@ -2357,8 +2397,12 @@ async def _build_proxy_response(
     if response_status == 200 and _is_models_list_endpoint(endpoint):
         raw_models_body = await downstream_response.aread()
         await downstream_response.aclose()
+        augment = partial(
+            _augment_models_list_response, raw_models_body, user.id, proxy_access_project(request_info, user)
+        )
+        # The cohort read is synchronous: keep it off the event loop (AC9).
         return Response(
-            content=_augment_models_list_response(raw_models_body),
+            content=await asyncio.to_thread(augment) if cohort_feature_enabled() else augment(),
             status_code=200,
             headers=_sanitize_local_response_headers(response_headers),
             media_type=downstream_response.headers.get("content-type"),
@@ -2428,6 +2472,38 @@ def _check_proxy_request_allowed(
     return user_credentials
 
 
+async def _apply_cohort_step(  # noqa: PLR0913  # the proxy's request state, passed through
+    request: Request,
+    endpoint: str,
+    request_info: dict,
+    user: User,
+    body_bytes: bytes,
+    request_body: Any,
+    path_params: dict | None,
+) -> tuple[bytes, Any]:
+    """Hold the request's model to the user's cohort, returning the body unchanged when the step doesn't apply."""
+    form_content_type = next((v for v in request.headers.getlist("content-type") if is_form_media_type(v)), None)
+    is_form = form_content_type is not None
+    body_unreadable = not is_form and _is_unreadable_body(request, body_bytes, request_body)
+    if not _cohort_step_applies(endpoint, request_info, is_form=is_form, body_unreadable=body_unreadable):
+        return body_bytes, request_body
+    # The cohort read is synchronous: keep it off the event loop (AC9).
+    return await asyncio.to_thread(
+        functools.partial(
+            enforce_cohort_model,
+            user,
+            request_info,
+            body_bytes,
+            request_body,
+            proxy_access_project(request_info, user),
+            path_model=(path_params or {}).get("model_name"),
+            can_route=is_routable_endpoint(endpoint),
+            form_content_type=form_content_type,
+            body_unreadable=body_unreadable,
+        )
+    )
+
+
 async def _proxy_to_llm_proxy(  # noqa: PLR0913  # collaborators injected explicitly
     request: Request,
     caller: ProxyCaller | None = None,
@@ -2464,6 +2540,11 @@ async def _proxy_to_llm_proxy(  # noqa: PLR0913  # collaborators injected explic
     body_bytes, request_body = await _read_request_body(request)
     body_bytes, request_body = _strip_body_fields(body_bytes, request_body, caller.strip_body_fields)
     request_info[LLM_MODEL] = _extract_model(request_body, request_info, path_params) or UNKNOWN
+
+    # Before routing: a router's classifier is itself a model call, which a refused request must not reach.
+    body_bytes, request_body = await _apply_cohort_step(
+        request, endpoint, request_info, user, body_bytes, request_body, path_params
+    )
 
     # Router-based model routing: score conversation history and pick model tier.
     router_session = RouterProxySession.for_request(request_info.get(LLM_MODEL, UNKNOWN))

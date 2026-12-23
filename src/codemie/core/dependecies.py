@@ -40,7 +40,8 @@ from codemie.core.constants import (
 )
 from codemie.core.models import ElasticSearchKwargs, GitRepo, SVNRepo, CodeFields, Application
 from codemie.core.prompt_caching import enable_prompt_caching, should_cache_prompts
-from codemie.service.llm.model_availability_service import ModelAvailabilityService, ProjectModelPolicy
+from codemie.service.llm.model_access import ModelAccess
+from codemie.service.llm.model_access_context import current_user_id
 from codemie.rest_api.models.settings import DialCredentials, LiteLLMContext
 from codemie.service.llm_service.llm_service import llm_service, LLMService
 
@@ -342,26 +343,18 @@ def _resolve_username(username: str | None) -> str | None:
 def enforce_allowed_model(
     requested_model: str,
     project: Application | None = None,
-    user_id: str | None = None,
+    require: Callable[[str], bool] | None = None,
 ) -> str:
-    """Enforce model constraints for the project and, when known, the user. Return the model to use.
+    """Enforce the models the current user may use in the project. Return the model to use.
 
-    The user's model override comes first: once the user has one for this project it is their whole
-    model set, so a model it grants is kept even when the project whitelist excludes it.
-
-    Otherwise, if project has allowed_models configured, enforce the constraint:
-     - Return the model if not blank and in the whitelist
-     - Return the project default otherwise
-     - Hardened: fallback to first allowed model if default is missing
-
-    Backward compatible: if project is None or has no whitelist, return requestedModel unchanged.
+    The user comes from the model-access scope (model_access_context), not from logging. ModelAccess
+    applies the platform, cohort and project steps; the user's personal override replaces the project
+    list. With no cohort limit this is today's behaviour: no project or no whitelist returns the
+    requested model unchanged. Raises NoCommonModelException when the cohort and the project or override
+    lists share no model. `require` is a condition the model must also meet, such as reading images.
     """
-    if project is not None and user_id:
-        override_model = ModelAvailabilityService.resolve_user_override_model(requested_model, user_id, project.id)
-        if override_model:
-            return override_model
-    policy = ProjectModelPolicy.for_project(project)
-    return policy.choose([requested_model], context="enforce_allowed_model") or ""
+    access = ModelAccess.for_user(current_user_id(), project)
+    return access.choose([requested_model], context="enforce_allowed_model", require=require)
 
 
 def _resolve_chat_model_details(
@@ -390,10 +383,11 @@ def get_llm_by_credentials(  # noqa: PLR0913 - effort joins a signature that was
     project: Optional[Application] = None,
     fallback_to_default: bool = False,
     effort: str | None = None,
+    require: Callable[[str], bool] | None = None,
 ):
     user_id = logging_user_id.get(None)
     # Enforce project-level and user-level model restrictions before any provider calls
-    llm_model = enforce_allowed_model(llm_model, project, user_id)
+    llm_model = enforce_allowed_model(llm_model, project, require)
     from codemie.enterprise.litellm import get_litellm_chat_model
 
     llm_model, llm_model_details = _resolve_chat_model_details(llm_model, project, fallback_to_default)

@@ -47,6 +47,7 @@ from codemie.enterprise import workflow_recovery
 from codemie.enterprise.langfuse.dependencies import with_langfuse_cost_callback
 from codemie.enterprise.observability import get_observability_provider
 from codemie.enterprise.workflow_recovery_service import hooks as workflow_recovery_hooks
+from codemie.service.llm.model_access_context import model_access_scope
 from codemie.service.request_summary_manager import request_summary_manager
 from codemie.core.exceptions import RUN_STOP_EXCEPTIONS, InterruptedException, OwnershipLostError
 from codemie.rest_api.security.user_context import reset_recovered_run, set_recovered_run, is_recovered_run
@@ -1217,7 +1218,12 @@ class WorkflowExecutor:
             # Must be done BEFORE starting ThoughtConsumer so that ThoughtConsumer.__init__
             # captures the correct (HTTP) context when it calls get_otel_context_for_thread().
             try:
-                with propagated_span(self._otel_context, "workflow.execute", self._execute_span_attributes()):
+                # A fresh model-access scope for the executing user: nodes and parallel branches (threads that copy
+                # this context) resolve models for them, and their cohort is read once for the run.
+                with (
+                    model_access_scope(self.user.id if self.user else None),
+                    propagated_span(self._otel_context, "workflow.execute", self._execute_span_attributes()),
+                ):
                     chunks_collector = []
                     outcome = _StreamOutcome()
                     stopped = False

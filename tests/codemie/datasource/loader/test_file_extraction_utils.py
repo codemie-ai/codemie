@@ -15,8 +15,10 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
+import pytest
 from langchain_core.documents import Document
 
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.datasource.exceptions import UnreadableWorkbookError
 from codemie.datasource.loader.binary.image_loader import ImageLoader
 from codemie.datasource.loader.file_extraction_utils import (
@@ -364,3 +366,73 @@ class TestDatasourceIdThreading(unittest.TestCase):
         storage = captured_kwargs.get("storage")
         assert storage is not None
         self.assertEqual(storage._owner, "datasource-")
+
+
+class TestImagesParserUnderACohortLimit:
+    """Images are read only by a model the user's cohort allows and that supports vision."""
+
+    CTX = "codemie.service.llm.model_access_context"
+
+    @pytest.fixture
+    def limited(self):
+        from codemie.configs.llm_config import LLMModel
+        from codemie.service.llm.model_access_context import model_access_scope
+        from codemie.service.llm_service.llm_service import llm_service
+
+        state = {"cohort": None}
+        catalog = [
+            LLMModel(base_name=name, deployment_name=f"{name}-dep", enabled=True, multimodal=vision)
+            for name, vision in (("text", False), ("vision-a", True), ("vision-b", True))
+        ]
+        with (
+            patch(f"{self.CTX}.customer_config") as flags,
+            patch(
+                f"{self.CTX}.cohort_list_for_user",
+                side_effect=lambda _: None if state["cohort"] is None else CohortLimit(state["cohort"]),
+            ),
+            patch.object(llm_service, "get_all_llm_model_info", return_value=catalog),
+            patch.object(llm_service, "get_llm_routers", return_value=[]),
+            patch("codemie.enterprise.litellm.get_litellm_chat_model", return_value=MagicMock()) as built,
+            patch("langchain_community.document_loaders.parsers.LLMImageBlobParser"),
+            model_access_scope("user-1"),
+        ):
+            flags.is_feature_enabled.return_value = True
+            yield state, built
+
+    def test_replacement_model_reads_images(self, limited):
+        from codemie.datasource.loader.file_extraction_utils import _build_images_parser
+
+        state, built = limited
+        state["cohort"] = frozenset({"text", "vision-b"})
+
+        _build_images_parser(None)
+
+        assert built.call_args.kwargs["llm_model_details"].base_name == "vision-b"
+
+    def test_falls_back_to_ocr_when_no_allowed_model_reads_images(self, limited):
+        from langchain_community.document_loaders.parsers import TesseractBlobParser
+
+        from codemie.datasource.loader.file_extraction_utils import _build_images_parser
+
+        state, built = limited
+        state["cohort"] = frozenset({"text"})
+
+        assert isinstance(_build_images_parser(None), TesseractBlobParser)
+        built.assert_not_called()
+
+    @pytest.mark.parametrize("cohort,loads", [(frozenset({"vision-b"}), 1), (None, 0)])
+    def test_worker_loads_the_live_catalog_only_for_a_limited_user(self, limited, cohort, loads):
+        import threading
+
+        from codemie.datasource.loader import file_extraction_utils as utils
+
+        limited[0]["cohort"] = cohort
+        with (
+            patch.object(utils.FileProcessPoolManager, "_in_pool_worker", True),
+            patch.object(utils, "_live_catalog_loaded", threading.Event()),
+            patch("codemie.service.analytics.cli_analytics_jobs.load_request_catalog", return_value=True) as load,
+        ):
+            utils._build_images_parser(None)
+            utils._build_images_parser(None)
+
+        assert load.call_count == loads

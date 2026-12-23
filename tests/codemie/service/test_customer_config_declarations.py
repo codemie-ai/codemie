@@ -17,6 +17,7 @@ import pytest
 from codemie.configs.codeminions_limits import LIMIT_STOP_GRACE_SECONDS_DEFAULT
 from codemie.service.customer_config_declarations import (
     CODEMINIONS,
+    COHORTS,
     DECLARATIONS,
     HOSTED_APPLICATIONS,
     MCP_CUSTOM_SERVERS_DISABLED,
@@ -247,6 +248,15 @@ def test_hosted_applications_is_declared_with_an_enabled_switch():
     assert HOSTED_APPLICATIONS.key == "CUSTOMER_CONFIG__FEATURES__HOSTED_APPLICATIONS"
     [field] = HOSTED_APPLICATIONS.fields
     assert (field.name, field.type) == ("enabled", FieldType.SWITCH)
+
+
+def test_cohorts_is_one_switch_for_the_pages_and_the_model_limit():
+    assert by_component_id("features:cohortsEnabled") is COHORTS
+    assert by_component_id("features:cohortModelAccess") is None
+    assert COHORTS.key == "CUSTOMER_CONFIG__FEATURES__COHORTS_ENABLED"
+    [field] = COHORTS.fields
+    assert (field.name, field.type) == ("enabled", FieldType.SWITCH)
+    assert COHORTS.empty_value() == {"enabled": False}
 
 
 def test_codeminions_is_one_block_with_the_switch_and_the_public_host_groups():

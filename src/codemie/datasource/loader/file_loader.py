@@ -31,7 +31,8 @@ from codemie.datasource.loader.base_datasource_loader import BaseDatasourceLoade
 from codemie.datasource.loader.file_extraction_utils import extract_documents_from_bytes
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.configs import config
-from codemie.datasource.loader.file_processor_pool import maybe_pool_submit
+from codemie.datasource.loader.file_processor_pool import maybe_pool_submit, run_as_user
+from codemie.service.llm.model_access_context import current_user_id
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +122,8 @@ class FilesDatasourceLoader(BaseDatasourceLoader):
             file = self.file_repo.read_file(file_data.name, file_data.owner)
             try:
                 docs = maybe_pool_submit(
+                    run_as_user,
+                    current_user_id(),
                     extract_documents_from_bytes,
                     file.bytes_content(),
                     file.name,

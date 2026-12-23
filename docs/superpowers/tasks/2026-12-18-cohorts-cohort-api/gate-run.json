@@ -1,0 +1,153 @@
+{
+ "schema": 1,
+ "branch": "EPMCDME-19240_cohort-api",
+ "head": "54f46630c05ef96204213103af36974510cc1820",
+ "runner": "poetry",
+ "started_at": "2026-12-18T18:53:35Z",
+ "completed_at": "2026-12-18T19:04:45Z",
+ "status": "BLOCKED",
+ "drift_detected": false,
+ "gates": [
+  {
+   "id": "lint",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 3062,
+   "command": "make ruff",
+   "exit_code": 0,
+   "notes": "lint-imports 3 contracts kept; ruff format 5046 unchanged; ruff check: All checks passed"
+  },
+  {
+   "id": "build",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 6199,
+   "command": "make build",
+   "exit_code": 0
+  },
+  {
+   "id": "license-headers",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 2152,
+   "command": "make license-check",
+   "exit_code": 0,
+   "notes": "Checked 4705 files, 0 missing license headers"
+  },
+  {
+   "id": "secret-scan",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 61793,
+   "command": "make gitleaks",
+   "exit_code": 0,
+   "notes": "gitleaks dir (--redact): scanned ~117.52 MB, no leaks found"
+  },
+  {
+   "id": "tests",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 624685,
+   "command": "make test",
+   "exit_code": 2,
+   "notes": "106 failed, 55049 passed, 1833 skipped, 7 errors. None in the branch diff (no cohort, user_enrichment, router_guards or migration test failed). Failing: tests/enterprise/mcp_auth/* (53) + workflow_recovery_service/* (33 failed, 4 errors) + langfuse/mcp_auth collection errors (3), cli_analytics/postgres (9), test_customer_config (5), test_cost_centers_router (3), test_agents_utils (1), test_upload_state_constants (1), scripts/test_pre_push_hook (1). Up from 73 failed/3 errors at e570cd1; the new enterprise workflow_recovery_service failures arrived with the rebase onto origin/main"
+  },
+  {
+   "id": "postgres-tests",
+   "source": "guide",
+   "status": "FAIL",
+   "duration_ms": 78,
+   "command": "make test-pg PG_TESTS=\"tests/codemie/repository/test_cohort_repository.py\"",
+   "exit_code": 2,
+   "notes": "Required: change adds Alembic migration b3c5d7e9f1a2_create_cohorts. Quote: 'test-pg: set HOSTED_TEST_DATABASE_URL to an isolated PostgreSQL database'; the guide lists an unset URL as Fail. Set HOSTED_TEST_DATABASE_URL to an isolated PG database to run it"
+  },
+  {
+   "id": "acs-tests",
+   "source": "guide",
+   "status": "PASS",
+   "duration_ms": 39345,
+   "command": "make test-acs",
+   "exit_code": 0,
+   "notes": "20 passed, 0 skipped; run because the change touches migrations"
+  },
+  {
+   "id": "coverage",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make coverage",
+   "exit_code": null,
+   "notes": "Skip if: user did not request coverage"
+  },
+  {
+   "id": "static-analysis",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make sonar-local",
+   "exit_code": null,
+   "notes": "Skip if: SONAR_TOKEN not set in environment; set Sonar token/config to run make sonar-local locally"
+  },
+  {
+   "id": "full-verification",
+   "source": "guide",
+   "status": "SKIPPED",
+   "duration_ms": 0,
+   "command": "make verify",
+   "exit_code": null,
+   "notes": "Skip if: scope does not call for it; its components (ruff, license, gitleaks, test) ran individually"
+  },
+  {
+   "id": "test-harness",
+   "source": "guide",
+   "status": "SKIPPED",
+   "deferred_to": "feature-verification",
+   "command": "make test-harness",
+   "notes": "needs the running app"
+  },
+  {
+   "id": "ruff-changed",
+   "source": "hook",
+   "status": "FAIL",
+   "duration_ms": 953,
+   "command": "poetry run python scripts/check_ruff_changed.py --base origin/main",
+   "exit_code": 1,
+   "notes": "pre-commit hook step (not in the guide's gate list: mismatch). 7 new strict issues: UP017 rest_api/models/cohort.py:34; PLR0913 routers/cohorts.py:79,316 and service/cohort/cohort_service.py:155,301,339,440"
+  },
+  {
+   "id": "codemie-gitleaks",
+   "source": "hook",
+   "status": "SKIPPED",
+   "duration_ms": 904,
+   "command": "bash scripts/git-hooks/validate_secrets.sh",
+   "exit_code": 0,
+   "notes": "exit 0 but nothing staged: 'scanned ~0 bytes (0)'. Stage changes to scan them; the full tree is covered by the secret-scan PASS"
+  },
+  {
+   "id": "alembic-heads",
+   "source": "hook",
+   "status": "PASS",
+   "duration_ms": 418,
+   "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+   "exit_code": 0,
+   "notes": "pre-push hook step 0; both version dirs OK (single head)"
+  },
+  {
+   "id": "pre-push-heavy",
+   "source": "hook",
+   "status": "N/A",
+   "notes": "pre-push pytest+sonar is opt-in (CODEMIE_PREPUSH_ENABLED unset); pytest covered by the tests gate, sonar by static-analysis"
+  },
+  {
+   "id": "ci-pre-ci-guard",
+   "source": "ci",
+   "status": "N/A",
+   "notes": ".gitlab-ci.yml only includes the external pre-ci-guard template; it runs remotely, nothing to execute locally"
+  }
+ ],
+ "failures": {
+  "tests": "User ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: DatasourceStorageConfig instantiated: embeddings_max_docs_count=20 indexing_bulk_max_chunk_bytes=104857600 indexing_max_retries=2 indexing_error_retry_wait_min_seconds=10 indexing_error_retry_wait_max_seconds=120 indexing_error_retry_wait_multiplier=2 indexing_threads_count=20 processed_documents_threshold=1000 stale_indexing_threshold_seconds=300 stale_indexing_resume_batch_size=5 indexing_heartbeat_interval=10\n\nTimestamp: 2026-12-18 20:53:53 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: BudgetConfig initiated. Config=/Users/Oleksii_Dubachynskyi/Work/Codemie Source/codemie-dev/codemie/config/budgets/budgets-config.yaml. PredefinedBudgets=[PredefinedBudgetConfig(budget_id='default', name='Default Budget', description='Default platform budget for new LiteLLM customers.', soft_budget=50.0, max_budget=100.0, budget_duration='30d', budget_category='platform'), PredefinedBudgetConfig(budget_id='default_premium_models', name='Default Premium Models Budget', description='Default budget for premium model usage across all platform flows.', soft_budget=10.0, max_budget=20.0, budget_duration='30d', budget_category='premium_models')]\n\nTimestamp: 2026-12-18 20:53:57 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: TokenExchangeService initialized with cache_ttl=600s\n\n\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_package_present_twin_writes\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_draining_never_true\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_invalid_settings_write_nothing_valid_twin_writes\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_redis_down_backend_keeps_running[url_override]\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_redis_down_backend_keeps_running[redis_fallback]\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_redis_connect_error_at_start_is_fail_open[url_override]\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_redis_connect_error_at_start_is_fail_open[redis_fallback]\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_write_fails_after_successful_start\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_startup_time_redis_unreachable\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_no_write_after_stop\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_no_write_after_stop_slow_redis\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_start_returning_false_logs_reason_and_returns_none\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_list_recovery_candidates_maps_rows_and_running_steps\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_runs_the_service_under_the_passed_generation_without_a_second_claim\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_returns_start_result\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_error_releases_the_slot_and_raises\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_calls_are_not_serialised\nFAILED tests/enterprise/mcp_auth/test_discovery_probe_bridge.py::test_discovery_probe_bridge_does_not_await_async_db_engine_in_worker_loop\nFAILED tests/enterprise/mcp_auth/test_insufficient_scope_recovery_bridge.py::test_bridge_maps_real_assistant_recovery_payload_snapshot\nFAILED tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py::test_build_discovered_auth_status_response_uses_flow_store_and_tms[False-authentication_required]\nFAILED tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py::test_build_discovered_auth_status_response_uses_flow_store_and_tms[True-authenticated]\nFAILED tests/enterprise/mcp_auth/test_mcp_auth_status_bridge.py::test_build_discovered_auth_status_response_returns_config_error_snapshot\nFAILED tests/enterprise/mcp_auth/test_oauth2_callback_bridge.py::test_callback_entry_log_state_prefix_joins_to_initiate\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_initiate_route_recovery_attempt_three_returns_auth_required_envelope\nFAILED tests/enterprise/mcp_auth/test_oauth2_initiate_bridge.py::test_build_oauth2_initiate_response_passes_canonical_resource_to_enterprise_builder\nFAILED tests/scripts/test_pre_push_hook.py::test_a_broken_python3_falls_back_to_python_and_still_checks\nERROR tests/enterprise/langfuse/test_cost_callback_real_handler.py\nERROR tests/enterprise/langfuse/test_cost_callback_registration.py\nERROR tests/enterprise/mcp_auth/test_discovery_cimd_disabled.py\nERROR tests/enterprise/workflow_recovery_service/test_auth_required_resume_real_redis.py\nERROR tests/enterprise/workflow_recovery_service/test_detector_skips_ownerless_record.py\nERROR tests/enterprise/workflow_recovery_service/test_execution_record_real_redis.py\nERROR tests/enterprise/workflow_recovery_service/test_hooks.py\n= 106 failed, 55049 passed, 1833 skipped, 6 xfailed, 820 warnings, 7 errors in 605.96s (0:10:05) =\nmake: *** [test] Error 1",
+  "postgres-tests": "test-pg: set HOSTED_TEST_DATABASE_URL to an isolated PostgreSQL database\nmake: *** [test-pg] Error 1",
+  "ruff-changed": "strict ruff: 7 new issues in this MR's changed Python files (C901,B,SIM,PL,RET,ARG,PTH,UP,S); fix before merging:\n  src/codemie/rest_api/models/cohort.py:34:25: UP017 Use `datetime.UTC` alias\n      rule: https://docs.astral.sh/ruff/rules/datetime-timezone-utc\n      auto-fix: poetry run ruff check --select UP017 --fix src/codemie/rest_api/models/cohort.py\n  src/codemie/rest_api/routers/cohorts.py:79:11: PLR0913 Too many arguments in function definition (7 > 5)\n      rule: https://docs.astral.sh/ruff/rules/too-many-arguments\n  src/codemie/rest_api/routers/cohorts.py:316:11: PLR0913 Too many arguments in function definition (7 > 5)\n      rule: https://docs.astral.sh/ruff/rules/too-many-arguments\n  src/codemie/service/cohort/cohort_service.py:155:11: PLR0913 Too many arguments in function definition (6 > 5)\n      rule: https://docs.astral.sh/ruff/rules/too-many-arguments\n  src/codemie/service/cohort/cohort_service.py:301:11: PLR0913 Too many arguments in function definition (6 > 5)\n      rule: https://docs.astral.sh/ruff/rules/too-many-arguments\n  src/codemie/service/cohort/cohort_service.py:339:11: PLR0913 Too many arguments in function definition (6 > 5)\n      rule: https://docs.astral.sh/ruff/rules/too-many-arguments\n  src/codemie/service/cohort/cohort_service.py:440:11: PLR0913 Too many arguments in function definition (6 > 5)\n      rule: https://docs.astral.sh/ruff/rules/too-many-arguments\nHow to fix: change the code each issue points to (or run its auto-fix command), then push. If a rule does not fit the case, add `# noqa: <rule>  # <reason>` at the end of that line.\nWhy only these: the strict rules apply to what this MR adds or changes; 10 changed Python file(s) checked against the merge base 4dcf38c801b2; 25 issue(s) these files already had at the merge base are not counted. An issue on a line this MR edits counts as new when ruff reports it differently there (e.g. a name added to an import that already broke the rule)."
+ }
+}

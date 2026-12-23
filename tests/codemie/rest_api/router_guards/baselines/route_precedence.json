@@ -235,6 +235,11 @@
     "method": "GET"
   },
   {
+    "earlier": "/v1/admin/cohorts/by-user",
+    "later": "/v1/admin/cohorts/{cohort_id}",
+    "method": "GET"
+  },
+  {
     "earlier": "/v1/guardrails/assignments",
     "later": "/v1/guardrails/{guardrail_id}",
     "method": "GET"
