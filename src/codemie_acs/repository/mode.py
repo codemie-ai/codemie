@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import Connection, select
 from sqlalchemy.orm import Session
 
 from codemie_acs.models import acs_mode
@@ -31,7 +31,7 @@ class ModeRow:
     sync_started_at: datetime | None = None
 
 
-def read_mode_row(session: Session) -> ModeRow | None:
+def read_mode_row(session: Session | Connection) -> ModeRow | None:
     row = session.execute(
         select(acs_mode.c.mode, acs_mode.c.epoch, acs_mode.c.first_activating_epoch, acs_mode.c.sync_started_at)
     ).first()

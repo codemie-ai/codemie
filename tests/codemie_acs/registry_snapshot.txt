@@ -1,0 +1,961 @@
+revision: 3
+digest: sha256:14449d8561dcc676aa40d32bb8a339f5cce47da2d0847129349941308a69dba6
+
+[acs_permission]
+code=a2a:discover | class=anonymous | display_name=a2a:discover
+code=access-history:read | class=platform | display_name=access-history:read
+code=account:manage | class=owned_record | display_name=account:manage
+code=acs-mode:change | class=platform | display_name=acs-mode:change
+code=acs-mode:read | class=platform | display_name=acs-mode:read
+code=acs-record:repair | class=platform | display_name=acs-record:repair
+code=activity-event:read | class=platform | display_name=activity-event:read
+code=activity-event:read-all-projects | class=platform | display_name=activity-event:read-all-projects
+code=activity-event:read-project | class=project_no_member_rule | display_name=activity-event:read-project
+code=ai-kata:manage | class=platform | display_name=ai-kata:manage
+code=ai-kata:read | class=platform | display_name=ai-kata:read
+code=ai-kata:take | class=platform | display_name=ai-kata:take
+code=analytics:read | class=platform | display_name=analytics:read
+code=analytics:read-all | class=platform | display_name=analytics:read-all
+code=analytics:read-project | class=project_no_member_rule | display_name=analytics:read-project
+code=assignment:read | class=project_no_member_rule | display_name=assignment:read
+code=assistant:author-mcp | class=project | display_name=assistant:author-mcp
+code=assistant:create | class=project | display_name=assistant:create
+code=assistant:delete | class=object | display_name=assistant:delete
+code=assistant:edit-any | class=admin_scope | display_name=assistant:edit-any | bypasses_sharing=True | type=assistant | verb=edit
+code=assistant:manage-any | class=admin_scope | display_name=assistant:manage-any | bypasses_sharing=True | type=assistant | verb=manage
+code=assistant:read | class=object | display_name=assistant:read
+code=assistant:share | class=object | display_name=assistant:share
+code=assistant:update | class=object | display_name=assistant:update
+code=assistant:update:data-sources | class=object | parent_code=assistant:update | display_name=assistant:update:data-sources
+code=assistant:update:guardrails | class=object | parent_code=assistant:update | display_name=assistant:update:guardrails
+code=assistant:update:model | class=object | parent_code=assistant:update | display_name=assistant:update:model
+code=assistant:update:skills | class=object | parent_code=assistant:update | display_name=assistant:update:skills
+code=assistant:update:system-prompt | class=object | parent_code=assistant:update | display_name=assistant:update:system-prompt
+code=assistant:update:tools | class=object | parent_code=assistant:update | display_name=assistant:update:tools
+code=assistant:use | class=object | display_name=assistant:use
+code=assistant:use-any | class=admin_scope | display_name=assistant:use-any | bypasses_sharing=True | type=assistant | verb=use
+code=assistant:view-any | class=admin_scope | display_name=assistant:view-any | bypasses_sharing=True | type=assistant | verb=view
+code=audit:export | class=platform | display_name=audit:export
+code=audit:read | class=platform | display_name=audit:read
+code=background-task:read | class=owned_record | display_name=background-task:read
+code=background-task:read-any | class=admin_scope | display_name=background-task:read-any | bypasses_sharing=True
+code=budget-group:manage | class=platform | display_name=budget-group:manage
+code=budget-group:read | class=project_no_member_rule | display_name=budget-group:read
+code=budget-group:update | class=project | display_name=budget-group:update
+code=budget-group:update:limits | class=project | parent_code=budget-group:update | display_name=budget-group:update:limits
+code=budget:manage | class=platform | display_name=budget:manage
+code=budget:read | class=platform | display_name=budget:read
+code=category:manage | class=platform | display_name=category:manage
+code=category:read | class=platform | display_name=category:read
+code=cli-analytics:ingest | class=project | display_name=cli-analytics:ingest
+code=conversation-analysis:read-status | class=platform | display_name=conversation-analysis:read-status
+code=conversation-folder:manage | class=owned_record | display_name=conversation-folder:manage
+code=conversation-folder:manage-any | class=admin_scope | display_name=conversation-folder:manage-any | bypasses_sharing=True
+code=conversation:admin-analyze | class=conversation_admin | display_name=conversation:admin-analyze | bypasses_sharing=True
+code=conversation:admin-feedback | class=conversation_admin | display_name=conversation:admin-feedback | bypasses_sharing=True
+code=conversation:admin-finish | class=conversation_admin | display_name=conversation:admin-finish | bypasses_sharing=True
+code=conversation:admin-list | class=conversation_admin | display_name=conversation:admin-list | bypasses_sharing=True
+code=conversation:admin-read | class=conversation_admin | display_name=conversation:admin-read | bypasses_sharing=True
+code=conversation:admin-read-raw | class=conversation_admin | display_name=conversation:admin-read-raw | bypasses_sharing=True
+code=conversation:create | class=platform | display_name=conversation:create
+code=conversation:delete | class=object | display_name=conversation:delete
+code=conversation:read | class=object | display_name=conversation:read
+code=conversation:share | class=object | display_name=conversation:share
+code=conversation:share-link | class=object | display_name=conversation:share-link
+code=conversation:update | class=object | display_name=conversation:update
+code=conversation:use | class=object | display_name=conversation:use
+code=cost-center:manage | class=platform | display_name=cost-center:manage
+code=cost-center:read | class=platform | display_name=cost-center:read
+code=customer-config:update | class=platform | display_name=customer-config:update
+code=data-source:create | class=project | display_name=data-source:create
+code=data-source:delete | class=object | display_name=data-source:delete
+code=data-source:edit-any | class=admin_scope | display_name=data-source:edit-any | bypasses_sharing=True | type=data-source | verb=edit
+code=data-source:import | class=platform | display_name=data-source:import
+code=data-source:manage-any | class=admin_scope | display_name=data-source:manage-any | bypasses_sharing=True | type=data-source | verb=manage
+code=data-source:read | class=object | display_name=data-source:read
+code=data-source:read-app-settings | class=owned_record | display_name=data-source:read-app-settings
+code=data-source:share | class=object | display_name=data-source:share
+code=data-source:update | class=object | display_name=data-source:update
+code=data-source:update:integration | class=object | parent_code=data-source:update | display_name=data-source:update:integration
+code=data-source:use | class=object | display_name=data-source:use
+code=data-source:use-any | class=admin_scope | display_name=data-source:use-any | bypasses_sharing=True | type=data-source | verb=use
+code=data-source:view-any | class=admin_scope | display_name=data-source:view-any | bypasses_sharing=True | type=data-source | verb=view
+code=decision:read | class=platform | display_name=decision:read
+code=directory:search | class=platform | display_name=directory:search
+code=dynamic-config:manage | class=platform | display_name=dynamic-config:manage
+code=effective-permission:read | class=platform | display_name=effective-permission:read
+code=effective-permission:read-project | class=project_no_member_rule | display_name=effective-permission:read-project
+code=effective-permission:read-self | class=owned_record | display_name=effective-permission:read-self
+code=feedback:read | class=owned_record | display_name=feedback:read
+code=feedback:read-any | class=admin_scope | display_name=feedback:read-any | bypasses_sharing=True
+code=feedback:write | class=platform | display_name=feedback:write
+code=file:read | class=platform | display_name=file:read
+code=file:write | class=platform | display_name=file:write
+code=generator:use | class=platform | display_name=generator:use
+code=guardrail:manage | class=owned_record | display_name=guardrail:manage
+code=guardrail:manage-any | class=admin_scope | display_name=guardrail:manage-any | bypasses_sharing=True
+code=guardrail:read | class=owned_record | display_name=guardrail:read
+code=hosted-application:create | class=project | display_name=hosted-application:create
+code=hosted-application:delete | class=object | display_name=hosted-application:delete
+code=hosted-application:edit-any | class=admin_scope | display_name=hosted-application:edit-any | bypasses_sharing=True | type=hosted-application | verb=edit
+code=hosted-application:manage-any | class=admin_scope | display_name=hosted-application:manage-any | bypasses_sharing=True | type=hosted-application | verb=manage
+code=hosted-application:open-invite-link | class=platform | display_name=hosted-application:open-invite-link
+code=hosted-application:read | class=object | display_name=hosted-application:read
+code=hosted-application:read-capabilities | class=platform | display_name=hosted-application:read-capabilities
+code=hosted-application:self-service | class=owned_record | display_name=hosted-application:self-service
+code=hosted-application:share | class=object | display_name=hosted-application:share
+code=hosted-application:suspend | class=platform | display_name=hosted-application:suspend
+code=hosted-application:update | class=object | display_name=hosted-application:update
+code=hosted-application:use | class=object | display_name=hosted-application:use
+code=hosted-application:use-any | class=admin_scope | display_name=hosted-application:use-any | bypasses_sharing=True | type=hosted-application | verb=use
+code=hosted-application:view-any | class=admin_scope | display_name=hosted-application:view-any | bypasses_sharing=True | type=hosted-application | verb=view
+code=integration:create | class=project | display_name=integration:create
+code=integration:delete | class=object | display_name=integration:delete
+code=integration:edit-any | class=admin_scope | display_name=integration:edit-any | bypasses_sharing=True | type=integration | verb=edit
+code=integration:manage-any | class=admin_scope | display_name=integration:manage-any | bypasses_sharing=True | type=integration | verb=manage
+code=integration:manage-llm-key | class=admin_scope | display_name=integration:manage-llm-key | bypasses_sharing=True
+code=integration:read | class=object | display_name=integration:read
+code=integration:share | class=object | display_name=integration:share
+code=integration:transfer | class=platform | display_name=integration:transfer
+code=integration:update | class=object | display_name=integration:update
+code=integration:update:credentials | class=object | parent_code=integration:update | display_name=integration:update:credentials
+code=integration:use | class=object | display_name=integration:use
+code=integration:use-any | class=admin_scope | display_name=integration:use-any | bypasses_sharing=True | type=integration | verb=use
+code=integration:view-any | class=admin_scope | display_name=integration:view-any | bypasses_sharing=True | type=integration | verb=view
+code=leaderboard:compute | class=platform | display_name=leaderboard:compute
+code=leaderboard:read | class=platform | display_name=leaderboard:read
+code=llm-model:manage | class=platform | display_name=llm-model:manage
+code=llm-model:read | class=platform | display_name=llm-model:read
+code=llm-proxy:invoke | class=platform | display_name=llm-proxy:invoke
+code=log:read | class=platform | display_name=log:read
+code=mapping:manage | class=owned_record | display_name=mapping:manage
+code=marketplace:publish | class=object | display_name=marketplace:publish
+code=marketplace:reindex | class=platform | display_name=marketplace:reindex
+code=marketplace:review | class=platform | display_name=marketplace:review | bypasses_sharing=True
+code=mcp-catalog:manage | class=platform | display_name=mcp-catalog:manage
+code=mcp-catalog:read | class=platform | display_name=mcp-catalog:read
+code=mcp-catalog:read-connection | class=platform | display_name=mcp-catalog:read-connection
+code=mcp-catalog:test | class=platform | display_name=mcp-catalog:test
+code=metric:write | class=platform | display_name=metric:write
+code=oauth-connection:manage | class=platform | display_name=oauth-connection:manage
+code=override:manage | class=platform | display_name=override:manage
+code=override:read | class=platform | display_name=override:read
+code=ownership:transfer | class=platform | display_name=ownership:transfer
+code=personal-integration:create | class=platform | display_name=personal-integration:create
+code=personal-integration:create-llm-key | class=platform | display_name=personal-integration:create-llm-key
+code=personal-integration:delete | class=owned_record | display_name=personal-integration:delete
+code=personal-integration:delete-any | class=admin_scope | display_name=personal-integration:delete-any | bypasses_sharing=True
+code=personal-integration:read | class=owned_record | display_name=personal-integration:read
+code=personal-integration:update | class=owned_record | display_name=personal-integration:update
+code=personal-integration:use | class=owned_record | display_name=personal-integration:use
+code=platform-tool:read-all | class=platform | display_name=platform-tool:read-all
+code=platform:read-info | class=platform | display_name=platform:read-info
+code=project-budget:manage | class=platform | display_name=project-budget:manage
+code=project-budget:override-member | class=project | display_name=project-budget:override-member
+code=project-budget:read | class=project_no_member_rule | display_name=project-budget:read
+code=project:access-any | class=admin_scope | display_name=project:access-any | bypasses_sharing=True | member_part=True
+code=project:admin-create | class=platform | display_name=project:admin-create
+code=project:create | class=platform | display_name=project:create
+code=project:delete | class=owned_record | display_name=project:delete
+code=project:exceed-limit | class=platform | display_name=project:exceed-limit
+code=project:manage-any | class=admin_scope | display_name=project:manage-any | bypasses_sharing=True
+code=project:manage-members | class=owned_record | display_name=project:manage-members
+code=project:manage-model-overrides | class=owned_record | display_name=project:manage-model-overrides
+code=project:manage-repositories | class=project | display_name=project:manage-repositories
+code=project:read | class=project | display_name=project:read
+code=project:read-all | class=platform | display_name=Read all projects (admin project list)
+code=project:read-spending | class=project_no_member_rule | display_name=project:read-spending
+code=project:read:cli-analytics | class=project_no_member_rule | parent_code=project:read | display_name=project:read:cli-analytics
+code=project:transfer-ownership | class=owned_record | display_name=project:transfer-ownership
+code=project:update | class=project | display_name=project:update
+code=project:update:allowed-models | class=project | parent_code=project:update | display_name=project:update:allowed-models
+code=project:update:cli-analytics | class=project | parent_code=project:update | display_name=project:update:cli-analytics
+code=provider:manage | class=platform | display_name=provider:manage
+code=provider:read | class=platform | display_name=provider:read
+code=provisioning:manage-budgets | class=platform | display_name=provisioning:manage-budgets
+code=provisioning:manage-projects | class=platform | display_name=provisioning:manage-projects
+code=provisioning:read-projects | class=platform | display_name=provisioning:read-projects
+code=public:index-callback | class=anonymous | display_name=public:index-callback
+code=public:invoke-webhook | class=anonymous | display_name=public:invoke-webhook
+code=public:read | class=anonymous | display_name=public:read
+code=public:resolve-integration | class=anonymous | display_name=public:resolve-integration
+code=public:sign-in | class=anonymous | display_name=public:sign-in
+code=role:assign-access-auditor | class=platform | display_name=role:assign-access-auditor
+code=role:assign-admin | class=platform | display_name=role:assign-admin
+code=role:assign-custom | class=platform | display_name=role:assign-custom
+code=role:assign-default-member | class=platform | display_name=role:assign-default-member
+code=role:assign-legacy-auditor | class=platform | display_name=role:assign-legacy-auditor
+code=role:assign-maintainer | class=platform | display_name=role:assign-maintainer
+code=role:assign-project-admin | class=owned_record | display_name=role:assign-project-admin
+code=role:manage | class=platform | display_name=role:manage
+code=role:read | class=platform | display_name=role:read
+code=skill-event:read | class=platform | display_name=skill-event:read
+code=skill-event:read-all | class=platform | display_name=skill-event:read-all
+code=skill-event:write | class=platform | display_name=skill-event:write
+code=skill:author-mcp | class=project | display_name=skill:author-mcp
+code=skill:create | class=project | display_name=skill:create
+code=skill:delete | class=object | display_name=skill:delete
+code=skill:edit-any | class=admin_scope | display_name=skill:edit-any | bypasses_sharing=True | type=skill | verb=edit
+code=skill:manage-any | class=admin_scope | display_name=skill:manage-any | bypasses_sharing=True | type=skill | verb=manage
+code=skill:read | class=object | display_name=skill:read
+code=skill:share | class=object | display_name=skill:share
+code=skill:update | class=object | display_name=skill:update
+code=skill:use | class=object | display_name=skill:use
+code=skill:use-any | class=admin_scope | display_name=skill:use-any | bypasses_sharing=True | type=skill | verb=use
+code=skill:view-any | class=admin_scope | display_name=skill:view-any | bypasses_sharing=True | type=skill | verb=view
+code=speech:read-config | class=platform | display_name=speech:read-config
+code=speech:recognize | class=platform | display_name=speech:recognize
+code=template:read | class=platform | display_name=template:read
+code=tool:invoke | class=platform | display_name=tool:invoke
+code=tool:read | class=platform | display_name=tool:read
+code=trigger-setting:create | class=project | display_name=trigger-setting:create
+code=trigger-setting:delete | class=owned_record | display_name=trigger-setting:delete
+code=trigger-setting:manage-any | class=admin_scope | display_name=trigger-setting:manage-any | bypasses_sharing=True
+code=trigger-setting:read | class=owned_record | display_name=trigger-setting:read
+code=trigger-setting:update | class=owned_record | display_name=trigger-setting:update
+code=usage-attribution:read | class=platform | display_name=usage-attribution:read
+code=usage-attribution:refresh | class=platform | display_name=usage-attribution:refresh
+code=usage-attribution:tune | class=platform | display_name=usage-attribution:tune
+code=user-preference:manage | class=owned_record | display_name=user-preference:manage
+code=user-preference:manage-any | class=admin_scope | display_name=user-preference:manage-any | bypasses_sharing=True
+code=user:create | class=platform | display_name=user:create
+code=user:deactivate | class=platform | display_name=user:deactivate
+code=user:read | class=project_no_member_rule | display_name=user:read
+code=user:remap | class=platform | display_name=user:remap
+code=user:set-password | class=platform | display_name=user:set-password
+code=user:sync | class=platform | display_name=user:sync
+code=user:sync-read | class=platform | display_name=user:sync-read
+code=user:update | class=platform | display_name=user:update
+code=vendor:import | class=project | display_name=vendor:import
+code=vendor:read | class=platform | display_name=vendor:read
+code=virtual-assistant:use | class=platform | display_name=virtual-assistant:use
+code=workflow:author-mcp | class=project | display_name=workflow:author-mcp
+code=workflow:create | class=project | display_name=workflow:create
+code=workflow:delete | class=object | display_name=workflow:delete
+code=workflow:edit-any | class=admin_scope | display_name=workflow:edit-any | bypasses_sharing=True | type=workflow | verb=edit
+code=workflow:manage-any | class=admin_scope | display_name=workflow:manage-any | bypasses_sharing=True | type=workflow | verb=manage
+code=workflow:read | class=object | display_name=workflow:read
+code=workflow:resync-mcp-rows | class=platform | display_name=workflow:resync-mcp-rows
+code=workflow:share | class=object | display_name=workflow:share
+code=workflow:update | class=object | display_name=workflow:update
+code=workflow:update:triggers | class=object | parent_code=workflow:update | display_name=workflow:update:triggers
+code=workflow:use | class=object | display_name=workflow:use
+code=workflow:use-any | class=admin_scope | display_name=workflow:use-any | bypasses_sharing=True | type=workflow | verb=use
+code=workflow:view-any | class=admin_scope | display_name=workflow:view-any | bypasses_sharing=True | type=workflow | verb=view
+code=workspace:create | class=platform | display_name=workspace:create
+code=workspace:execute-script | class=owned_record | display_name=workspace:execute-script
+code=workspace:use | class=owned_record | display_name=workspace:use
+
+[acs_type_rule]
+type=assistant
+type=conversation | use_implies_view=True
+type=data-source
+type=hosted-application
+type=integration
+type=skill | use_implies_view=True
+type=workflow
+
+[acs_operation]
+name=a2a-task.cancel | type=assistant | permission_code=assistant:use | verb=use
+name=a2a-task.read | type=assistant | permission_code=assistant:use | verb=use
+name=a2a.discover | permission_code=a2a:discover
+name=access-history.read | permission_code=access-history:read
+name=access-list.read | type=assistant | permission_code=assistant:read | verb=view
+name=access-list.read | type=conversation | permission_code=conversation:read | verb=view
+name=access-list.read | type=data-source | permission_code=data-source:read | verb=view
+name=access-list.read | type=hosted-application | permission_code=hosted-application:read | verb=view
+name=access-list.read | type=integration | permission_code=integration:read | verb=view
+name=access-list.read | type=skill | permission_code=skill:read | verb=view
+name=access-list.read | type=workflow | permission_code=workflow:read | verb=view
+name=access-list.write | type=assistant | permission_code=assistant:share | verb=manage
+name=access-list.write | type=conversation | permission_code=conversation:share | verb=manage
+name=access-list.write | type=data-source | permission_code=data-source:share | verb=manage
+name=access-list.write | type=hosted-application | permission_code=hosted-application:share | verb=manage
+name=access-list.write | type=integration | permission_code=integration:share | verb=manage
+name=access-list.write | type=skill | permission_code=skill:share | verb=manage
+name=access-list.write | type=workflow | permission_code=workflow:share | verb=manage
+name=account.manage | permission_code=account:manage
+name=acs-mode.change | permission_code=acs-mode:change
+name=acs-mode.read | permission_code=acs-mode:read
+name=acs-record.repair | permission_code=acs-record:repair
+name=activity-event.read | permission_code=activity-event:read
+name=activity-event.read-all-projects | permission_code=activity-event:read-all-projects
+name=activity-event.read-project | permission_code=activity-event:read-project
+name=ai-kata.manage | permission_code=ai-kata:manage
+name=ai-kata.read | permission_code=ai-kata:read
+name=ai-kata.take | permission_code=ai-kata:take
+name=analytics.read | permission_code=analytics:read
+name=analytics.read-all | permission_code=analytics:read-all
+name=analytics.read-project | permission_code=analytics:read-project
+name=assignment.read | permission_code=assignment:read
+name=assistant.a2a-card | type=assistant | permission_code=assistant:use | verb=use
+name=assistant.a2a-send | type=assistant | permission_code=assistant:use | verb=use
+name=assistant.author-mcp | permission_code=assistant:author-mcp
+name=assistant.create | permission_code=assistant:create
+name=assistant.delete | type=assistant | permission_code=assistant:delete | verb=manage
+name=assistant.list | type=assistant | permission_code=assistant:read | verb=any
+name=assistant.manage-runs | type=assistant | permission_code=assistant:use | verb=manage
+name=assistant.read | type=assistant | permission_code=assistant:read | verb=view
+name=assistant.share | type=assistant | permission_code=assistant:share | verb=manage
+name=assistant.update | type=assistant | permission_code=assistant:update | verb=edit
+name=assistant.update.data-sources | type=assistant | permission_code=assistant:update:data-sources | verb=edit
+name=assistant.update.guardrails | type=assistant | permission_code=assistant:update:guardrails | verb=edit
+name=assistant.update.model | type=assistant | permission_code=assistant:update:model | verb=edit
+name=assistant.update.skills | type=assistant | permission_code=assistant:update:skills | verb=edit
+name=assistant.update.system-prompt | type=assistant | permission_code=assistant:update:system-prompt | verb=edit
+name=assistant.update.tools | type=assistant | permission_code=assistant:update:tools | verb=edit
+name=assistant.use | type=assistant | permission_code=assistant:use | verb=use
+name=audit.export | permission_code=audit:export
+name=audit.read | permission_code=audit:read
+name=background-task.read | permission_code=background-task:read | any_permission_code=background-task:read-any
+name=budget-group.manage | permission_code=budget-group:manage
+name=budget-group.read | permission_code=budget-group:read
+name=budget-group.update | permission_code=budget-group:update
+name=budget-group.update.limits | permission_code=budget-group:update:limits
+name=budget.manage | permission_code=budget:manage
+name=budget.read | permission_code=budget:read
+name=category.manage | permission_code=category:manage
+name=category.read | permission_code=category:read
+name=cli-analytics.ingest | permission_code=cli-analytics:ingest
+name=conversation-analysis.read-status | permission_code=conversation-analysis:read-status
+name=conversation-folder.manage | permission_code=conversation-folder:manage | any_permission_code=conversation-folder:manage-any
+name=conversation.admin-analyze | permission_code=conversation:admin-analyze
+name=conversation.admin-feedback | permission_code=conversation:admin-feedback
+name=conversation.admin-finish | permission_code=conversation:admin-finish
+name=conversation.admin-list | permission_code=conversation:admin-list
+name=conversation.admin-read | permission_code=conversation:admin-read
+name=conversation.admin-read-raw | permission_code=conversation:admin-read-raw
+name=conversation.create | permission_code=conversation:create
+name=conversation.decide-tool-call | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.delete | type=conversation | permission_code=conversation:delete | verb=manage
+name=conversation.edit-history | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.feedback-mark | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.final-feedback | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.finish | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.list | type=conversation | permission_code=conversation:read | verb=any
+name=conversation.pin | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.read | type=conversation | permission_code=conversation:read | verb=view
+name=conversation.read-by-link | type=conversation | permission_code=conversation:read
+name=conversation.rename | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.set-folder | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.set-model | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.set-tool-policy | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.share | type=conversation | permission_code=conversation:share | verb=manage
+name=conversation.share-link | type=conversation | permission_code=conversation:share-link | verb=manage
+name=conversation.upsert-history | type=conversation | permission_code=conversation:update | verb=manage
+name=conversation.use | type=conversation | permission_code=conversation:use | verb=use
+name=cost-center.manage | permission_code=cost-center:manage
+name=cost-center.read | permission_code=cost-center:read
+name=customer-config.update | permission_code=customer-config:update
+name=data-source.create | permission_code=data-source:create
+name=data-source.delete | type=data-source | permission_code=data-source:delete | verb=manage
+name=data-source.import | permission_code=data-source:import
+name=data-source.list | type=data-source | permission_code=data-source:read | verb=any
+name=data-source.manage-runs | type=data-source | permission_code=data-source:use | verb=manage
+name=data-source.read | type=data-source | permission_code=data-source:read | verb=view
+name=data-source.read-app-settings | permission_code=data-source:read-app-settings
+name=data-source.share | type=data-source | permission_code=data-source:share | verb=manage
+name=data-source.update | type=data-source | permission_code=data-source:update | verb=edit
+name=data-source.update.integration | type=data-source | permission_code=data-source:update:integration | verb=edit
+name=data-source.use | type=data-source | permission_code=data-source:use | verb=use
+name=decision.read | permission_code=decision:read
+name=directory.search | permission_code=directory:search
+name=dynamic-config.manage | permission_code=dynamic-config:manage
+name=effective-permission.read | permission_code=effective-permission:read
+name=effective-permission.read-project | permission_code=effective-permission:read-project
+name=effective-permission.read-self | permission_code=effective-permission:read-self
+name=export.assistant | type=assistant | permission_code=assistant:read | verb=edit
+name=export.category | permission_code=category:read
+name=export.datasource | type=data-source | permission_code=data-source:read | verb=view
+name=export.integration | type=integration | permission_code=integration:read | verb=manage
+name=export.personal-integration | permission_code=personal-integration:read
+name=export.skill | type=skill | permission_code=skill:read | verb=view
+name=export.workflow | type=workflow | permission_code=workflow:read | verb=edit
+name=feedback.read | permission_code=feedback:read | any_permission_code=feedback:read-any
+name=feedback.write | permission_code=feedback:write
+name=file.read | permission_code=file:read
+name=file.write | permission_code=file:write
+name=generator.use | permission_code=generator:use
+name=guardrail.manage | permission_code=guardrail:manage | any_permission_code=guardrail:manage-any
+name=guardrail.read | permission_code=guardrail:read | any_permission_code=guardrail:manage-any
+name=hosted-application.create | permission_code=hosted-application:create
+name=hosted-application.delete | type=hosted-application | permission_code=hosted-application:delete | verb=manage
+name=hosted-application.list | type=hosted-application | permission_code=hosted-application:read | verb=any
+name=hosted-application.open-invite-link | permission_code=hosted-application:open-invite-link
+name=hosted-application.read | type=hosted-application | permission_code=hosted-application:read | verb=view
+name=hosted-application.read-capabilities | permission_code=hosted-application:read-capabilities
+name=hosted-application.self-service | permission_code=hosted-application:self-service
+name=hosted-application.share | type=hosted-application | permission_code=hosted-application:share | verb=manage
+name=hosted-application.suspend | permission_code=hosted-application:suspend
+name=hosted-application.update | type=hosted-application | permission_code=hosted-application:update | verb=edit
+name=hosted-application.use | type=hosted-application | permission_code=hosted-application:use | verb=use
+name=integration.create | permission_code=integration:create
+name=integration.delete | type=integration | permission_code=integration:delete | verb=manage
+name=integration.list | type=integration | permission_code=integration:read | verb=any
+name=integration.manage-llm-key | permission_code=integration:manage-llm-key
+name=integration.read | type=integration | permission_code=integration:read | verb=view
+name=integration.transfer | permission_code=integration:transfer
+name=integration.update | type=integration | permission_code=integration:update | verb=edit
+name=integration.update.credentials | type=integration | permission_code=integration:update:credentials | verb=manage
+name=integration.use | type=integration | permission_code=integration:use | verb=use
+name=leaderboard.compute | permission_code=leaderboard:compute
+name=leaderboard.read | permission_code=leaderboard:read
+name=llm-model.manage | permission_code=llm-model:manage
+name=llm-model.read | permission_code=llm-model:read
+name=llm-proxy.invoke | permission_code=llm-proxy:invoke
+name=log.read | permission_code=log:read
+name=mapping.manage | type=assistant | permission_code=mapping:manage | verb=use
+name=marketplace.publish | type=assistant | permission_code=marketplace:publish | verb=manage
+name=marketplace.publish | type=hosted-application | permission_code=marketplace:publish | verb=manage
+name=marketplace.publish | type=skill | permission_code=marketplace:publish | verb=manage
+name=marketplace.publish | type=workflow | permission_code=marketplace:publish | verb=manage
+name=marketplace.reindex | permission_code=marketplace:reindex
+name=marketplace.review | permission_code=marketplace:review
+name=mcp-catalog.manage | permission_code=mcp-catalog:manage
+name=mcp-catalog.read | permission_code=mcp-catalog:read
+name=mcp-catalog.read-connection | permission_code=mcp-catalog:read-connection
+name=mcp-catalog.test | permission_code=mcp-catalog:test
+name=metric.write | permission_code=metric:write
+name=oauth-connection.manage | permission_code=oauth-connection:manage
+name=override.manage | permission_code=override:manage
+name=override.read | permission_code=override:read
+name=ownership.transfer | permission_code=ownership:transfer
+name=personal-integration.create | permission_code=personal-integration:create
+name=personal-integration.create-llm-key | permission_code=personal-integration:create-llm-key
+name=personal-integration.delete | permission_code=personal-integration:delete | any_permission_code=personal-integration:delete-any
+name=personal-integration.read | permission_code=personal-integration:read
+name=personal-integration.update | permission_code=personal-integration:update
+name=personal-integration.use | permission_code=personal-integration:use
+name=platform-tool.read-all | permission_code=platform-tool:read-all
+name=platform.read-info | permission_code=platform:read-info
+name=project-budget.manage | permission_code=project-budget:manage
+name=project-budget.override-member | permission_code=project-budget:override-member
+name=project-budget.read | permission_code=project-budget:read
+name=project.admin-create | permission_code=project:admin-create
+name=project.create | permission_code=project:create
+name=project.delete | permission_code=project:delete | any_permission_code=project:manage-any
+name=project.exceed-limit | permission_code=project:exceed-limit
+name=project.manage-members | permission_code=project:manage-members | any_permission_code=project:manage-any
+name=project.manage-model-overrides | permission_code=project:manage-model-overrides | any_permission_code=project:manage-any
+name=project.manage-repositories | permission_code=project:manage-repositories
+name=project.read | permission_code=project:read
+name=project.read-all | permission_code=project:read-all
+name=project.read-spending | permission_code=project:read-spending
+name=project.read.cli-analytics | permission_code=project:read:cli-analytics
+name=project.transfer-ownership | permission_code=project:transfer-ownership | any_permission_code=project:manage-any
+name=project.update | permission_code=project:update
+name=project.update.allowed-models | permission_code=project:update:allowed-models
+name=project.update.cli-analytics | permission_code=project:update:cli-analytics
+name=provider.manage | permission_code=provider:manage
+name=provider.read | permission_code=provider:read
+name=provisioning.manage-budgets | permission_code=provisioning:manage-budgets
+name=provisioning.manage-projects | permission_code=provisioning:manage-projects
+name=provisioning.read-projects | permission_code=provisioning:read-projects
+name=public.index-callback | permission_code=public:index-callback
+name=public.invoke-webhook | permission_code=public:invoke-webhook
+name=public.read | permission_code=public:read
+name=public.resolve-integration | permission_code=public:resolve-integration
+name=public.sign-in | permission_code=public:sign-in
+name=role.assign-access-auditor | permission_code=role:assign-access-auditor
+name=role.assign-admin | permission_code=role:assign-admin
+name=role.assign-custom | permission_code=role:assign-custom
+name=role.assign-default-member | permission_code=role:assign-default-member
+name=role.assign-legacy-auditor | permission_code=role:assign-legacy-auditor
+name=role.assign-maintainer | permission_code=role:assign-maintainer
+name=role.assign-project-admin | permission_code=role:assign-project-admin | any_permission_code=project:manage-any
+name=role.manage | permission_code=role:manage
+name=role.read | permission_code=role:read
+name=skill-event.read | permission_code=skill-event:read
+name=skill-event.read-all | permission_code=skill-event:read-all
+name=skill-event.write | permission_code=skill-event:write
+name=skill.author-mcp | permission_code=skill:author-mcp
+name=skill.create | permission_code=skill:create
+name=skill.delete | type=skill | permission_code=skill:delete | verb=manage
+name=skill.list | type=skill | permission_code=skill:read | verb=any
+name=skill.read | type=skill | permission_code=skill:read | verb=view
+name=skill.share | type=skill | permission_code=skill:share | verb=manage
+name=skill.update | type=skill | permission_code=skill:update | verb=edit
+name=skill.use | type=skill | permission_code=skill:use | verb=use
+name=speech.read-config | permission_code=speech:read-config
+name=speech.recognize | permission_code=speech:recognize
+name=template.read | permission_code=template:read
+name=tool.invoke | permission_code=tool:invoke
+name=tool.invoke-direct | permission_code=tool:invoke
+name=tool.invoke-file | permission_code=tool:invoke
+name=tool.invoke-integration | permission_code=tool:invoke
+name=tool.read | permission_code=tool:read
+name=trigger-setting.create | permission_code=trigger-setting:create
+name=trigger-setting.delete | permission_code=trigger-setting:delete | any_permission_code=trigger-setting:manage-any
+name=trigger-setting.read | permission_code=trigger-setting:read
+name=trigger-setting.update | permission_code=trigger-setting:update
+name=usage-attribution.read | permission_code=usage-attribution:read
+name=usage-attribution.refresh | permission_code=usage-attribution:refresh
+name=usage-attribution.tune | permission_code=usage-attribution:tune
+name=user-preference.manage | permission_code=user-preference:manage | any_permission_code=user-preference:manage-any
+name=user.create | permission_code=user:create
+name=user.deactivate | permission_code=user:deactivate
+name=user.read | permission_code=user:read
+name=user.remap | permission_code=user:remap
+name=user.set-password | permission_code=user:set-password
+name=user.sync | permission_code=user:sync
+name=user.sync-read | permission_code=user:sync-read
+name=user.update | permission_code=user:update
+name=vendor.import | permission_code=vendor:import
+name=vendor.read | permission_code=vendor:read
+name=virtual-assistant.use | permission_code=virtual-assistant:use
+name=workflow.author-mcp | permission_code=workflow:author-mcp
+name=workflow.create | permission_code=workflow:create
+name=workflow.delete | type=workflow | permission_code=workflow:delete | verb=manage
+name=workflow.list | type=workflow | permission_code=workflow:read | verb=any
+name=workflow.manage-runs | type=workflow | permission_code=workflow:use | verb=manage
+name=workflow.read | type=workflow | permission_code=workflow:read | verb=view
+name=workflow.read-history | type=workflow | permission_code=workflow:read | verb=edit
+name=workflow.resync-mcp-rows | permission_code=workflow:resync-mcp-rows
+name=workflow.share | type=workflow | permission_code=workflow:share | verb=manage
+name=workflow.update | type=workflow | permission_code=workflow:update | verb=edit
+name=workflow.update.triggers | type=workflow | permission_code=workflow:update:triggers | verb=edit
+name=workflow.use | type=workflow | permission_code=workflow:use | verb=use
+name=workspace.create | permission_code=workspace:create
+name=workspace.execute-script | permission_code=workspace:execute-script
+name=workspace.script-tool | permission_code=workspace:execute-script
+name=workspace.use | permission_code=workspace:use
+
+[acs_role]
+code=access-auditor | display_name=Access Auditor | assign_permission_code=role:assign-access-auditor
+code=admin | display_name=Admin | assign_permission_code=role:assign-admin
+code=baseline | display_name=Baseline
+code=default-member | display_name=Default member | assign_permission_code=role:assign-default-member
+code=idp-sync | display_name=IdP sync | confined=True
+code=legacy-auditor | display_name=Legacy Auditor | assign_permission_code=role:assign-legacy-auditor
+code=maintainer | display_name=Maintainer | assign_permission_code=role:assign-maintainer
+code=project-admin | display_name=Project Admin | assign_permission_code=role:assign-project-admin
+code=provisioning-manage-budgets | display_name=Provisioning: manage budgets | confined=True
+code=provisioning-manage-projects | display_name=Provisioning: manage projects | confined=True
+code=provisioning-read-projects | display_name=Provisioning: read projects | confined=True
+
+[acs_role_permission]
+role_code=access-auditor | permission_code=access-history:read
+role_code=access-auditor | permission_code=assignment:read
+role_code=access-auditor | permission_code=audit:export
+role_code=access-auditor | permission_code=audit:read
+role_code=access-auditor | permission_code=decision:read
+role_code=access-auditor | permission_code=effective-permission:read
+role_code=admin | permission_code=access-history:read
+role_code=admin | permission_code=acs-mode:change
+role_code=admin | permission_code=acs-mode:read
+role_code=admin | permission_code=acs-record:repair
+role_code=admin | permission_code=activity-event:read-all-projects
+role_code=admin | permission_code=ai-kata:manage
+role_code=admin | permission_code=analytics:read-all
+role_code=admin | permission_code=assignment:read
+role_code=admin | permission_code=assistant:edit-any
+role_code=admin | permission_code=assistant:manage-any
+role_code=admin | permission_code=assistant:use-any
+role_code=admin | permission_code=assistant:view-any
+role_code=admin | permission_code=audit:export
+role_code=admin | permission_code=audit:read
+role_code=admin | permission_code=background-task:read-any
+role_code=admin | permission_code=budget-group:read
+role_code=admin | permission_code=budget-group:update
+role_code=admin | permission_code=budget:read
+role_code=admin | permission_code=category:manage
+role_code=admin | permission_code=conversation-folder:manage-any
+role_code=admin | permission_code=conversation:admin-analyze
+role_code=admin | permission_code=conversation:admin-feedback
+role_code=admin | permission_code=conversation:admin-finish
+role_code=admin | permission_code=conversation:admin-list
+role_code=admin | permission_code=conversation:admin-read
+role_code=admin | permission_code=conversation:admin-read-raw
+role_code=admin | permission_code=cost-center:manage
+role_code=admin | permission_code=cost-center:read
+role_code=admin | permission_code=customer-config:update
+role_code=admin | permission_code=data-source:edit-any
+role_code=admin | permission_code=data-source:import
+role_code=admin | permission_code=data-source:manage-any
+role_code=admin | permission_code=data-source:use-any
+role_code=admin | permission_code=data-source:view-any
+role_code=admin | permission_code=decision:read
+role_code=admin | permission_code=dynamic-config:manage
+role_code=admin | permission_code=effective-permission:read
+role_code=admin | permission_code=feedback:read-any
+role_code=admin | permission_code=guardrail:manage
+role_code=admin | permission_code=guardrail:manage-any
+role_code=admin | permission_code=guardrail:read
+role_code=admin | permission_code=hosted-application:edit-any
+role_code=admin | permission_code=hosted-application:manage-any
+role_code=admin | permission_code=hosted-application:suspend
+role_code=admin | permission_code=hosted-application:use-any
+role_code=admin | permission_code=hosted-application:view-any
+role_code=admin | permission_code=integration:create
+role_code=admin | permission_code=integration:edit-any
+role_code=admin | permission_code=integration:manage-any
+role_code=admin | permission_code=integration:manage-llm-key
+role_code=admin | permission_code=integration:transfer
+role_code=admin | permission_code=integration:use-any
+role_code=admin | permission_code=integration:view-any
+role_code=admin | permission_code=leaderboard:compute
+role_code=admin | permission_code=leaderboard:read
+role_code=admin | permission_code=llm-model:manage
+role_code=admin | permission_code=log:read
+role_code=admin | permission_code=marketplace:reindex
+role_code=admin | permission_code=marketplace:review
+role_code=admin | permission_code=mcp-catalog:manage
+role_code=admin | permission_code=mcp-catalog:test
+role_code=admin | permission_code=override:manage
+role_code=admin | permission_code=override:read
+role_code=admin | permission_code=ownership:transfer
+role_code=admin | permission_code=personal-integration:create-llm-key
+role_code=admin | permission_code=personal-integration:delete-any
+role_code=admin | permission_code=platform-tool:read-all
+role_code=admin | permission_code=project-budget:read
+role_code=admin | permission_code=project:access-any
+role_code=admin | permission_code=project:admin-create
+role_code=admin | permission_code=project:delete
+role_code=admin | permission_code=project:exceed-limit
+role_code=admin | permission_code=project:manage-any
+role_code=admin | permission_code=project:manage-members
+role_code=admin | permission_code=project:manage-model-overrides
+role_code=admin | permission_code=project:manage-repositories
+role_code=admin | permission_code=project:read-all
+role_code=admin | permission_code=project:read-spending
+role_code=admin | permission_code=project:read:cli-analytics
+role_code=admin | permission_code=project:transfer-ownership
+role_code=admin | permission_code=project:update
+role_code=admin | permission_code=project:update:allowed-models
+role_code=admin | permission_code=project:update:cli-analytics
+role_code=admin | permission_code=provider:manage
+role_code=admin | permission_code=role:assign-access-auditor
+role_code=admin | permission_code=role:assign-custom
+role_code=admin | permission_code=role:assign-default-member
+role_code=admin | permission_code=role:assign-legacy-auditor
+role_code=admin | permission_code=role:assign-project-admin
+role_code=admin | permission_code=role:manage
+role_code=admin | permission_code=role:read
+role_code=admin | permission_code=skill-event:read-all
+role_code=admin | permission_code=skill:edit-any
+role_code=admin | permission_code=skill:manage-any
+role_code=admin | permission_code=skill:use-any
+role_code=admin | permission_code=skill:view-any
+role_code=admin | permission_code=speech:read-config
+role_code=admin | permission_code=trigger-setting:create
+role_code=admin | permission_code=trigger-setting:delete
+role_code=admin | permission_code=trigger-setting:manage-any
+role_code=admin | permission_code=trigger-setting:read
+role_code=admin | permission_code=trigger-setting:update
+role_code=admin | permission_code=usage-attribution:read
+role_code=admin | permission_code=usage-attribution:refresh
+role_code=admin | permission_code=user-preference:manage-any
+role_code=admin | permission_code=user:deactivate
+role_code=admin | permission_code=user:read
+role_code=admin | permission_code=user:remap
+role_code=admin | permission_code=user:set-password
+role_code=admin | permission_code=user:update
+role_code=admin | permission_code=workflow:edit-any
+role_code=admin | permission_code=workflow:manage-any
+role_code=admin | permission_code=workflow:resync-mcp-rows
+role_code=admin | permission_code=workflow:use-any
+role_code=admin | permission_code=workflow:view-any
+role_code=baseline | permission_code=account:manage
+role_code=baseline | permission_code=conversation-folder:manage
+role_code=baseline | permission_code=conversation:create
+role_code=baseline | permission_code=conversation:delete
+role_code=baseline | permission_code=conversation:read
+role_code=baseline | permission_code=conversation:share
+role_code=baseline | permission_code=conversation:share-link
+role_code=baseline | permission_code=conversation:update
+role_code=baseline | permission_code=conversation:use
+role_code=baseline | permission_code=directory:search
+role_code=baseline | permission_code=effective-permission:read-self
+role_code=baseline | permission_code=user-preference:manage
+role_code=default-member | permission_code=ai-kata:read
+role_code=default-member | permission_code=ai-kata:take
+role_code=default-member | permission_code=analytics:read
+role_code=default-member | permission_code=assistant:create
+role_code=default-member | permission_code=assistant:delete
+role_code=default-member | permission_code=assistant:read
+role_code=default-member | permission_code=assistant:share
+role_code=default-member | permission_code=assistant:update
+role_code=default-member | permission_code=assistant:update:data-sources
+role_code=default-member | permission_code=assistant:update:guardrails
+role_code=default-member | permission_code=assistant:update:model
+role_code=default-member | permission_code=assistant:update:skills
+role_code=default-member | permission_code=assistant:update:system-prompt
+role_code=default-member | permission_code=assistant:update:tools
+role_code=default-member | permission_code=assistant:use
+role_code=default-member | permission_code=background-task:read
+role_code=default-member | permission_code=category:read
+role_code=default-member | permission_code=cli-analytics:ingest
+role_code=default-member | permission_code=conversation-analysis:read-status
+role_code=default-member | permission_code=data-source:create
+role_code=default-member | permission_code=data-source:delete
+role_code=default-member | permission_code=data-source:read
+role_code=default-member | permission_code=data-source:read-app-settings
+role_code=default-member | permission_code=data-source:share
+role_code=default-member | permission_code=data-source:update
+role_code=default-member | permission_code=data-source:update:integration
+role_code=default-member | permission_code=data-source:use
+role_code=default-member | permission_code=feedback:read
+role_code=default-member | permission_code=feedback:write
+role_code=default-member | permission_code=file:read
+role_code=default-member | permission_code=file:write
+role_code=default-member | permission_code=generator:use
+role_code=default-member | permission_code=guardrail:manage
+role_code=default-member | permission_code=guardrail:read
+role_code=default-member | permission_code=hosted-application:create
+role_code=default-member | permission_code=hosted-application:delete
+role_code=default-member | permission_code=hosted-application:open-invite-link
+role_code=default-member | permission_code=hosted-application:read
+role_code=default-member | permission_code=hosted-application:read-capabilities
+role_code=default-member | permission_code=hosted-application:self-service
+role_code=default-member | permission_code=hosted-application:share
+role_code=default-member | permission_code=hosted-application:update
+role_code=default-member | permission_code=hosted-application:use
+role_code=default-member | permission_code=integration:delete
+role_code=default-member | permission_code=integration:read
+role_code=default-member | permission_code=integration:share
+role_code=default-member | permission_code=integration:update
+role_code=default-member | permission_code=integration:update:credentials
+role_code=default-member | permission_code=integration:use
+role_code=default-member | permission_code=llm-model:read
+role_code=default-member | permission_code=llm-proxy:invoke
+role_code=default-member | permission_code=mapping:manage
+role_code=default-member | permission_code=marketplace:publish
+role_code=default-member | permission_code=mcp-catalog:read
+role_code=default-member | permission_code=mcp-catalog:read-connection
+role_code=default-member | permission_code=metric:write
+role_code=default-member | permission_code=oauth-connection:manage
+role_code=default-member | permission_code=personal-integration:create
+role_code=default-member | permission_code=personal-integration:delete
+role_code=default-member | permission_code=personal-integration:read
+role_code=default-member | permission_code=personal-integration:update
+role_code=default-member | permission_code=personal-integration:use
+role_code=default-member | permission_code=platform:read-info
+role_code=default-member | permission_code=project:create
+role_code=default-member | permission_code=project:delete
+role_code=default-member | permission_code=project:manage-members
+role_code=default-member | permission_code=project:manage-model-overrides
+role_code=default-member | permission_code=project:read
+role_code=default-member | permission_code=project:transfer-ownership
+role_code=default-member | permission_code=provider:read
+role_code=default-member | permission_code=role:assign-project-admin
+role_code=default-member | permission_code=skill-event:read
+role_code=default-member | permission_code=skill-event:write
+role_code=default-member | permission_code=skill:create
+role_code=default-member | permission_code=skill:delete
+role_code=default-member | permission_code=skill:read
+role_code=default-member | permission_code=skill:share
+role_code=default-member | permission_code=skill:update
+role_code=default-member | permission_code=skill:use
+role_code=default-member | permission_code=speech:recognize
+role_code=default-member | permission_code=template:read
+role_code=default-member | permission_code=tool:invoke
+role_code=default-member | permission_code=tool:read
+role_code=default-member | permission_code=trigger-setting:create
+role_code=default-member | permission_code=trigger-setting:delete
+role_code=default-member | permission_code=trigger-setting:read
+role_code=default-member | permission_code=trigger-setting:update
+role_code=default-member | permission_code=vendor:import
+role_code=default-member | permission_code=vendor:read
+role_code=default-member | permission_code=virtual-assistant:use
+role_code=default-member | permission_code=workflow:create
+role_code=default-member | permission_code=workflow:delete
+role_code=default-member | permission_code=workflow:read
+role_code=default-member | permission_code=workflow:share
+role_code=default-member | permission_code=workflow:update
+role_code=default-member | permission_code=workflow:update:triggers
+role_code=default-member | permission_code=workflow:use
+role_code=default-member | permission_code=workspace:create
+role_code=default-member | permission_code=workspace:execute-script
+role_code=default-member | permission_code=workspace:use
+role_code=idp-sync | permission_code=user:sync
+role_code=idp-sync | permission_code=user:sync-read
+role_code=legacy-auditor | permission_code=analytics:read-all
+role_code=legacy-auditor | permission_code=budget-group:read
+role_code=legacy-auditor | permission_code=budget:read
+role_code=legacy-auditor | permission_code=cost-center:read
+role_code=legacy-auditor | permission_code=leaderboard:read
+role_code=legacy-auditor | permission_code=project-budget:read
+role_code=legacy-auditor | permission_code=project:read-all
+role_code=legacy-auditor | permission_code=project:read-spending
+role_code=legacy-auditor | permission_code=usage-attribution:read
+role_code=legacy-auditor | permission_code=user:read
+role_code=maintainer | permission_code=access-history:read
+role_code=maintainer | permission_code=acs-mode:change
+role_code=maintainer | permission_code=acs-mode:read
+role_code=maintainer | permission_code=acs-record:repair
+role_code=maintainer | permission_code=activity-event:read
+role_code=maintainer | permission_code=activity-event:read-all-projects
+role_code=maintainer | permission_code=ai-kata:manage
+role_code=maintainer | permission_code=analytics:read-all
+role_code=maintainer | permission_code=assignment:read
+role_code=maintainer | permission_code=assistant:edit-any
+role_code=maintainer | permission_code=assistant:manage-any
+role_code=maintainer | permission_code=assistant:use-any
+role_code=maintainer | permission_code=assistant:view-any
+role_code=maintainer | permission_code=audit:export
+role_code=maintainer | permission_code=audit:read
+role_code=maintainer | permission_code=background-task:read-any
+role_code=maintainer | permission_code=budget-group:manage
+role_code=maintainer | permission_code=budget-group:read
+role_code=maintainer | permission_code=budget-group:update
+role_code=maintainer | permission_code=budget-group:update:limits
+role_code=maintainer | permission_code=budget:manage
+role_code=maintainer | permission_code=budget:read
+role_code=maintainer | permission_code=category:manage
+role_code=maintainer | permission_code=conversation-folder:manage-any
+role_code=maintainer | permission_code=conversation:admin-analyze
+role_code=maintainer | permission_code=conversation:admin-feedback
+role_code=maintainer | permission_code=conversation:admin-finish
+role_code=maintainer | permission_code=conversation:admin-list
+role_code=maintainer | permission_code=conversation:admin-read
+role_code=maintainer | permission_code=conversation:admin-read-raw
+role_code=maintainer | permission_code=cost-center:manage
+role_code=maintainer | permission_code=cost-center:read
+role_code=maintainer | permission_code=customer-config:update
+role_code=maintainer | permission_code=data-source:edit-any
+role_code=maintainer | permission_code=data-source:import
+role_code=maintainer | permission_code=data-source:manage-any
+role_code=maintainer | permission_code=data-source:use-any
+role_code=maintainer | permission_code=data-source:view-any
+role_code=maintainer | permission_code=decision:read
+role_code=maintainer | permission_code=dynamic-config:manage
+role_code=maintainer | permission_code=effective-permission:read
+role_code=maintainer | permission_code=feedback:read-any
+role_code=maintainer | permission_code=guardrail:manage
+role_code=maintainer | permission_code=guardrail:manage-any
+role_code=maintainer | permission_code=guardrail:read
+role_code=maintainer | permission_code=hosted-application:edit-any
+role_code=maintainer | permission_code=hosted-application:manage-any
+role_code=maintainer | permission_code=hosted-application:suspend
+role_code=maintainer | permission_code=hosted-application:use-any
+role_code=maintainer | permission_code=hosted-application:view-any
+role_code=maintainer | permission_code=integration:create
+role_code=maintainer | permission_code=integration:edit-any
+role_code=maintainer | permission_code=integration:manage-any
+role_code=maintainer | permission_code=integration:manage-llm-key
+role_code=maintainer | permission_code=integration:transfer
+role_code=maintainer | permission_code=integration:use-any
+role_code=maintainer | permission_code=integration:view-any
+role_code=maintainer | permission_code=leaderboard:compute
+role_code=maintainer | permission_code=leaderboard:read
+role_code=maintainer | permission_code=llm-model:manage
+role_code=maintainer | permission_code=log:read
+role_code=maintainer | permission_code=marketplace:reindex
+role_code=maintainer | permission_code=marketplace:review
+role_code=maintainer | permission_code=mcp-catalog:manage
+role_code=maintainer | permission_code=mcp-catalog:test
+role_code=maintainer | permission_code=override:manage
+role_code=maintainer | permission_code=override:read
+role_code=maintainer | permission_code=ownership:transfer
+role_code=maintainer | permission_code=personal-integration:create-llm-key
+role_code=maintainer | permission_code=personal-integration:delete-any
+role_code=maintainer | permission_code=platform-tool:read-all
+role_code=maintainer | permission_code=project-budget:manage
+role_code=maintainer | permission_code=project-budget:override-member
+role_code=maintainer | permission_code=project-budget:read
+role_code=maintainer | permission_code=project:access-any
+role_code=maintainer | permission_code=project:admin-create
+role_code=maintainer | permission_code=project:delete
+role_code=maintainer | permission_code=project:exceed-limit
+role_code=maintainer | permission_code=project:manage-any
+role_code=maintainer | permission_code=project:manage-members
+role_code=maintainer | permission_code=project:manage-model-overrides
+role_code=maintainer | permission_code=project:manage-repositories
+role_code=maintainer | permission_code=project:read-all
+role_code=maintainer | permission_code=project:read-spending
+role_code=maintainer | permission_code=project:read:cli-analytics
+role_code=maintainer | permission_code=project:transfer-ownership
+role_code=maintainer | permission_code=project:update
+role_code=maintainer | permission_code=project:update:allowed-models
+role_code=maintainer | permission_code=project:update:cli-analytics
+role_code=maintainer | permission_code=provider:manage
+role_code=maintainer | permission_code=role:assign-access-auditor
+role_code=maintainer | permission_code=role:assign-admin
+role_code=maintainer | permission_code=role:assign-custom
+role_code=maintainer | permission_code=role:assign-default-member
+role_code=maintainer | permission_code=role:assign-legacy-auditor
+role_code=maintainer | permission_code=role:assign-maintainer
+role_code=maintainer | permission_code=role:assign-project-admin
+role_code=maintainer | permission_code=role:manage
+role_code=maintainer | permission_code=role:read
+role_code=maintainer | permission_code=skill-event:read-all
+role_code=maintainer | permission_code=skill:edit-any
+role_code=maintainer | permission_code=skill:manage-any
+role_code=maintainer | permission_code=skill:use-any
+role_code=maintainer | permission_code=skill:view-any
+role_code=maintainer | permission_code=speech:read-config
+role_code=maintainer | permission_code=trigger-setting:create
+role_code=maintainer | permission_code=trigger-setting:delete
+role_code=maintainer | permission_code=trigger-setting:manage-any
+role_code=maintainer | permission_code=trigger-setting:read
+role_code=maintainer | permission_code=trigger-setting:update
+role_code=maintainer | permission_code=usage-attribution:read
+role_code=maintainer | permission_code=usage-attribution:refresh
+role_code=maintainer | permission_code=user-preference:manage-any
+role_code=maintainer | permission_code=user:create
+role_code=maintainer | permission_code=user:deactivate
+role_code=maintainer | permission_code=user:read
+role_code=maintainer | permission_code=user:remap
+role_code=maintainer | permission_code=user:set-password
+role_code=maintainer | permission_code=user:update
+role_code=maintainer | permission_code=workflow:edit-any
+role_code=maintainer | permission_code=workflow:manage-any
+role_code=maintainer | permission_code=workflow:resync-mcp-rows
+role_code=maintainer | permission_code=workflow:use-any
+role_code=maintainer | permission_code=workflow:view-any
+role_code=project-admin | permission_code=activity-event:read-project
+role_code=project-admin | permission_code=analytics:read-project
+role_code=project-admin | permission_code=assignment:read
+role_code=project-admin | permission_code=assistant:edit-any
+role_code=project-admin | permission_code=assistant:manage-any
+role_code=project-admin | permission_code=assistant:use-any
+role_code=project-admin | permission_code=assistant:view-any
+role_code=project-admin | permission_code=budget-group:read
+role_code=project-admin | permission_code=budget-group:update
+role_code=project-admin | permission_code=data-source:edit-any
+role_code=project-admin | permission_code=data-source:manage-any
+role_code=project-admin | permission_code=data-source:use-any
+role_code=project-admin | permission_code=data-source:view-any
+role_code=project-admin | permission_code=effective-permission:read-project
+role_code=project-admin | permission_code=guardrail:manage
+role_code=project-admin | permission_code=guardrail:manage-any
+role_code=project-admin | permission_code=guardrail:read
+role_code=project-admin | permission_code=hosted-application:edit-any
+role_code=project-admin | permission_code=hosted-application:manage-any
+role_code=project-admin | permission_code=hosted-application:use-any
+role_code=project-admin | permission_code=hosted-application:view-any
+role_code=project-admin | permission_code=integration:create
+role_code=project-admin | permission_code=integration:edit-any
+role_code=project-admin | permission_code=integration:manage-any
+role_code=project-admin | permission_code=integration:use-any
+role_code=project-admin | permission_code=integration:view-any
+role_code=project-admin | permission_code=project-budget:override-member
+role_code=project-admin | permission_code=project-budget:read
+role_code=project-admin | permission_code=project:delete
+role_code=project-admin | permission_code=project:manage-any
+role_code=project-admin | permission_code=project:manage-members
+role_code=project-admin | permission_code=project:manage-model-overrides
+role_code=project-admin | permission_code=project:manage-repositories
+role_code=project-admin | permission_code=project:read-spending
+role_code=project-admin | permission_code=project:read:cli-analytics
+role_code=project-admin | permission_code=project:transfer-ownership
+role_code=project-admin | permission_code=project:update
+role_code=project-admin | permission_code=project:update:allowed-models
+role_code=project-admin | permission_code=role:assign-project-admin
+role_code=project-admin | permission_code=skill:edit-any
+role_code=project-admin | permission_code=skill:manage-any
+role_code=project-admin | permission_code=skill:use-any
+role_code=project-admin | permission_code=skill:view-any
+role_code=project-admin | permission_code=trigger-setting:create
+role_code=project-admin | permission_code=trigger-setting:delete
+role_code=project-admin | permission_code=trigger-setting:manage-any
+role_code=project-admin | permission_code=trigger-setting:read
+role_code=project-admin | permission_code=trigger-setting:update
+role_code=project-admin | permission_code=user:read
+role_code=project-admin | permission_code=workflow:edit-any
+role_code=project-admin | permission_code=workflow:manage-any
+role_code=project-admin | permission_code=workflow:use-any
+role_code=project-admin | permission_code=workflow:view-any
+role_code=provisioning-manage-budgets | permission_code=provisioning:manage-budgets
+role_code=provisioning-manage-projects | permission_code=provisioning:manage-projects
+role_code=provisioning-read-projects | permission_code=provisioning:read-projects

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 import re
 from time import time
 from typing import List, Optional
@@ -22,6 +22,7 @@ from botocore.exceptions import ClientError
 from codemie.configs import logger
 from codemie.core.ability import Ability, Action
 
+from codemie.core.thread_context import ContextExecutor
 from codemie.core.workflow_models.workflow_config import (
     BedrockFlowData,
     WorkflowConfig,
@@ -89,7 +90,7 @@ class BedrockFlowService(BaseBedrockService):
             return results
 
         # Parallelize the AWS API calls
-        with ThreadPoolExecutor(max_workers=min(len(paged_settings), 10)) as executor:
+        with ContextExecutor(max_workers=min(len(paged_settings), 10), keep_time=True) as executor:
             # Submit all tasks
             future_to_setting = {
                 executor.submit(BedrockFlowService._fetch_main_entity_names_for_setting, setting): setting

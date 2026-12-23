@@ -14,23 +14,23 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from sqlalchemy import create_engine, text
+from sqlalchemy.dialects.postgresql import ENUM
 from sqlalchemy.engine import Connection
 
 import codemie_acs.repository
-from codemie_acs.repository.schema_sql import SCHEMA_PLACEHOLDER, render
+from codemie_acs.models import ACS_METADATA
+from codemie_acs.repository.schema_sql import render
 from tests.codemie_acs.conftest import _database_url
 
 SOURCE_DIR = Path(codemie_acs.repository.__file__).with_name("sql")
-SEEDED_TABLE = re.compile(rf"^INSERT INTO {re.escape(SCHEMA_PLACEHOLDER)}\.(\w+)", re.MULTILINE)
 
 TABLES = """
-SELECT c.relname AS name
+SELECT c.relname AS name, pg_get_partkeydef(c.oid)
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = :schema AND c.relkind IN ('r', 'p') AND c.relname LIKE 'acs\\_%'
 ORDER BY 1
@@ -63,12 +63,17 @@ FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace JOIN pg_enum e ON e
 WHERE n.nspname = :schema AND t.typname LIKE 'acs\\_%'
 ORDER BY 1, 2
 """
-CLOCK_FREE_COLUMNS = """
-SELECT a.attname
-FROM pg_attribute a
-WHERE a.attrelid = to_regclass(:table) AND a.attnum > 0 AND NOT a.attisdropped
-  AND format_type(a.atttypid, a.atttypmod) NOT LIKE 'timestamp%'
-ORDER BY a.attnum
+FUNCTIONS = """
+SELECT p.proname, pg_get_function_identity_arguments(p.oid), pg_get_functiondef(p.oid)
+FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = :schema AND p.proname LIKE 'acs\\_%'
+ORDER BY 1, 2
+"""
+TRIGGERS = """
+SELECT c.relname, t.tgname, pg_get_triggerdef(t.oid), t.tgdeferrable, t.tginitdeferred, t.tgenabled
+FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = :schema AND NOT t.tgisinternal AND t.tgname LIKE 'acs\\_%'
+ORDER BY 1, 2
 """
 ACS_OBJECTS_OUTSIDE = """
 SELECT n.nspname, c.relname
@@ -86,6 +91,8 @@ CATALOG = {
     "constraints": CONSTRAINTS,
     "indexes": INDEXES,
     "enums": ENUMS,
+    "functions": FUNCTIONS,
+    "triggers": TRIGGERS,
 }
 
 
@@ -93,31 +100,24 @@ def source_files() -> list[Path]:
     return sorted(SOURCE_DIR.glob("*.sql"), key=lambda path: path.name)
 
 
-def seeded_tables() -> list[str]:
-    return sorted({table for path in source_files() for table in SEEDED_TABLE.findall(path.read_text())})
-
-
-def seeded_rows(connection: Connection, schema: str) -> list[tuple]:
-    rows = []
-    for table in seeded_tables():
-        qualified = f"{schema}.{table}"
-        columns = ", ".join(connection.execute(text(CLOCK_FREE_COLUMNS), {"table": qualified}).scalars())
-        query = text(f"SELECT {columns} FROM {qualified} ORDER BY {columns}")
-        rows.extend((table, *row) for row in connection.execute(query))
-    return rows
-
-
 def describe(connection: Connection, schema: str) -> dict[str, list[tuple]]:
     connection.execute(text("SET search_path = pg_catalog"))
-    catalog = {
+    return {
         name: [tuple(row) for row in connection.execute(text(query), {"schema": schema})]
         for name, query in CATALOG.items()
     }
-    return {**catalog, "rows": seeded_rows(connection, schema)}
 
 
 def acs_objects_outside(connection: Connection, schema: str) -> list[tuple]:
     return [tuple(row) for row in connection.execute(text(ACS_OBJECTS_OUTSIDE), {"schema": schema})]
+
+
+def _create_tables(connection: Connection, schema: str) -> None:
+    connection.execute(text(f"SET LOCAL search_path = {schema}"))
+    columns = [column for table in ACS_METADATA.tables.values() for column in table.columns]
+    for enum_type in {column.type for column in columns if isinstance(column.type, ENUM)}:
+        enum_type.create(connection)
+    ACS_METADATA.create_all(connection)
 
 
 @contextmanager
@@ -127,6 +127,7 @@ def catalog_of_sources(admin: Connection, database: str, schema: str) -> Iterato
     try:
         with engine.begin() as connection:
             connection.execute(text(f"CREATE SCHEMA {schema}"))
+            _create_tables(connection, schema)
             for path in source_files():
                 connection.execute(text(render(path.read_text(), schema)))
         with engine.connect() as connection:

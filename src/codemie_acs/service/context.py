@@ -17,13 +17,16 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
+from typing import TYPE_CHECKING, cast
 
-from codemie.rest_api.security.user import User
 from codemie_acs.service.mode import ACTIVATED_MODES, AcsMode
 from codemie_acs.vocabulary import SubjectType
+
+if TYPE_CHECKING:
+    from codemie.rest_api.security.user import User
 
 __all__ = [
     "AcsChannel",
@@ -110,6 +113,9 @@ class AcsContext:
     @property
     def subject_type(self) -> SubjectType:
         return self.effective_subject.type
+
+    def without_time(self) -> AcsContext:
+        return cast(AcsContext, replace(self, time=None))
 
 
 def _user_subject(user: User) -> Subject:

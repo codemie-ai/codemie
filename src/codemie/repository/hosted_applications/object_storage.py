@@ -30,7 +30,6 @@ import asyncio
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -42,6 +41,7 @@ from codemie.configs import logger
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.hosted_apps_gateway.admission import ContentLimits
 from codemie.core.lease import LeaseGrant
+from codemie.core.thread_context import ContextExecutor
 from codemie.repository.hosted_applications.filesystem import (
     CONTENT_UNAVAILABLE_MESSAGE,
     STORAGE_UNAVAILABLE_MESSAGE,
@@ -60,7 +60,9 @@ CleanupItem = str | tuple[str, str]
 
 # One thread per gateway content stream and per original download, plus headroom for writers, cleanup and the marker.
 OBJECT_THREADS = ContentLimits().total_concurrency + ContentLimits().download_concurrency + 16
-OBJECT_EXECUTOR = ThreadPoolExecutor(max_workers=OBJECT_THREADS, thread_name_prefix="hosted-object-storage")
+OBJECT_EXECUTOR = ContextExecutor(
+    max_workers=OBJECT_THREADS, thread_name_prefix="hosted-object-storage", keep_time=False
+)
 # Large ranges are read as consecutive GETs of at most this many bytes each.
 WINDOW_BYTES = 8 * 1024 * 1024
 STORAGE_ID_KEY = ".hosted/storage-id"
@@ -184,7 +186,7 @@ def opening_call[T](function: Callable[..., T], *args: object) -> asyncio.Future
     Opening holds no writer and no lock, so a hung bucket or metadata server must not hold platform startup
     past its deadline: the stuck call stays on the object executor, never on the event loop.
     """
-    return asyncio.get_running_loop().run_in_executor(OBJECT_EXECUTOR, partial(function, *args))
+    return asyncio.get_running_loop().run_in_executor(OBJECT_EXECUTOR, function, *args)
 
 
 def _unavailable(code: str, message: str, exc: ObjectOpsError) -> HostedApplicationError:

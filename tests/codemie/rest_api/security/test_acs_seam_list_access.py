@@ -14,10 +14,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
 import pytest
-from sqlalchemy import column, or_, select, table, text
+from sqlalchemy import column, select, table
 from sqlalchemy.dialects import postgresql
 
 from codemie.rest_api.models.assistant import Assistant
@@ -93,9 +91,9 @@ def test_the_typed_list_in_enforce_has_constant_columns_with_literal_keys():
     columns = _sql(select(access.verbs, access.operations, access.fields))
     assert access.operations is not None
     assert access.fields is not None
-    assert "jsonb_build_object('a2a-task.cancel', true," in columns
-    assert "'assistant.read', true" in columns
-    assert "'system_prompt', 'editable'" in columns
+    assert '"a2a-task.cancel": true' in columns
+    assert '"assistant.read": true' in columns
+    assert '"system_prompt": "editable"' in columns
     assert "%(" not in columns
 
 
@@ -105,9 +103,9 @@ def test_the_typed_list_columns_follow_the_seam_verbs():
 
     columns = _sql(select(access.verbs, access.operations, access.fields))
     assert "ARRAY['VIEW']" in columns
-    assert "'assistant.read', true" in columns
-    assert "'assistant.update', false" in columns
-    assert "'system_prompt', 'hidden'" in columns
+    assert '"assistant.read": true' in columns
+    assert '"assistant.update": false' in columns
+    assert '"system_prompt": "hidden"' in columns
 
 
 def test_the_typed_list_columns_hold_no_grant_when_the_verdict_is_false():
@@ -116,7 +114,7 @@ def test_the_typed_list_columns_hold_no_grant_when_the_verdict_is_false():
 
     columns = _sql(select(access.verbs, access.operations, access.fields))
     assert "ARRAY[]" in columns
-    assert "'assistant.read', false" in columns
+    assert '"assistant.read": false' in columns
     assert "true" not in columns
 
 
@@ -205,8 +203,8 @@ def test_the_typed_list_text_in_enforce_has_the_three_columns():
 
     assert set(raw.columns) == COLUMN_KEYS
     assert "ARRAY['VIEW']" in raw.columns["verbs"]
-    assert "'assistant.update', false" in raw.columns["operations"]
-    assert "'system_prompt', 'hidden'" in raw.columns["fields"]
+    assert '"assistant.update": false' in raw.columns["operations"]
+    assert '"system_prompt": "hidden"' in raw.columns["fields"]
 
 
 @pytest.mark.parametrize("verdict", VERDICTS)
@@ -236,50 +234,3 @@ def test_the_owned_list_text_is_a_filter_with_no_columns(seam_arguments, expecte
     assert raw.columns == {}
     assert raw.page_reader is None
     assert raw.params == {}
-
-
-def _executed_on_a_mocked_session(statement) -> tuple[list, str]:
-    session = MagicMock()
-    session.execute.return_value.all.return_value = []
-    rows = session.execute(statement).all()
-    return rows, _sql(session.execute.call_args.args[0])
-
-
-@pytest.mark.parametrize("mode", PASSIVE_AND_ACTIVATED)
-def test_the_list_text_goes_into_one_statement_that_a_mocked_session_accepts(mode):
-    with acs_seam(verdict=False, mode=mode):
-        raw = _list_text(_user(), Assistant, LIST_OPERATION)
-    columns = "".join(f", {expression} AS {name}" for name, expression in raw.columns.items())
-
-    rows, executed = _executed_on_a_mocked_session(
-        text(f"SELECT id{columns} FROM assistants WHERE ({raw.filter} OR {raw.path_term}) AND {raw.marketplace_limit}")
-    )
-
-    assert rows == []
-    assert executed.endswith("FROM assistants WHERE ((false) OR (false)) AND (true)")
-    assert "%(" not in executed
-
-
-@pytest.mark.parametrize("mode", PASSIVE_AND_ACTIVATED)
-def test_the_admin_list_goes_into_one_statement_that_a_mocked_session_accepts(mode):
-    with acs_seam(verdict=False, mode=mode):
-        access = seam_list_access(_user(), Conversation, ADMIN_LIST_OPERATION)
-
-    rows, executed = _executed_on_a_mocked_session(
-        select(Conversation.id).where(or_(*access.arms, access.path_term), access.marketplace_limit)
-    )
-
-    assert rows == []
-    assert executed == "SELECT conversations.id \nFROM conversations \nWHERE false"
-
-
-def test_the_owned_list_goes_into_one_statement_that_a_mocked_session_accepts():
-    seam = _seam(verdict=False)
-    access = seam.list_access(seam.context(_user()), HOST_LESS_CLASS, OWNED_OPERATION, _OwnedModel)
-
-    rows, executed = _executed_on_a_mocked_session(
-        select(_RECORDS.c.id).where(or_(*access.arms, access.path_term), access.marketplace_limit)
-    )
-
-    assert rows == []
-    assert executed == "SELECT records.id \nFROM records \nWHERE false"

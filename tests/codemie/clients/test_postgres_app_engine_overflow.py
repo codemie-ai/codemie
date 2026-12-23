@@ -35,6 +35,7 @@ def test_the_app_engine_takes_its_overflow_from_config():
     factory = MagicMock(side_effect=lambda **kwargs: MagicMock(name="engine"))
     with (
         patch.object(copy, "create_engine", factory),
+        patch.object(copy, "_register_audit_listeners"),
         patch.object(copy.atexit, "register"),
         patch.object(copy.config, "PG_IAM_AUTH_PROVIDER", ""),
         patch.object(copy.config, "PG_MAX_OVERFLOW", 7),

@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import contextvars
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from uuid import uuid4
 from unittest.mock import patch
@@ -30,6 +29,7 @@ import pytest
 from sqlalchemy import event
 from sqlmodel import Session, SQLModel
 
+from codemie.core.thread_context import ContextExecutor
 from codemie.core.tool_confirmation_policy import ToolCallPolicy
 from codemie.repository.caller_snapshot import CallerRows, ProjectMembership
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
@@ -330,7 +330,7 @@ async def test_snapshot_with_an_executor_is_read_on_its_thread_with_the_callers_
     snapshot_rows.current_caller_snapshot = read
     marker.set("caller")
 
-    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="own-db") as executor:
+    with ContextExecutor(max_workers=1, thread_name_prefix="own-db", keep_time=True) as executor:
         snapshot = await caller_snapshot_by_actor("actor", "uid-1", executor=executor)
 
     assert snapshot is not None and snapshot.binding_id == "b-1"

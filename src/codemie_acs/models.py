@@ -27,7 +27,9 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Identity,
     Index,
+    Integer,
     MetaData,
+    PrimaryKeyConstraint,
     Table,
     Text,
     UniqueConstraint,
@@ -35,7 +37,8 @@ from sqlalchemy import (
     text,
     true,
 )
-from sqlalchemy.dialects.postgresql import ENUM
+from sqlalchemy.dialects.postgresql import ENUM, JSONB
+from sqlalchemy.types import UserDefinedType
 
 from codemie_acs.vocabulary import (
     EvidenceGapRule,
@@ -48,6 +51,7 @@ from codemie_acs.vocabulary import (
     RolePermissionSource,
     SyncErrorSource,
     Verb,
+    Writer,
 )
 
 _SUBJECT_ID_FK: Final = "acs_subject.id"
@@ -72,6 +76,21 @@ ACS_ROLE_PERMISSION_SOURCE: Final = _enum(RolePermissionSource, "acs_role_permis
 ACS_OVERRIDE_EFFECT: Final = _enum(OverrideEffect, "acs_override_effect")
 ACS_SYNC_ERROR_SOURCE: Final = _enum(SyncErrorSource, "acs_sync_error_source")
 ACS_EVIDENCE_GAP_RULE: Final = _enum(EvidenceGapRule, "acs_evidence_gap_rule")
+ACS_WRITER: Final = _enum(Writer, "acs_writer")
+
+
+class TransactionId(UserDefinedType):
+    cache_ok = True
+
+    def get_col_spec(self, **_kwargs) -> str:
+        return "xid8"
+
+
+class PgSnapshot(UserDefinedType):
+    cache_ok = True
+
+    def get_col_spec(self, **_kwargs) -> str:
+        return "pg_snapshot"
 
 
 acs_mode = Table(
@@ -140,6 +159,7 @@ acs_object = Table(
     CheckConstraint("(type = 'CONVERSATION') = (project_key IS NULL)", name="acs_object_project_unless_conversation"),
     Index("acs_object_owner_ix", "owner_id", "type"),
     Index("acs_object_project_ix", "project_key", "type"),
+    Index("acs_object_id_hash_ix", "id", postgresql_using="hash"),
 )
 
 acs_grant = Table(
@@ -169,6 +189,7 @@ acs_grant = Table(
         "object_id",
         postgresql_where=text("principal_kind = 'EVERYONE'"),
     ),
+    Index("acs_grant_object_id_hash_ix", "object_id", postgresql_using="hash"),
 )
 
 PERMISSION_CODE_PATTERN: Final[str] = (
@@ -271,6 +292,7 @@ acs_project_name = Table(
         primary_key=True,
     ),
     Column("name", Text, nullable=False),
+    Index("acs_project_name_name_ix", "name", "project_key"),
 )
 
 acs_assignment = Table(
@@ -332,6 +354,17 @@ acs_sync_error = Table(
     Column("closed_at", DateTime(timezone=True)),
 )
 
+acs_writer_session = Table(
+    "acs_writer_session",
+    ACS_METADATA,
+    Column("id", Text, primary_key=True, server_default=text(_RANDOM_UUID_TEXT)),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("rule_revision", Text, nullable=False),
+    Column("last_flush_at", DateTime(timezone=True), nullable=False),
+    Column("last_seen_at", DateTime(timezone=True), nullable=False),
+    Column("stopped_at", DateTime(timezone=True)),
+)
+
 acs_evidence_gap = Table(
     "acs_evidence_gap",
     ACS_METADATA,
@@ -343,6 +376,9 @@ acs_evidence_gap = Table(
     Column("window_starts_at", DateTime(timezone=True), nullable=False),
     Column("window_ends_at", DateTime(timezone=True)),
     Column("alarm_at", DateTime(timezone=True), nullable=False),
+    Column("writer_session_id", Text, ForeignKey("acs_writer_session.id", name="acs_evidence_gap_writer_session_fkey")),
+    Column("missed_count", BigInteger),
+    Column("metric_sent_at", DateTime(timezone=True)),
 )
 
 acs_registry_revision = Table(
@@ -352,4 +388,141 @@ acs_registry_revision = Table(
     Column("synced_at", DateTime(timezone=True), nullable=False),
     CheckConstraint("revision >= 1", name="acs_registry_revision_at_least_one"),
     Index("acs_registry_revision_single_row", text("(true)"), unique=True),
+)
+
+ACS_HISTORY_TABLES: Final = (
+    acs_mode,
+    acs_project,
+    acs_subject,
+    acs_member,
+    acs_object,
+    acs_grant,
+    acs_assignment,
+    acs_override,
+    acs_role,
+    acs_role_permission,
+    acs_permission,
+    acs_operation,
+    acs_type_rule,
+    acs_system_authority,
+)
+
+for _history_table in ACS_HISTORY_TABLES:
+    _history_table.append_column(Column("writer", ACS_WRITER))
+
+acs_history_event = Table(
+    "acs_history_event",
+    ACS_METADATA,
+    Column("event_id", Text, primary_key=True, server_default=text(_RANDOM_UUID_TEXT)),
+    Column("event_type", Text, nullable=False),
+    Column("table_name", Text),
+    Column("row_key", Text),
+    Column("occurred_at", DateTime(timezone=True), nullable=False),
+    Column("xact_id", TransactionId, nullable=False),
+    Column("actor_id", Text),
+    Column("subject_id", Text),
+    Column("correlation_id", Text),
+    Column("channel", Text),
+    Column("reason_id", Text),
+    Column("origin", Text),
+    Column("epoch", BigInteger),
+    Column("previous_image", JSONB),
+    Column("new_image", JSONB),
+    Column("detail", JSONB),
+    Index(
+        "acs_history_event_share_link_row_key",
+        "row_key",
+        unique=True,
+        postgresql_where=text("event_type = 'share_link.invalidated'"),
+    ),
+    Index("acs_history_event_xact_id", "xact_id"),
+)
+
+acs_history_digest = Table(
+    "acs_history_digest",
+    ACS_METADATA,
+    Column("digest_id", BigInteger, Identity(always=True), primary_key=True),
+    Column("chain", Text, nullable=False),
+    Column("snapshot", PgSnapshot, nullable=False),
+    Column("previous_digest", Text, nullable=False),
+    Column("digest", Text, nullable=False),
+    Column("row_count", BigInteger, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("clock_timestamp()")),
+    UniqueConstraint("chain", "previous_digest", name="acs_history_digest_chain_previous_digest_key"),
+)
+
+acs_history_staging = Table(
+    "acs_history_staging",
+    ACS_METADATA,
+    Column("staging_id", Text, primary_key=True, server_default=text(_RANDOM_UUID_TEXT)),
+    Column("event_type", Text, nullable=False),
+    Column("row_key", Text),
+    Column("detail", JSONB),
+)
+
+
+def _event_columns() -> list[Column]:
+    return [
+        Column("event_id", Text, nullable=False),
+        Column("event_type", Text, nullable=False),
+        Column("occurred_at", DateTime(timezone=True), nullable=False),
+        Column("caller_id", Text),
+        Column("subject_id", Text),
+        Column("subject_type", Text),
+        Column("channel", Text),
+        Column("correlation_id", Text),
+        Column("object_type", Text),
+        Column("operation", Text),
+        Column("permission", Text),
+        Column("object_id", Text),
+        Column("project_key", Text),
+        Column("mode", Text),
+        Column("epoch", BigInteger),
+        Column("rule_revision", Text),
+        Column("xact_id", TransactionId),
+        Column("snapshot", PgSnapshot),
+        Column("legacy_verdict", Text),
+        Column("native_verdict", Text),
+        Column("difference_class", Text),
+        Column("credential_source", Text),
+        Column("cause", Text),
+        Column("writer_xact_id", TransactionId, nullable=False, server_default=text("pg_current_xact_id()")),
+    ]
+
+
+acs_decision_event = Table(
+    "acs_decision_event",
+    ACS_METADATA,
+    *_event_columns(),
+    Column("known_difference_id", Text),
+    Column("provenance", JSONB(none_as_null=True)),
+    Column("legacy_input_loaded_at", JSONB(none_as_null=True)),
+    Column("list_filters", JSONB(none_as_null=True)),
+    Column("compared_number", Integer),
+    Column("container_id", Text),
+    PrimaryKeyConstraint("occurred_at", "event_id", name="acs_decision_event_pkey"),
+    Index("acs_decision_event_writer_xact_id", "writer_xact_id"),
+    postgresql_partition_by="RANGE (occurred_at)",
+)
+
+acs_delegated_use_event = Table(
+    "acs_delegated_use_event",
+    ACS_METADATA,
+    *_event_columns(),
+    Column("execution_type", Text),
+    Column("execution_id", Text),
+    Column("dependency_type", Text),
+    Column("dependency_id", Text),
+    Column("row_scope", Text),
+    Column("custody", Text),
+    Column("represented_identity_id", Text),
+    Column("actor_id", Text),
+    Column("principal_type", Text),
+    Column("credential_owner_id", Text),
+    Column("system_authority", Text),
+    Column("delegation_source", Text),
+    Column("propagated_attributes", JSONB(none_as_null=True)),
+    PrimaryKeyConstraint("occurred_at", "event_id", name="acs_delegated_use_event_pkey"),
+    Index("acs_delegated_use_event_writer_xact_id", "writer_xact_id"),
+    postgresql_partition_by="RANGE (occurred_at)",
 )

@@ -1345,8 +1345,9 @@ class Config(BaseSettings):
     ACTIVE_PROJECT_BUDGET_RESTORE_SCHEDULE: str = "0 1 * * *"  # Cron schedule (UTC) — daily 1 AM
 
     # Access Control System
-    ACS_REGISTRY_WAIT_SECONDS: int = Field(default=600, ge=1)
     ACS_LIST_STATEMENT_TIMEOUT_MS: int = Field(default=2000, ge=1)
+    ACS_DECISION_LOG_QUEUE_LIMIT: int = Field(default=10000, ge=1)
+    ACS_HISTORY_DIGEST_INTERVAL_MINUTES: int = Field(default=60, ge=1)
 
     # Stale Datasource Detection Configuration
     STALE_DATASOURCE_ENABLED: bool = False  # Enables nightly stale datasource detection job

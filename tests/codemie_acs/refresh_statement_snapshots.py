@@ -25,14 +25,16 @@ from statement_snapshots import (
     expected_golden,
     expected_manifest,
     manifest_text,
+    revision_of,
     snapshot_file_text,
 )
+from statement_texts import statement_texts
 
 from codemie_acs.service import rule_revision
 
 
 def refresh(directory: Path = SNAPSHOT_DIR) -> None:
-    texts = rule_revision.statement_texts()
+    texts = statement_texts()
     golden = expected_golden(texts)
     directory.mkdir(parents=True, exist_ok=True)
     for path in directory.glob("*.sql"):
@@ -41,6 +43,8 @@ def refresh(directory: Path = SNAPSHOT_DIR) -> None:
     for key, sql in golden.items():
         (directory / f"{key}.sql").write_text(snapshot_file_text(sql))
     (directory / MANIFEST_PATH.name).write_text(manifest_text(expected_manifest(texts)))
+    revision_path = Path(rule_revision.__file__)
+    revision_path.write_text(revision_path.read_text().replace(rule_revision.RULE_REVISION, revision_of(texts)))
 
 
 def main(arguments: Sequence[str] | None = None) -> None:
@@ -50,7 +54,7 @@ def main(arguments: Sequence[str] | None = None) -> None:
     if options.dump is None:
         refresh()
         return
-    texts = rule_revision.statement_texts()
+    texts = statement_texts()
     if options.dump not in texts:
         parser.error(f"no statement {options.dump}")
     sys.stdout.write(f"{texts[options.dump]}\n")

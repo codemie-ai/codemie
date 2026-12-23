@@ -17,7 +17,6 @@
 import asyncio
 import platform
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, UTC
 from typing import TYPE_CHECKING, Any, Dict, Optional
 from collections.abc import Callable
@@ -33,6 +32,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from codemie.configs import logger, config
 from codemie.configs.llm_provider_availability import core_availability
 from codemie.core.constants import CodeIndexType
+from codemie.core.thread_context import ContextExecutor
 from codemie.triggers.bindings import cron_project_guard as project_guard
 from codemie.triggers.bindings.cron_helpers import normalize_day_of_week
 from codemie.triggers.bindings.cron_stagger import RESOURCE_TYPE_DATASOURCE, stagger_cron
@@ -379,14 +379,18 @@ class Cron:
         self._resuming_ids: set[str] = set()
         self._resuming_lock = threading.Lock()
         self._manual_run_tasks: set[asyncio.Task] = set()
-        self._watchdog_executor = ThreadPoolExecutor(max_workers=5, thread_name_prefix="stale-watchdog")
+        self._watchdog_executor = ContextExecutor(max_workers=5, thread_name_prefix="stale-watchdog", keep_time=False)
         # APScheduler listeners run on the event loop thread, so the DB insert is handed off.
-        self._dropped_run_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dropped-run-recorder")
+        self._dropped_run_executor = ContextExecutor(
+            max_workers=1, thread_name_prefix="dropped-run-recorder", keep_time=False
+        )
         self._manual_run_executor = self.__new_manual_run_executor()
 
     @staticmethod
-    def __new_manual_run_executor() -> ThreadPoolExecutor:
-        return ThreadPoolExecutor(max_workers=config.CRON_SCHEDULER_MAX_WORKERS, thread_name_prefix="manual-run")
+    def __new_manual_run_executor() -> ContextExecutor:
+        return ContextExecutor(
+            max_workers=config.CRON_SCHEDULER_MAX_WORKERS, thread_name_prefix="manual-run", keep_time=True
+        )
 
     async def start_async(self):
         """Start the trigger engine asynchronously"""

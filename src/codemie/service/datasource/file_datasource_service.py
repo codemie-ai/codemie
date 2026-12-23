@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 from elasticsearch.exceptions import NotFoundError
@@ -27,6 +26,7 @@ from fastapi import UploadFile, status
 from codemie.configs import config, logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application, CreatedByUser
+from codemie.core.thread_context import ContextExecutor
 from codemie.datasource.file.file_datasource_processor import FILE_PATH_DATA_NT
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.rest_api.models.guardrail import GuardrailAssignmentItem
@@ -350,7 +350,7 @@ class FileDatasourceService:
             raise unsupported_entries_error(offenders)
 
         max_workers = min(config.FILE_DATASOURCE_UPLOAD_MAX_WORKERS, len(files))
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        with ContextExecutor(max_workers=max_workers, keep_time=True) as executor:
             results = list(
                 executor.map(
                     lambda file: FileDatasourceService._process_upload_file(file, user_id, file_repo),

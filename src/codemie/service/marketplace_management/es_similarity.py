@@ -22,13 +22,13 @@ Mirrors the pattern from toolkit_lookup_service._setup_elasticsearch_index:
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from dataclasses import dataclass
 
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.core.dependecies import get_elasticsearch
+from codemie.core.thread_context import ContextExecutor
 from codemie.service.llm_service.llm_service import llm_service
 
 
@@ -187,7 +187,7 @@ class MarketplaceAssistantsIndex:
         without waiting. The circuit breaker is what keeps that to at most one
         stranded thread per degraded period instead of one per record.
         """
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mm-es-knn")
+        executor = ContextExecutor(max_workers=1, thread_name_prefix="mm-es-knn", keep_time=False)
         future = executor.submit(store.similarity_search_with_score, query_text, k=fetch_k)
         try:
             return future.result(timeout=ES_SIMILARITY_TIMEOUT_SECONDS)
@@ -288,7 +288,7 @@ class MarketplaceAssistantsIndex:
         without waiting. Batching is what keeps that to one abandoned thread per
         chunk instead of one per record.
         """
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mm-es-knn")
+        executor = ContextExecutor(max_workers=1, thread_name_prefix="mm-es-knn", keep_time=False)
         future = executor.submit(fn)
         try:
             return future.result(timeout=budget), None

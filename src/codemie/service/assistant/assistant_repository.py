@@ -32,7 +32,7 @@ from codemie.service.assistant.list_access import assistant_created_by_condition
 from codemie.service.filter.compose_filter_functions import multi_field_priority
 from codemie.service.filter.filter_services import AssistantFilter
 from codemie.service.mcp.link_predicate import count_assets_using_config
-from codemie_acs.api import ListAccess, PageWindow, list_count, list_page, list_page_rows, page_user_abilities
+from codemie_acs.api import ListAccess, PageWindow, page_user_abilities, read_page
 
 
 class AssistantScope(str, Enum):
@@ -180,21 +180,13 @@ class AssistantRepository:
         """
         if access is None:
             access = default_list_access(user)
-        order = self._sort_order(scope, sort_by, sort_order, group_by_is_global)
+        order = [
+            *self._search_order(scope, filters, sort_by),
+            *self._sort_order(scope, sort_by, sort_order, group_by_is_global),
+        ]
+        queries = self._scoped_queries(user, scope, filters, apply_scope, access)
         with Session(Assistant.get_engine()) as session:
-            queries = [
-                self._sorted_query(query, sort_by, order)
-                for query in self._scoped_queries(user, scope, filters, apply_scope, access)
-            ]
-
-            with access.hook(session):
-                total = session.exec(list_count(queries, Assistant), params=access.params).one()
-
-            full_order = (*self._search_order(scope, filters, sort_by), *order)
-            page_query = list_page(queries, full_order, Assistant, PageWindow(page, per_page), access)
-            with access.hook(session):
-                result = session.exec(page_query, params=access.params).all()
-            rows = list_page_rows(result, access)
+            total, rows = read_page(session, queries, Assistant, PageWindow(order, page, per_page), access)
 
         pages = math.ceil(total / per_page)
 
@@ -238,26 +230,15 @@ class AssistantRepository:
             return self._apply_custom_filters(query, user, scope, filters, access)
         return query
 
-    def _sorted_query(self, query: Select, sort_by: AssistantSortBy | None, order: list[ColumnElement]) -> Select:
-        # EPMCDME-13980: The multi-field wildcard search filter injects an ORDER BY
-        # priority_case (title matches before description matches). Explicit metric
-        # sorts (likes/dislikes/usage) must apply to the full result set, so clear
-        # the filter's ordering. For sort_by=NAME we keep the priority CASE so name
-        # ordering happens within each priority group (title matches A→Z, then
-        # description-only matches A→Z). No sort_by → priority ordering preserved.
-        if not self._keeps_search_order(sort_by):
-            query = query.order_by(None)
-        return query.order_by(*order)
-
     @staticmethod
-    def _keeps_search_order(sort_by: AssistantSortBy | None) -> bool:
-        return sort_by is None or sort_by == AssistantSortBy.NAME
-
     def _search_order(
-        self, scope: AssistantScope, filters: dict[str, Any] | None, sort_by: AssistantSortBy | None
+        scope: AssistantScope, filters: dict[str, Any] | None, sort_by: AssistantSortBy | None
     ) -> list[ColumnElement]:
+        # EPMCDME-13980: a search puts title matches before description matches, and a sort by name orders
+        # each of the two groups. An explicit metric sort (likes/dislikes/usage) applies to the full result set.
         search = (filters or {}).get("search")
-        if not search or scope == AssistantScope.PROJECT_WITH_MARKETPLACE or not self._keeps_search_order(sort_by):
+        keeps_priority = sort_by is None or sort_by == AssistantSortBy.NAME
+        if not search or scope == AssistantScope.PROJECT_WITH_MARKETPLACE or not keeps_priority:
             return []
         return [multi_field_priority(Assistant, AssistantFilter.sql_field_name("search"), search)]
 

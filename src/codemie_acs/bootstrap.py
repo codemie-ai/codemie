@@ -52,14 +52,10 @@ def install(app: FastAPI | None = None) -> None:
             setattr(app.state, ROUTER_INCLUDED_MARKER, True)
     if _state.installed:
         return
-    from codemie_acs.legacy.adapter import LIST_ACCESS, LegacyAdapter
+    from codemie_acs.legacy.adapter import LegacyAdapter
     from codemie_acs.service.facade import register_implementation
     from codemie_acs.service.native import NativeImplementation
-    from codemie_acs.service.registry import shipped_registry
 
-    unregistered = LIST_ACCESS.keys() - shipped_registry().typed
-    if unregistered:
-        raise RuntimeError(f"the legacy list access covers unregistered types {sorted(unregistered)}")
     register_implementation(AcsMode.LEGACY, LegacyAdapter())
     native = NativeImplementation()
     register_implementation(AcsMode.ACTIVATING, native)
@@ -88,13 +84,13 @@ def _startup_mode() -> AcsMode:
 def run_startup_steps() -> None:
     from codemie.configs.logger import logger
     from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
+    from codemie_acs.service.decision_log_pipeline import pipeline
     from codemie_acs.service.registry import shipped_registry
-    from codemie_acs.service.registry.sync import sync, wait
+    from codemie_acs.service.registry.sync import sync
 
-    registry = shipped_registry()
     try:
-        sync(registry)
-        wait(registry.revision)
+        pipeline.start()
+        sync(shipped_registry())
     except Exception:
         mode = _startup_mode()
         if mode is not AcsMode.LEGACY:

@@ -17,6 +17,7 @@
 import os
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import text
@@ -71,14 +72,15 @@ def captured_engine(monkeypatch, module):
 
 
 def test_hosted_engine_uses_core_database_and_schema_with_its_own_capped_pool(monkeypatch):
-    core = captured_engine(monkeypatch, postgres)
+    calls = captured_engine(monkeypatch, postgres)
+    monkeypatch.setattr(postgres, "_register_audit_listeners", MagicMock())
+    monkeypatch.setattr(postgres.atexit, "register", MagicMock())
     monkeypatch.setattr(PostgresClient, "_async_engines", {})
+    monkeypatch.setattr(PostgresClient, "_dedicated_async_engines", {})
     PostgresClient.get_async_engine()
-    hosted = captured_engine(monkeypatch, runtime)
-    monkeypatch.setattr(runtime, "_ENGINES", {})
     engine = runtime.hosted_engine()
     assert runtime.hosted_engine() is engine, "One hosted engine per process"
-    (core_url, core_options), (hosted_url, hosted_options) = core[0], hosted[0]
+    (core_url, core_options), (hosted_url, hosted_options) = calls[0], calls[1]
     assert hosted_url == core_url
     assert hosted_options["connect_args"] == core_options["connect_args"]
     assert hosted_options["pool_pre_ping"] is True and hosted_options["max_overflow"] == 0
@@ -86,12 +88,14 @@ def test_hosted_engine_uses_core_database_and_schema_with_its_own_capped_pool(mo
     assert hosted_options["pool_timeout"] == runtime.DB_POOL_TIMEOUT_SECONDS == 2.0
     sample = {"value": [1, "two"]}
     assert hosted_options["json_serializer"](sample) == core_options["json_serializer"](sample)
-    assert len(hosted) == 1
+    assert len(calls) == 2
 
 
 def test_hosted_engine_hides_bound_parameters_so_a_failed_statement_cannot_print_a_token(monkeypatch):
-    hosted = captured_engine(monkeypatch, runtime)
-    monkeypatch.setattr(runtime, "_ENGINES", {})
+    hosted = captured_engine(monkeypatch, postgres)
+    monkeypatch.setattr(postgres, "_register_audit_listeners", MagicMock())
+    monkeypatch.setattr(postgres.atexit, "register", MagicMock())
+    monkeypatch.setattr(PostgresClient, "_dedicated_async_engines", {})
     runtime.hosted_engine()
     assert hosted[0][1]["hide_parameters"] is True
 
@@ -152,11 +156,11 @@ async def test_close_disposes_the_hosted_engine(monkeypatch):
         async def dispose(self):
             disposed.append(True)
 
-    monkeypatch.setattr(runtime, "_ENGINES", {os.getpid(): Engine()})
+    monkeypatch.setattr(PostgresClient, "_dedicated_async_engines", {"hosted_applications": {os.getpid(): Engine()}})
     instance = object.__new__(HostedApplicationsRuntime)
     instance.tasks, instance.ready, instance.settings = [], True, SimpleNamespace(enabled=False)
     await instance.close()
-    assert disposed == [True] and os.getpid() not in runtime._ENGINES
+    assert disposed == [True] and os.getpid() not in PostgresClient._dedicated_async_engines["hosted_applications"]
 
 
 @pytest.mark.asyncio

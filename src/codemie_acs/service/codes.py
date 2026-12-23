@@ -30,6 +30,10 @@ ACCESS_DENIED_HELP = (
     "Please ensure you have the correct role or permissions assigned to your account. "
     "If you believe this is an error, contact your system administrator."
 )
+READ_ONLY_MODE_MESSAGE = "Access control is read-only in the current mode."
+READ_ONLY_MODE_HELP = "Native access changes are accepted after activation."
+MODE_CHANGED_MESSAGE = "Access settings changed. Your change wasn't saved."
+MODE_CHANGED_HELP = "Reload and try again."
 
 
 class AcsCode(StrEnum):

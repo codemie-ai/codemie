@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from functools import cache
 
 from codemie.configs import config, logger
+from codemie.core.thread_context import ContextTimer
 from codemie_tools.data_management.code_executor.runtime_sdk.codemie_runtime_sdk import CODE_DEADLINE_EXCEEDED
 from codemie_tools.data_management.code_executor.tool_call_protocol import (
     ToolCallRefused,
@@ -162,7 +163,7 @@ class ToolRunGate:
                 timer.cancel()
             self._release_once(released)
 
-    def _start_hold_timer(self, released: threading.Event) -> threading.Timer | None:
+    def _start_hold_timer(self, released: threading.Event) -> ContextTimer | None:
         if self._max_hold_seconds is None:
             return None
 
@@ -175,7 +176,7 @@ class ToolRunGate:
                     self._limit,
                 )
 
-        timer = threading.Timer(self._max_hold_seconds, give_back)
+        timer = ContextTimer(self._max_hold_seconds, give_back, keep_time=False)
         timer.daemon = True
         timer.start()
         return timer

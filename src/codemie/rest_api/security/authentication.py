@@ -17,7 +17,6 @@ import hmac as _hmac
 import secrets
 import time
 import uuid as _uuid
-from typing import TYPE_CHECKING
 
 from fastapi import Depends, Request, status
 from fastapi.security import APIKeyHeader
@@ -34,9 +33,7 @@ from codemie.rest_api.security.user_context import (
     set_current_client_access_token,
 )
 from codemie.rest_api.security.idp.factory import IdpFactory  # EPMCDME-10160
-
-if TYPE_CHECKING:
-    from codemie_acs.api import AcsChannel
+from codemie_acs.context_api import AcsChannel, attach_request_context
 
 BEARER_AUTHORIZATION_HEADER = "Authorization"
 
@@ -107,7 +104,7 @@ def finish_authentication(
     user: User,
     *,
     caller: User | None = None,
-    channel: "AcsChannel | None" = None,
+    channel: AcsChannel | None = None,
 ) -> User:
     request.state.user = user
     set_current_user(user)
@@ -118,7 +115,6 @@ def finish_authentication(
 
     from codemie.configs.logger import set_logging_info
     from codemie.service.llm.model_access_context import set_scope_user
-    from codemie_acs.api import attach_request_context
 
     correlation_id = getattr(request.state, "uuid", None)
     set_logging_info(
@@ -158,8 +154,6 @@ async def authenticate(
         ExtendedHTTPException: On authentication failure
     """
     try:
-        from codemie_acs.api import AcsChannel
-
         caller: User | None = None
         channel: AcsChannel | None = None
         if bind_key is not None:

@@ -37,8 +37,8 @@ class ThoughtConsumer:
         self.cache = {}
         self._persisted_ids: set[str] = set()
         # Capture the active OTel context from the calling thread so that consume(),
-        # which runs in a bare threading.Thread with no inherited contextvars, can
-        # attach it and make DB write spans children of the workflow.execute span.
+        # which runs in a background thread, can attach it and make DB write spans
+        # children of the workflow.execute span.
         self._otel_context = get_otel_context_for_thread()
 
     def consume(self):

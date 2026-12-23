@@ -32,14 +32,12 @@ from codemie.rest_api.routers.utils import raise_assistant_not_found, raise_assi
 from codemie.rest_api.security.authentication import authenticate, finish_authentication
 from codemie.rest_api.security.user import User
 from codemie_acs import bootstrap
-from codemie_acs.rest_api import security
+from codemie_acs.rest_api import security, streams
 from codemie_acs.rest_api.schemas import AcsMode
 from codemie_acs.service import facade
 from codemie_acs.service.context import get_request_context, reset_request_context, set_request_context
 from codemie_acs.service.decision import ListAccess, Target
 from tests.codemie_acs.capture import mode_reads, set_mode, statements
-from tests.codemie_acs.login import load_user
-from tests.codemie_acs.seed import seed
 
 STREAM_ROUTE = "/acs-stream/{assistant_id}"
 WRAPPED_STREAM_ROUTE = "/acs-wrapped-stream/{assistant_id}"
@@ -54,22 +52,12 @@ PLAIN_FORM = security.Authorized(*FORM_ARGUMENTS)
 LIST_FORM = security.Visible(Assistant, "assistant.list")
 
 
-class _FlaglessForm(security.AcsForm):
+class _FlaglessForm(streams.AcsForm):
     def __call__(self, _user: Annotated[User, Depends(authenticate)]) -> None:
         return None
 
 
 FLAGLESS_FORM = _FlaglessForm()
-
-
-@pytest.fixture
-def seeded(sync_engine):
-    return seed(sync_engine)
-
-
-@pytest.fixture
-def owner(seeded) -> User:
-    return load_user(seeded.users["O"])
 
 
 @pytest.fixture
@@ -165,7 +153,7 @@ def test_a_flagged_form_under_a_wrapper_dependency_reads_the_current_mode_at_eac
     with statements() as executed:
         response = client.get(WRAPPED_STREAM_ROUTE.format(assistant_id=seeded.assistant_id("P")))
 
-    assert security.route_streams(_route(client.app, WRAPPED_STREAM_ROUTE)) is True
+    assert streams.route_streams(_route(client.app, WRAPPED_STREAM_ROUTE)) is True
     assert response.status_code == 200
     assert response.content == b"done"
     assert seen.endpoint_time_parts == [None]
@@ -256,8 +244,8 @@ def test_the_scan_result_stays_on_the_route(owner, sync_engine):
     stream_route = _route(test_app, STREAM_ROUTE)
     plain_route = _route(test_app, PLAIN_ROUTE)
 
-    assert security.route_streams(stream_route) is True
-    assert security.route_streams(plain_route) is False
+    assert streams.route_streams(stream_route) is True
+    assert streams.route_streams(plain_route) is False
     stream_route.dependant = None
 
-    assert security.route_streams(stream_route) is True
+    assert streams.route_streams(stream_route) is True

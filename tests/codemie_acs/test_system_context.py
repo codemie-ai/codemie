@@ -66,7 +66,7 @@ def test_an_unknown_system_label_raises_an_acs_error_and_sets_no_context():
 def test_sync_writes_under_the_registry_sync_context_and_restores_the_previous_one(sync_engine):
     seen = []
 
-    def write(connection, registry):
+    def write(*_args):
         seen.append(get_request_context())
 
     with patch("codemie_acs.service.registry.sync._write", write):

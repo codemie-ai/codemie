@@ -23,10 +23,8 @@ was created, what was not, and how to finish. Any failure falls back to a text b
 the same facts, so the report never hides the original error.
 """
 
-import contextvars
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
@@ -38,6 +36,7 @@ from codemie.agents.langgraph_event_adapter import get_truncation_indicator
 from codemie.configs import logger
 from codemie.core.constants import SUPERVISOR_HANDOFF_TOOL_PREFIX
 from codemie.core.exceptions import TokenLimitExceededException
+from codemie.core.thread_context import ContextExecutor
 
 # The request carries the content to create (EPMCDME-16835: a ~12 KB Story plus ~11 KB sub-tasks), so the cap is
 # sized for that; a longer request keeps its head and its tail
@@ -426,10 +425,9 @@ def _report_model(llm_provider: Callable[[], BaseChatModel], timeout_seconds: fl
 
 def _invoke_with_timeout(llm_provider: Callable[[], BaseChatModel], messages: list, timeout_seconds: float) -> Any:
     """Run the report call on a worker thread so a slow proxy cannot hold back the error message."""
-    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="truncation-report")
-    context = contextvars.copy_context()
+    executor = ContextExecutor(max_workers=1, thread_name_prefix="truncation-report", keep_time=False)
     try:
-        future = executor.submit(context.run, lambda: _report_model(llm_provider, timeout_seconds).invoke(messages))
+        future = executor.submit(lambda: _report_model(llm_provider, timeout_seconds).invoke(messages))
         return future.result(timeout=timeout_seconds)
     finally:
         executor.shutdown(wait=False, cancel_futures=True)

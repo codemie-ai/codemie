@@ -25,10 +25,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import threading
 import time
 from collections.abc import Callable
 
+from codemie.core.thread_context import ContextThread
 from codemie.repository.cli_analytics.ports import CatchUpCatalog, ModelRates, RatesFor, ScheduledJob
 from codemie.repository.cli_analytics.postgres.engine import AnalyticsPgEngine, job_scope
 from codemie.repository.cli_analytics.postgres.maintenance import PartitionMaintainer, RetentionPolicy
@@ -75,7 +75,7 @@ async def _run_in_daemon_thread(fn: Callable[[], None], name: str) -> None:
             with contextlib.suppress(RuntimeError):  # the loop has closed: nobody is waiting
                 loop.call_soon_threadsafe(_settle, done, error)
 
-    threading.Thread(target=run, name=name, daemon=True).start()
+    ContextThread(target=run, name=name, daemon=True, keep_time=True).start()
     await done
 
 

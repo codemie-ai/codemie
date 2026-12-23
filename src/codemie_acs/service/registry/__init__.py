@@ -15,19 +15,18 @@
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable, Mapping
-from types import MappingProxyType
+from collections.abc import Callable
 from typing import Any
 
 from codemie_acs.service.registry.entries import (
     FieldProjection,
+    OperationEntry,
     OperationKey,
     OwnedClassEntry,
     Registry,
     SystemAuthorityEntry,
     TypeRuleEntry,
 )
-from codemie_acs.service.registry.field_rules import field_update_operation
 from codemie_acs.service.registry.operations import ADMIN_LIST_TYPES, NAMED_OPERATIONS
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
 from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, TargetKind, Verb
@@ -51,14 +50,6 @@ def shipped_cache[**P, R](function: Callable[P, R]) -> Callable[P, R]:
     return read
 
 
-@shipped_cache
-def _operation_classes() -> Mapping[OperationKey, PermissionClass]:
-    registry = shipped_registry()
-    return MappingProxyType(
-        {entry.key: registry.permission_classes[entry.permission_code] for entry in registry.operations}
-    )
-
-
 def operation_verb(target_type: ObjectType, name: str) -> OperationVerb | None:
     return shipped_registry().typed_operation_verbs.get(OperationKey(name, target_type))
 
@@ -75,8 +66,15 @@ def named_operation(code: str) -> str | None:
     return NAMED_OPERATIONS.get(code)
 
 
+def operation_entry(name: str, target_type: ObjectType | None) -> OperationEntry | None:
+    entries = shipped_registry().operation_by_key
+    return entries.get(OperationKey(name, target_type)) or entries.get(OperationKey(name, None))
+
+
 def operation_class(name: str, target_type: ObjectType | None) -> PermissionClass | None:
-    return _operation_classes().get(OperationKey(name, target_type))
+    registry = shipped_registry()
+    entry = registry.operation_by_key.get(OperationKey(name, target_type))
+    return None if entry is None else registry.permission_classes[entry.permission_code]
 
 
 def is_anonymous_permission(code: str) -> bool:
@@ -84,14 +82,11 @@ def is_anonymous_permission(code: str) -> bool:
 
 
 def system_authority(label: str) -> SystemAuthorityEntry | None:
-    return next((entry for entry in shipped_registry().system_authorities if entry.label == label), None)
+    return shipped_registry().system_authority_by_label.get(label)
 
 
-@shipped_cache
 def role_permission_codes(role_code: str) -> frozenset[str]:
-    return frozenset(
-        entry.permission_code for entry in shipped_registry().role_permissions if entry.role_code == role_code
-    )
+    return shipped_registry().role_permission_codes.get(role_code, frozenset())
 
 
 def context_target(name: str) -> TargetKind | None:
@@ -112,17 +107,12 @@ def object_operation_verb(target_type: ObjectType, name: str) -> OperationVerb |
     return shipped_registry().object_operation_verbs.get(OperationKey(name, target_type))
 
 
-@shipped_cache
 def object_operation_names(target_type: ObjectType) -> tuple[str, ...]:
-    return tuple(sorted(key.name for key in shipped_registry().object_operation_verbs if key.type is target_type))
+    return shipped_registry().object_operation_names[target_type]
 
 
-@shipped_cache
 def field_updates(target_type: ObjectType) -> tuple[tuple[FieldProjection, str], ...]:
-    projections = sorted(
-        (entry for entry in shipped_registry().projections if entry.type is target_type), key=lambda entry: entry.field
-    )
-    return tuple((entry, field_update_operation(shipped_registry().operations, entry)) for entry in projections)
+    return shipped_registry().field_updates[target_type]
 
 
 def granted_verb(verb: OperationVerb) -> Verb:

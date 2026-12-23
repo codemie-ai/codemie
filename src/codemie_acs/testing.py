@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+import json
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, override
@@ -29,11 +30,11 @@ from codemie.rest_api.security.authentication import finish_authentication
 from codemie.rest_api.security.user import User
 from codemie_acs.legacy.adapter import LIST_ACCESS
 from codemie_acs.repository.relation import rule_literal
-from codemie_acs.repository.row_values import json_object_expression
 from codemie_acs.rest_api.schemas import AcsMode
 from codemie_acs.service import facade, statements
 from codemie_acs.service.context import AcsContext, AcsTime, make_context
 from codemie_acs.service.decision import (
+    ContextVerdict,
     NO_HOOK,
     AcsVerbs,
     Governed,
@@ -52,7 +53,7 @@ from codemie_acs.service.errors import NoCheckError
 from codemie_acs.service.mode import ACTIVATED_MODES
 from codemie_acs.service.registry import ADMIN_LIST_TYPES, operation_allowed, operation_verb, shipped_registry
 from codemie_acs.service.registry.entries import OwnedClassEntry
-from codemie_acs.vocabulary import FieldAccess, ObjectType, Verb
+from codemie_acs.vocabulary import ObjectType, Verb
 
 DIRECT_CALL_SITE = "direct call"
 SEAM_EPOCH = 1
@@ -71,6 +72,10 @@ def seam_time(mode: AcsMode, after_revert: bool) -> AcsTime:
 
 def _constant(value: bool) -> ColumnElement[bool]:
     return true() if value else false()
+
+
+def _json_column(values: Mapping[str, Any]) -> ColumnElement:
+    return cast(literal_column(f"'{json.dumps(dict(values))}'", Text), postgresql.JSONB)
 
 
 def _filter_only_access(allowed: bool) -> ListAccess:
@@ -115,8 +120,8 @@ class AcsSeam(facade.Seam):
         return ObjectVerdict(object=kept, found=True, verbs=self._verbs(), allowed=allowed)
 
     @override
-    def check_context(self, context: AcsContext, operation: str, project_name: str | None) -> bool:
-        return self.verdict
+    def check_context(self, context: AcsContext, operation: str, project_name: str | None) -> ContextVerdict:
+        return ContextVerdict(self.verdict)
 
     @override
     def held_permissions(self, context: AcsContext, project_name: str | None) -> HeldPermissions:
@@ -182,13 +187,11 @@ class AcsSeam(facade.Seam):
 
     def _operations_column(self, target_type: ObjectType) -> ColumnElement:
         row = row_verbs(target_type, self._verbs())
-        return json_object_expression([(name, _constant(allowed)) for name, allowed in row.operations.items()])
+        return _json_column(row.operations)
 
     def _fields_column(self, target_type: ObjectType) -> ColumnElement:
         row = row_verbs(target_type, self._verbs())
-        return json_object_expression(
-            [(name, literal_column(f"'{FieldAccess(access).value}'", Text)) for name, access in row.fields.items()]
-        )
+        return _json_column(row.fields)
 
     def _verb_column(self) -> ColumnElement:
         held = self._verbs()

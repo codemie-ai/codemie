@@ -14,14 +14,9 @@
 
 from __future__ import annotations
 
-import dataclasses
-
 import pytest
 
-from codemie.configs import config
 from codemie_acs.service.registry.operations import operation_key
-from codemie_acs.service.registry.proxy_routes import lite_llm_proxy_routes, proxy_route_links
-from codemie_acs.service.registry.route_links import ROUTE_LINKS
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
 from codemie_acs.vocabulary import ObjectType
 
@@ -97,21 +92,6 @@ GUARDRAIL_TARGET_ROUTES = (
     ("PUT", "/v1/guardrails/{guardrail_id}/assignments"),
 )
 SCHEDULER_LIST_ROUTES = (("GET", "/v1/schedulers"), ("GET", "/v1/schedulers/filter-options"))
-PROXY_INVOKE = (("llm-proxy.invoke", None),)
-PROXY_ENDPOINTS_THE_ROUTER_TOLERATES = [
-    "not an endpoint",
-    {"methods": ["POST"]},
-    {"path": 7},
-    {"path": ["/v1/list-path"], "methods": ["POST"]},
-    {"path": "/v1/null-methods", "methods": None},
-    {"path": "/v1/text-methods", "methods": "POST"},
-    {"path": "/v1/number-method", "methods": [1]},
-    {"path": "/v1/chat/completions"},
-    {"path": "/v1/chat/completions", "methods": ["post"]},
-    {"path": "/v1/models", "methods": ["get"]},
-    {"path": "/v1/info", "methods": ["GET"]},
-    {"path": "v1/no-leading-slash", "methods": ["POST"]},
-]
 ASSISTANT_FIELDS = {
     "assistant.update.system-prompt",
     "assistant.update.model",
@@ -226,33 +206,6 @@ def test_vendor_unimport_links_delete_on_each_target_type_and_the_guardrail():
         ("data-source.delete", DS),
         ("guardrail.manage", None),
     }
-
-
-def test_each_configured_proxy_path_links_the_proxy_operation():
-    for key in lite_llm_proxy_routes(config):
-        assert LINKS[key] == {("llm-proxy.invoke", None)}
-
-
-def test_a_proxy_config_the_router_tolerates_still_builds_the_registry(monkeypatch):
-    monkeypatch.setattr(config, "LITE_LLM_PROXY_ENDPOINTS", PROXY_ENDPOINTS_THE_ROUTER_TOLERATES)
-
-    registry = dataclasses.replace(
-        SHIPPED_REGISTRY, route_links=(*ROUTE_LINKS, *proxy_route_links(config, ROUTE_LINKS))
-    )
-
-    assert [(link.method, link.path) for link in registry.route_links if link.operations == PROXY_INVOKE] == [
-        ("POST", "/v1/chat/completions"),
-        ("GET", "/v1/models"),
-    ]
-
-
-def test_a_proxy_path_without_a_leading_slash_is_skipped_with_a_warning(monkeypatch, captured_logs):
-    monkeypatch.setattr(config, "LITE_LLM_PROXY_ENDPOINTS", [{"path": "v1/no-leading-slash", "methods": ["POST"]}])
-
-    assert lite_llm_proxy_routes(config) == ()
-    assert "acs_proxy_route_skipped: path='v1/no-leading-slash', cause=no leading slash, domain=acs" in [
-        record.message for record in captured_logs
-    ]
 
 
 def test_a_bare_name_of_several_types_names_the_types_to_choose_from():

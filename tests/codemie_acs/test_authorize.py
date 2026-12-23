@@ -22,8 +22,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from codemie.clients.postgres import get_session, transactional_session
-from codemie.core.models import Application
+from codemie.clients.postgres import transactional_session
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.settings import CredentialTypes, Settings, SettingType
@@ -48,11 +47,10 @@ from codemie_acs.service.decision import (
 )
 from codemie_acs.service.errors import AcsError, AcsNotFoundError
 from codemie_acs.service.mode import AcsMode
-from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.service.system_context import system_context
 from codemie_acs.vocabulary import Grade, ObjectType, PrincipalKind
 from tests.codemie_acs.acs_rows import (
+    ASSISTANT_ID,
     add_grant,
     add_lifetime,
     add_member,
@@ -60,8 +58,10 @@ from tests.codemie_acs.acs_rows import (
     add_project_name,
     add_subject,
     assign_permissions,
+    save_assistant,
 )
-from tests.codemie_acs.capture import Logged, mode_reads, set_mode, statements
+from tests.codemie_acs.capture import Logged, check_failure_records, mode_reads, set_mode, statements
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.legacy_rows import save_conversation
 from tests.codemie_acs.owned_classes import (
     GOVERNED_HOST_OPERATION,
@@ -88,12 +88,10 @@ from tests.codemie_acs.system_labels import (
 OWNER = "owner"
 HOLDER = "holder"
 ASSISTANT_OWNER = "assistant-owner"
-ASSISTANT_ID = "authorize-assistant"
 MISSING_ID = "no-such-id"
 PROJECT = "alpha"
 OTHER_PROJECT = "beta"
 GATE_SITE = "/v1/gate"
-SERVERS = [{"name": "first", "enabled": True, "use_custom_config": False, "mcp_config_id": None, "command": "npx"}]
 
 ASSISTANT_READ = "assistant.read"
 ASSISTANT_UPDATE = "assistant.update"
@@ -120,22 +118,6 @@ class World(NamedTuple):
     integration_id: str
 
 
-def _save_assistant() -> None:
-    with get_session() as session:
-        session.add(Application(id=PROJECT, name=PROJECT, display_name=PROJECT))
-        session.add(
-            Assistant(
-                id=ASSISTANT_ID,
-                name="authorize",
-                description="d",
-                system_prompt="p",
-                project=PROJECT,
-                mcp_servers=SERVERS,
-            )
-        )
-        session.commit()
-
-
 @pytest.fixture
 def owned(monkeypatch) -> None:
     declare_owned_classes(monkeypatch)
@@ -143,7 +125,7 @@ def owned(monkeypatch) -> None:
 
 @pytest.fixture
 def world(sync_engine, monkeypatch) -> World:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     set_mode(sync_engine, AcsMode.ENFORCE)
     declare_owned_classes(monkeypatch)
     for subject_id in (OWNER, HOLDER, ASSISTANT_OWNER):
@@ -152,7 +134,7 @@ def world(sync_engine, monkeypatch) -> World:
     other_project_key = add_lifetime(sync_engine, ())
     add_project_name(sync_engine, project_key, PROJECT)
     add_project_name(sync_engine, other_project_key, OTHER_PROJECT)
-    _save_assistant()
+    save_assistant(PROJECT)
     add_object(sync_engine, ObjectType.ASSISTANT, ASSISTANT_ID, ASSISTANT_OWNER, project_key)
     return World(
         sync_engine,
@@ -222,17 +204,13 @@ def _outcome(call: Callable[[], Any]) -> str:
     return ALLOWED
 
 
-def _check_failures(records: list[Logged]) -> list[Logged]:
-    return [record for record in records if record.message.startswith("acs_check_failed:")]
-
-
 def _authorize_site(operation: str) -> str:
     return f"authorize {operation} at {__name__}:"
 
 
 def _assert_one_check_failure(caught: pytest.ExceptionInfo, captured_logs: list[Logged], site: str) -> None:
     assert (caught.value.code, caught.value.message) == (500, "Access check failed")
-    failures = _check_failures(captured_logs)
+    failures = check_failure_records(captured_logs)
     assert len(failures) == 1
     assert f"site={site}" in failures[0].message
 
@@ -614,7 +592,7 @@ def test_a_failure_inside_the_check_is_the_acs_500_in_enforce(world, monkeypatch
         RAISING_CALLS[call](world)
 
     assert caught.value.code == 500
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
 
 
 @pytest.mark.parametrize("call", sorted(RAISING_CALLS))
@@ -625,7 +603,7 @@ def test_a_failure_inside_the_check_passes_through_in_legacy(world, monkeypatch,
     with pytest.raises(RuntimeError, match="check broke"):
         RAISING_CALLS[call](world)
 
-    assert _check_failures(captured_logs) == []
+    assert check_failure_records(captured_logs) == []
 
 
 def _first_service():
@@ -641,7 +619,7 @@ def test_the_acs_500_of_authorize_names_the_line_that_called_it(world, captured_
         with pytest.raises(AcsError):
             service()
 
-    first, second = (record.message for record in _check_failures(captured_logs))
+    first, second = (record.message for record in check_failure_records(captured_logs))
     assert f"site={_authorize_site(PLATFORM_OPERATION)}" in first
     assert "in _first_service," in first
     assert "in _second_service," in second

@@ -185,7 +185,7 @@ def _run_stream(workflow, generator_queue, producer_fn):
     synchronously (puts items on the queue before the generator loop runs),
     then drains the generator and returns all yielded lines.
     """
-    with patch("codemie.rest_api.routers.utils.ThreadPoolExecutor.submit") as mock_submit:
+    with patch("codemie.rest_api.routers.utils.ContextExecutor.submit") as mock_submit:
         mock_submit.side_effect = lambda func, *args, **kwargs: producer_fn()
         return list(_serve_workflow_stream(workflow, generator_queue, EXECUTION_ID))
 

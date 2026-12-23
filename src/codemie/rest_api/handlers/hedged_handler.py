@@ -33,6 +33,7 @@ from codemie.configs import logger
 from codemie.core.dependecies import set_disable_prompt_cache
 from codemie.core.errors import ErrorDetailLevel
 from codemie.core.models import AssistantChatRequest, BaseModelResponse
+from codemie.core.thread_context import ContextThread
 from codemie.core.otel_tracing import attach_otel_context, detach_otel_context, get_otel_context_for_thread
 from codemie.core.thread import HedgingCancellationReason, ThreadedGenerator, finalize_thoughts
 from codemie.enterprise.observability import get_observability_provider
@@ -125,7 +126,7 @@ class _HedgeRaceState:
     first_result_ready: threading.Event
     winner_lock: threading.Lock
     winner: list[str | None]
-    fast_path_thread: threading.Thread
+    fast_path_thread: ContextThread
 
 
 class HedgedAssistantHandler(StandardAssistantHandler):
@@ -539,10 +540,10 @@ class HedgedAssistantHandler(StandardAssistantHandler):
                         winner[0] = "agent"
                 first_result_ready.set()
 
-        fast_path_thread = threading.Thread(target=_fast_path_with_winner, daemon=True)
+        fast_path_thread = ContextThread(target=_fast_path_with_winner, daemon=True, keep_time=False)
         fast_path_thread.start()
 
-        agent_thread = threading.Thread(target=_agent_stream_with_winner, daemon=True)
+        agent_thread = ContextThread(target=_agent_stream_with_winner, daemon=True, keep_time=False)
         agent_thread.start()
 
         race = _HedgeRaceState(

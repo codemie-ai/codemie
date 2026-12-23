@@ -17,13 +17,13 @@ from __future__ import annotations
 import asyncio
 import sys
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException, MCPAuthenticationRequiredException
+from codemie.core.thread_context import ContextExecutor
 
 from ._common import (
     CallbackPageError,
@@ -237,8 +237,8 @@ def _run_coroutine_sync(coroutine: Any) -> Any:
         in_running_loop = False
 
     if in_running_loop:
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            return executor.submit(lambda: asyncio.run(coroutine)).result()
+        with ContextExecutor(max_workers=1, keep_time=True) as executor:
+            return executor.submit(asyncio.run, coroutine).result()
     return asyncio.run(coroutine)
 
 

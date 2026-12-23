@@ -40,11 +40,10 @@ from codemie_acs.service.registry.roles import (
     MAINTAINER,
     PROJECT_ADMIN,
 )
-from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.vocabulary import RolePermissionSource
 from tests.codemie_acs.acs_rows import add_assignment, add_lifetime, add_project_name, add_subject
-from tests.codemie_acs.capture import set_mode
+from tests.codemie_acs.capture import check_failure_records, set_mode
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.login import as_user
 
 PATH = "/v1/acs/capabilities"
@@ -156,7 +155,7 @@ def _translated_rows(sync_engine, rows: dict[str, list[str]]) -> None:
 
 
 def _enforce_world(sync_engine, stored: StoredUser, state: SettingsState) -> None:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     add_subject(sync_engine, USER_ID)
     for role in (BASELINE, DEFAULT_MEMBER, *stored.platform_roles()):
         add_assignment(sync_engine, USER_ID, role)
@@ -223,7 +222,7 @@ def _failing_statement(monkeypatch) -> None:
 
 
 def _failed_checks(captured_logs) -> list[str]:
-    return [r.message for r in captured_logs if r.message.startswith("acs_check_failed:")]
+    return [r.message for r in check_failure_records(captured_logs)]
 
 
 def test_a_failing_customer_config_read_in_legacy_gives_the_host_internal_error(

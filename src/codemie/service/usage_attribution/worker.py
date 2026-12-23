@@ -30,12 +30,12 @@ import logging
 import os
 import resource
 import sys
-import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 from codemie.service.usage_attribution import funding, parsing, queries
+from codemie.core.thread_context import ContextThread
 from codemie.service.usage_attribution.constants import (
     DETAIL_SHARDS,
     SECTION_CLI_EVIDENCE,
@@ -491,7 +491,7 @@ def _start_memory_watchdog(limit_mb: float) -> None:
                 logger.error("usage attribution worker: memory above %s MB, stopping the computation", limit_mb)
                 os._exit(WORKER_MEMORY_EXIT_CODE)
 
-    threading.Thread(target=watch, name="usage-attribution-memory", daemon=True).start()
+    ContextThread(target=watch, name="usage-attribution-memory", daemon=True, keep_time=False).start()
 
 
 def run_job(job: dict[str, Any]) -> dict[str, Any]:

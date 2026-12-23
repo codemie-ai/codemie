@@ -103,7 +103,25 @@ class SyncErrorSource(StrEnum):
 
 
 class EvidenceGapRule(StrEnum):
-    TIER2_WRITER = "tier2_writer"
+    DECISION_LOG_WRITER = "decision_log_writer"
     GAP_RULE = "gap_rule"
     AGREEMENT_JOB = "agreement_job"
     RESTORE = "restore"
+
+
+class EventVerdict(StrEnum):
+    ALLOW = "allow"
+    DENY = "deny"
+    ERROR = "error"
+
+
+class ListKind(StrEnum):
+    TYPE_LIST = "type_list"
+    ADMIN_LIST = "admin_list"
+    OWNED_LIST = "owned_list"
+
+
+class Writer(StrEnum):
+    TRANSLATOR = "translator"
+    WRITE_SERVICE = "write_service"
+    REGISTRY_SYNC = "registry_sync"

@@ -202,9 +202,7 @@ def test_a_gate_of_an_anonymous_permission_passes():
     assert _problems(_gate_router("public:read")) == []
 
 
-@pytest.mark.parametrize(
-    "permission", ["no-such:permission", "assistant:read", "workflow:author-mcp", "assistant:view-any"]
-)
+@pytest.mark.parametrize("permission", ["no-such:permission", "assistant:read", "mapping:manage", "assistant:view-any"])
 def test_a_gate_of_an_unknown_object_or_project_permission_fails_naming_the_route_and_the_permission(permission):
     problems = _problems(_gate_router(permission))
 

@@ -25,6 +25,7 @@ from codemie_acs.legacy import capabilities
 from codemie_acs.legacy.checks import LEGACY_CONTEXT_CHECKS, LEGACY_OWNED_CHECKS, ContextCheck, OwnedCheck
 from codemie_acs.service.context import AcsContext
 from codemie_acs.service.decision import (
+    ContextVerdict,
     Governed,
     HeldPermissions,
     ListAccess,
@@ -91,10 +92,11 @@ class LegacyAdapter(AcsFacade):
         )
 
     @override
-    def check_context(self, context: AcsContext, operation: str, project_name: str | None) -> bool:
+    def check_context(self, context: AcsContext, operation: str, project_name: str | None) -> ContextVerdict:
         if context.effective_subject.user is None:
-            return self._allowed_without_user(context, OperationKey(operation, None))
-        return bool(self._entry(self._context_checks, operation)(context.effective_subject.user, project_name))
+            return ContextVerdict(self._allowed_without_user(context, OperationKey(operation, None)))
+        check = self._entry(self._context_checks, operation)
+        return ContextVerdict(bool(check(context.effective_subject.user, project_name)))
 
     @override
     def check_owned(

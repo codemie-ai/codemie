@@ -26,6 +26,7 @@ import pytest
 
 from codemie.core import event_loop
 from codemie.core.event_loop import get_main_event_loop, set_main_event_loop
+from codemie.core.thread_context import ContextThread
 from codemie.enterprise.litellm.budget_provider_adapter import LiteLLMBudgetEnforcementProvider
 from codemie.enterprise.litellm.project_member_runtime_sync import (
     RUNTIME_SYNC_TIMEOUT_SECONDS,
@@ -896,7 +897,7 @@ def test_sync_wrapper_uses_helper_thread_when_loop_exists():
             return_value=mock_loop,
         ),
         patch(
-            "codemie.enterprise.litellm.project_member_sync_bridge.threading.Thread",
+            "codemie.enterprise.litellm.project_member_sync_bridge.ContextThread",
         ) as mock_thread,
         patch(
             "codemie.enterprise.litellm.project_member_sync_bridge.asyncio.run",
@@ -934,7 +935,7 @@ def test_sync_wrapper_propagates_exception_from_helper_thread():
             new=AsyncMock(side_effect=RuntimeError("thread boom")),
         ),
         patch(
-            "codemie.enterprise.litellm.project_member_sync_bridge.threading.Thread",
+            "codemie.enterprise.litellm.project_member_sync_bridge.ContextThread",
         ) as mock_thread,
     ):
         mock_thread.return_value.start.side_effect = lambda: mock_thread.call_args.kwargs["target"]()
@@ -1049,7 +1050,7 @@ def test_sync_wrapper_fallback_raises_when_helper_thread_outlives_the_deadline()
         ),
         patch(f"{BRIDGE_MODULE}.get_main_event_loop", return_value=None),
         patch(f"{RUNTIME_SYNC_MODULE}.ensure_project_member_runtime_ready", new=MagicMock()),
-        patch(f"{BRIDGE_MODULE}.threading.Thread") as mock_thread,
+        patch(f"{BRIDGE_MODULE}.ContextThread") as mock_thread,
     ):
         mock_thread.return_value.is_alive.return_value = True
         with pytest.raises(RuntimeError) as exc_info:
@@ -1411,7 +1412,7 @@ async def test_sync_wrapper_reraises_the_syncs_own_timeout_error(restore_main_lo
 def test_sync_wrapper_fallback_timeout_logs_the_abandoned_sync_and_its_late_outcome():
     release = threading.Event()
     workers: list[threading.Thread] = []
-    real_thread = threading.Thread
+    real_thread = ContextThread
 
     def recording_thread(*args, **kwargs):
         worker = real_thread(*args, **kwargs)
@@ -1427,7 +1428,7 @@ def test_sync_wrapper_fallback_timeout_logs_the_abandoned_sync_and_its_late_outc
         patch(f"{BRIDGE_MODULE}.get_main_event_loop", return_value=None),
         patch(f"{RUNTIME_SYNC_MODULE}.RUNTIME_SYNC_TIMEOUT_SECONDS", 0.1),
         patch(f"{RUNTIME_SYNC_MODULE}.ensure_project_member_runtime_ready", new=slow_failing_sync),
-        patch(f"{BRIDGE_MODULE}.threading.Thread", side_effect=recording_thread),
+        patch(f"{BRIDGE_MODULE}.ContextThread", side_effect=recording_thread),
         patch(f"{BRIDGE_MODULE}.logger") as mock_logger,
     ):
         try:

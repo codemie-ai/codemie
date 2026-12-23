@@ -15,13 +15,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import httpx
-from concurrent.futures import ThreadPoolExecutor
 
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.core.exceptions import STEP_KIND_BROKER_EXCHANGE, UserTokenRequiredException, user_token_required_payload
+from codemie.core.thread_context import ContextExecutor
 from codemie.rest_api.security.user_context import get_current_user, is_recovered_run
 from codemie.service.security.principal_token_resolver import PrincipalType, resolve_current_bearer_token
 from codemie.service.security.token_providers.base_provider import (
@@ -301,9 +300,8 @@ class BrokerTokenExchangeProvider(BaseTokenProvider):
             # Offload the coroutine to a separate thread to avoid deadlock.
             # asyncio.run() is safe to call from a thread with no running loop.
             # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
-            caller_context = contextvars.copy_context()
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(caller_context.run, lambda: asyncio.run(self._aget_token()))
+            with ContextExecutor(max_workers=1, keep_time=True) as executor:
+                future = executor.submit(lambda: asyncio.run(self._aget_token()))
                 return future.result()
         else:
             # No loop is running, so run the coroutine directly.

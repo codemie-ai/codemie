@@ -15,23 +15,19 @@
 from __future__ import annotations
 
 import json
-import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, text, update
 from sqlalchemy.exc import OperationalError
 
 from codemie.clients.postgres import PostgresClient, get_session
-from codemie.configs.logger import logger
-from codemie.rest_api.main import app
 from codemie.rest_api.models.assistant import Assistant
 from codemie.rest_api.security.user import User
 from codemie_acs.models import acs_assignment, acs_member, acs_object, acs_subject
 from codemie_acs.repository import relation
 from codemie_acs.repository.relation import VERBS_LABEL
-from codemie_acs.rest_api.schemas import AcsMode
 from codemie_acs.service import facade, native, statements
 from codemie_acs.service.context import make_context
 from codemie_acs.service.decision import Target, user_abilities
@@ -59,17 +55,12 @@ from tests.codemie_acs.acs_rows import (
     assign_permissions,
     end_lifetime,
     set_operation,
-    write_acs_rows,
-    write_admin_assignments,
-    write_member_assignments,
 )
 from tests.codemie_acs.login import as_user, load_user
 from tests.codemie_acs.parity_cases import ALL_ABILITIES, DETAIL_CASES, READ
-from tests.codemie_acs.seed import ALPHA, BETA, NAME_GRANTS, SeedUser, seed
+from tests.codemie_acs.seed import ALPHA, BETA, NAME_GRANTS, SeedUser
 
 SITE = "/v1/assistants/id/{assistant_id}"
-MODES = [("enforce", "native")]
-IMPLEMENTATIONS = {"native": NativeImplementation}
 NO_EXTERNAL_USER_LIMIT = "native ACS has no external-user limit yet"
 LEFT_OUT = {
     "E-on-P": NO_EXTERNAL_USER_LIMIT,
@@ -110,42 +101,12 @@ ACCESS_DENIED = {
     }
 }
 
-
-class _Capture(logging.Handler):
-    def __init__(self) -> None:
-        super().__init__()
-        self.messages: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.messages.append(record.getMessage())
+pytestmark = pytest.mark.usefixtures("shipped_registry")
 
 
-@pytest.fixture
-def check_failures():
-    handler = _Capture()
-    logger.handlers.insert(0, handler)
-    try:
-        yield lambda: [message for message in handler.messages if message.startswith("acs_check_failed:")]
-    finally:
-        logger.removeHandler(handler)
-
-
-@pytest.fixture
-def seeded(sync_engine):
-    return seed(sync_engine)
-
-
-@pytest.fixture
-def lifetimes(sync_engine, seeded):
-    written = write_acs_rows(sync_engine, seeded)
-    write_admin_assignments(sync_engine, seeded, written[ALPHA])
-    write_member_assignments(sync_engine, seeded)
-    return written
-
-
-@pytest.fixture
-def client():
-    return TestClient(app)
+@pytest.fixture(autouse=True)
+def enforce_mode(sync_engine):
+    _set_mode(sync_engine, "enforce")
 
 
 def _set_mode(sync_engine, mode: str) -> None:
@@ -214,24 +175,16 @@ def _grant_use_only_on_p(sync_engine, seeded, reader: str, kind: PrincipalKind) 
 
 
 @pytest.mark.parametrize("case", HTTP_CASES, ids=[case.id for case in HTTP_CASES])
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_native_detail_parity(mode, implementation, case, seeded, lifetimes, client, sync_engine):
-    _set_mode(sync_engine, mode)
-
+def test_native_detail_parity(case, seeded, lifetimes, client):
     response = _detail(client, seeded, case.user, seeded.assistant_id(case.assistant))
 
     assert response.status_code == (200 if case.verdict else 404)
-    assert isinstance(facade.implementation(AcsMode(mode)), IMPLEMENTATIONS[implementation])
     if response.status_code == 200:
         assert response.json()["id"] == seeded.assistant_id(case.assistant)
         assert response.json()["user_abilities"] == case.user_abilities
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_no_verb_answers_with_the_headers_and_body_of_a_missing_id(
-    mode, implementation, seeded, lifetimes, client, sync_engine
-):
-    _set_mode(sync_engine, mode)
+def test_no_verb_answers_with_the_headers_and_body_of_a_missing_id(seeded, lifetimes, client):
     stored_id = seeded.assistant_id("P")
     missing_id = seeded.missing_assistant_id
 
@@ -263,13 +216,9 @@ def test_the_native_lookup_finds_the_object_by_the_id_column_of_the_target(seede
 
 
 @pytest.mark.parametrize("case", LOGIN_CASES, ids=[case.id for case in LOGIN_CASES])
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_native_detail_parity_at_implementation_level(mode, implementation, case, seeded, lifetimes, sync_engine):
-    _set_mode(sync_engine, mode)
-
+def test_native_detail_parity_at_implementation_level(case, seeded, lifetimes):
     decision = _check(_login_user(seeded.users[case.user]), seeded.assistant_id(case.assistant))
 
-    assert isinstance(facade.implementation(AcsMode(mode)), IMPLEMENTATIONS[implementation])
     assert decision.found is True
     assert decision.allowed is case.verdict
     assert user_abilities(decision) == case.user_abilities
@@ -283,12 +232,8 @@ def test_each_detail_case_runs_natively_or_is_left_out_with_its_reason():
     assert set(LEFT_OUT.values()) == {NO_EXTERNAL_USER_LIMIT}
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_e_on_gl_is_allowed_natively_where_legacy_refuses_without_the_external_user_limit(
-    mode, implementation, seeded, lifetimes, client, sync_engine
-):
+def test_e_on_gl_is_allowed_natively_where_legacy_refuses_without_the_external_user_limit(seeded, lifetimes, client):
     case = DETAIL_BY_ID["E-on-GL"]
-    _set_mode(sync_engine, mode)
 
     response = _detail(client, seeded, case.user, seeded.assistant_id(case.assistant))
 
@@ -298,9 +243,7 @@ def test_e_on_gl_is_allowed_natively_where_legacy_refuses_without_the_external_u
     assert response.json()["user_abilities"] == [READ]
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_a_native_only_named_grant_opens_the_detail(mode, implementation, seeded, lifetimes, client, sync_engine):
-    _set_mode(sync_engine, mode)
+def test_a_native_only_named_grant_opens_the_detail(seeded, lifetimes, client, sync_engine):
     _grant_the_reader_p(sync_engine, seeded)
 
     response = _detail(client, seeded, READER, seeded.assistant_id("P"))
@@ -310,11 +253,7 @@ def test_a_native_only_named_grant_opens_the_detail(mode, implementation, seeded
     assert response.json()["user_abilities"] == [READ]
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_a_named_grant_to_an_external_subject_gives_nothing(
-    mode, implementation, seeded, lifetimes, client, sync_engine
-):
-    _set_mode(sync_engine, mode)
+def test_a_named_grant_to_an_external_subject_gives_nothing(seeded, lifetimes, client, sync_engine):
     _grant_the_reader_p(sync_engine, seeded)
     _set_subject(sync_engine, seeded.user_id(READER), external=True)
 
@@ -323,9 +262,7 @@ def test_a_named_grant_to_an_external_subject_gives_nothing(
     assert response.status_code == 404
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_a_named_grant_to_a_missing_subject_gives_nothing(mode, implementation, seeded, lifetimes, client, sync_engine):
-    _set_mode(sync_engine, mode)
+def test_a_named_grant_to_a_missing_subject_gives_nothing(seeded, lifetimes, client, sync_engine):
     _grant_the_reader_p(sync_engine, seeded)
     _drop_subject(sync_engine, seeded.user_id(READER))
 
@@ -335,9 +272,7 @@ def test_a_named_grant_to_a_missing_subject_gives_nothing(mode, implementation, 
 
 
 @pytest.mark.parametrize("assistant", ["P", "GL"])
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_an_inactive_subject_gets_nothing(mode, implementation, assistant, seeded, lifetimes, client, sync_engine):
-    _set_mode(sync_engine, mode)
+def test_an_inactive_subject_gets_nothing(assistant, seeded, lifetimes, client, sync_engine):
     _grant_the_reader_p(sync_engine, seeded)
     _set_subject(sync_engine, seeded.user_id(READER), active=False)
 
@@ -347,11 +282,9 @@ def test_an_inactive_subject_gets_nothing(mode, implementation, assistant, seede
 
 
 @pytest.mark.parametrize(("reader", "assistant"), [("O", "P"), ("G", "P"), ("M", "S"), ("X", "GL")])
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
 def test_an_ended_lifetime_gives_nothing_beside_a_new_lifetime_of_the_same_project(
-    mode, implementation, reader, assistant, seeded, lifetimes, client, sync_engine
+    reader, assistant, seeded, lifetimes, client, sync_engine
 ):
-    _set_mode(sync_engine, mode)
     end_lifetime(sync_engine, lifetimes[ALPHA])
     add_lifetime(sync_engine, _alpha_members(seeded))
 
@@ -360,11 +293,9 @@ def test_an_ended_lifetime_gives_nothing_beside_a_new_lifetime_of_the_same_proje
     assert response.status_code == 404
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
 def test_a_member_of_only_the_new_lifetime_reads_a_shared_object_on_it_through_the_project_branch(
-    mode, implementation, seeded, lifetimes, client, sync_engine
+    seeded, lifetimes, client, sync_engine
 ):
-    _set_mode(sync_engine, mode)
     before = _detail(client, seeded, READER, seeded.assistant_id("S"))
     end_lifetime(sync_engine, lifetimes[ALPHA])
     renewed = add_lifetime(sync_engine, [seeded.user_id(READER)])
@@ -380,11 +311,7 @@ def test_a_member_of_only_the_new_lifetime_reads_a_shared_object_on_it_through_t
 
 
 @pytest.mark.parametrize(("reader", "kind"), USE_ONLY, ids=USE_ONLY_IDS)
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_a_use_only_grant_does_not_open_the_detail(
-    mode, implementation, reader, kind, seeded, lifetimes, client, sync_engine
-):
-    _set_mode(sync_engine, mode)
+def test_a_use_only_grant_does_not_open_the_detail(reader, kind, seeded, lifetimes, client, sync_engine):
     _grant_use_only_on_p(sync_engine, seeded, reader, kind)
 
     response = _detail(client, seeded, reader, seeded.assistant_id("P"))
@@ -398,9 +325,7 @@ def test_a_use_only_grant_does_not_open_the_detail(
     assert response.json() == ACCESS_DENIED
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_an_external_owner_gets_every_verb(mode, implementation, seeded, lifetimes, client, sync_engine):
-    _set_mode(sync_engine, mode)
+def test_an_external_owner_gets_every_verb(seeded, lifetimes, client, sync_engine):
     before = _detail(client, seeded, EXTERNAL, seeded.assistant_id("W"))
     _set_owner(sync_engine, seeded.assistant_id("W"), seeded.user_id(EXTERNAL))
 
@@ -412,11 +337,9 @@ def test_an_external_owner_gets_every_verb(mode, implementation, seeded, lifetim
     assert response.json()["user_abilities"] == ALL_ABILITIES
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
 def test_an_external_member_of_the_live_lifetime_reads_a_shared_object_through_the_project_branch(
-    mode, implementation, seeded, lifetimes, client, sync_engine
+    seeded, lifetimes, client, sync_engine
 ):
-    _set_mode(sync_engine, mode)
     before = _detail(client, seeded, EXTERNAL, seeded.assistant_id("S"))
     _move_object(sync_engine, seeded.assistant_id("S"), lifetimes[BETA])
 
@@ -434,11 +357,9 @@ def test_an_external_member_of_the_live_lifetime_reads_a_shared_object_through_t
     [("O", "P", 2), ("X", "P", 1), ("O", None, 1)],
     ids=["allowed", "refused", "missing"],
 )
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
 def test_the_lookup_is_one_statement_and_only_an_allowed_row_costs_one_more(
-    mode, implementation, reader, assistant, after_the_mode_read, seeded, lifetimes, sync_engine
+    reader, assistant, after_the_mode_read, seeded, lifetimes
 ):
-    _set_mode(sync_engine, mode)
     user = load_user(seeded.users[reader])
     assistant_id = seeded.missing_assistant_id if assistant is None else seeded.assistant_id(assistant)
 
@@ -459,9 +380,8 @@ def test_the_lookup_is_one_statement_and_only_an_allowed_row_costs_one_more(
     [("O", "P", True, 1), ("X", "P", True, 0), ("O", None, False, 0)],
     ids=["allowed", "refused", "missing"],
 )
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
 def test_the_row_step_runs_only_for_an_allowed_row_without_the_verbs_column(
-    mode, implementation, reader, assistant, found, steps, seeded, lifetimes, sync_engine
+    reader, assistant, found, steps, seeded, lifetimes
 ):
     stepped: list[tuple] = []
 
@@ -474,7 +394,6 @@ def test_the_row_step_runs_only_for_an_allowed_row_without_the_verbs_column(
             stepped.append(tuple(row))
             return Assistant.lookup_row(row)
 
-    _set_mode(sync_engine, mode)
     assistant_id = seeded.missing_assistant_id if assistant is None else seeded.assistant_id(assistant)
 
     decision = _check(load_user(seeded.users[reader]), assistant_id, model=RecordingModel)
@@ -487,11 +406,7 @@ def test_the_row_step_runs_only_for_an_allowed_row_without_the_verbs_column(
         assert decision.object.id == assistant_id
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_the_native_detail_response_has_the_mcp_servers_and_the_display_name(
-    mode, implementation, seeded, lifetimes, client, sync_engine
-):
-    _set_mode(sync_engine, mode)
+def test_the_native_detail_response_has_the_mcp_servers_and_the_display_name(seeded, lifetimes, client, sync_engine):
     with sync_engine.begin() as conn:
         conn.execute(
             text("UPDATE applications SET display_name = :display_name WHERE name = :name"),
@@ -523,8 +438,8 @@ def _verbs(sync_engine, target_type: ObjectType, subject_id: str, object_id: str
         relation.TIME_PARAM: datetime.now(UTC),
     }
     with sync_engine.connect() as conn:
-        names = conn.execute(select(relation.object_verbs(statements.type_facts(target_type))), binds).scalar_one()
-    return set(names or ())
+        decision = conn.execute(statements.object_statement(target_type, f"{target_type}.read"), binds).one()
+    return set(decision.acs_verbs or ())
 
 
 @pytest.mark.parametrize("target_type", ANY_TYPES, ids=[target_type.value for target_type in ANY_TYPES])
@@ -632,9 +547,8 @@ def _failing_row(row):
     ids=["access-lookup", "object-load"],
 )
 def test_a_failing_check_in_enforce_gives_the_acs_500(
-    patched, replacement, seeded, lifetimes, client, sync_engine, check_failures, monkeypatch
+    patched, replacement, seeded, lifetimes, client, check_failures, monkeypatch
 ):
-    _set_mode(sync_engine, "enforce")
     name = "get_session" if patched is native else "lookup_row"
     monkeypatch.setattr(patched, name, replacement)
     assistant_id = seeded.assistant_id("P")
@@ -664,7 +578,6 @@ def _check_natively(seeded, reader: str, assistant: str):
 def test_the_owner_with_a_deny_on_the_read_permission_is_refused_with_access_denied(
     seeded, lifetimes, client, sync_engine
 ):
-    _set_mode(sync_engine, "enforce")
     add_override(sync_engine, seeded.user_id(OWNER_KEY), ASSISTANT_READ, OverrideEffect.DENY)
 
     response = _detail(client, seeded, OWNER_KEY, seeded.assistant_id("P"))
@@ -680,7 +593,6 @@ def test_the_owner_with_a_deny_on_the_read_permission_is_refused_with_access_den
 def test_a_view_grantee_without_the_read_permission_is_refused_with_access_denied(
     seeded, lifetimes, client, sync_engine
 ):
-    _set_mode(sync_engine, "enforce")
     _drop_assignments(sync_engine, seeded.user_id(VIEW_GRANTEE))
 
     response = _detail(client, seeded, VIEW_GRANTEE, seeded.assistant_id("P"))
@@ -696,7 +608,6 @@ def test_a_view_grantee_without_the_read_permission_is_refused_with_access_denie
 def test_a_stranger_holding_the_operation_at_platform_scope_reads_the_object_the_statement_allows(
     seeded, lifetimes, client, sync_engine
 ):
-    _set_mode(sync_engine, "enforce")
     add_permission(sync_engine, PLATFORM_READ, PermissionClass.PLATFORM)
     assign_permissions(sync_engine, seeded.user_id(READER), [PLATFORM_READ])
     set_operation(sync_engine, "assistant.read", ObjectType.ASSISTANT, permission_code=PLATFORM_READ)
@@ -722,7 +633,6 @@ def test_the_verbs_of_the_detail_include_the_verbs_of_an_any_permission(seeded, 
 
 
 def test_the_detail_check_takes_the_verb_of_its_operation_from_the_table(seeded, lifetimes, client, sync_engine):
-    _set_mode(sync_engine, "enforce")
     _grant_use_only_on_p(sync_engine, seeded, READER, PrincipalKind.USER)
     set_operation(sync_engine, "assistant.read", ObjectType.ASSISTANT, verb=OperationVerb.USE)
 

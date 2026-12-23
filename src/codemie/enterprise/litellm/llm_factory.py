@@ -208,8 +208,8 @@ class LiteLLMChatOpenAI(AzureChatOpenAI):
 
         **The origin published on the invoking thread wins over the construction-time one, and the
         construction-time one stands where nothing was published.** The second case is the live one:
-        a model handed to a pool thread that copies no context is invoked where nothing was
-        published at all, and the construction-time value is what keeps its rows from landing NULL.
+        a model can be invoked after the block that published its origin has ended, and the
+        construction-time value is what keeps its rows from landing NULL.
         The first is the guard for nesting - a model built under one origin and invoked inside a
         narrower block - which no path takes today (every tool builds its model inside its own
         block) and which this read makes right rather than silently wrong should one appear.

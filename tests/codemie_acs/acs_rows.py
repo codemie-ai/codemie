@@ -19,8 +19,12 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import ColumnElement, and_, delete, insert, update
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Connection, Engine
 
+from codemie.clients.postgres import get_session
+from codemie.core.models import Application
+from codemie.rest_api.models.assistant import Assistant
 from codemie_acs.models import (
     acs_assignment,
     acs_grant,
@@ -47,20 +51,37 @@ from codemie_acs.vocabulary import (
     RolePermissionSource,
 )
 from codemie_acs.service.registry.roles import ADMIN, BASELINE, DEFAULT_MEMBER, PROJECT_ADMIN
-from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.seed import ALPHA, BETA, NAME_GRANTS, OWNER, Seeded
 
 EXTERNAL_USERS = frozenset({"E"})
 INACTIVE_USERS = frozenset({"D"})
 SERVICE_ACCOUNT_TYPE = "service_account"
 GRANTOR = "grantor"
+ASSISTANT_ID = "shared-assistant"
+SERVERS = [{"name": "first", "enabled": True, "use_custom_config": False, "mcp_config_id": None, "command": "npx"}]
 GRANTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 RETIRED_AT = datetime(2026, 2, 1, tzinfo=UTC)
 
 
+def save_assistant(project: str) -> None:
+    with get_session() as session:
+        session.add(Application(id=project, name=project, display_name=project))
+        session.add(
+            Assistant(
+                id=ASSISTANT_ID,
+                name="shared-assistant",
+                description="d",
+                system_prompt="p",
+                project=project,
+                mcp_servers=SERVERS,
+            )
+        )
+        session.commit()
+
+
 def write_type_rule(connection: Connection, object_type: ObjectType) -> None:
-    connection.execute(insert(acs_type_rule).values(type=object_type))
+    connection.execute(postgresql.insert(acs_type_rule).values(type=object_type).on_conflict_do_nothing())
 
 
 def _lifetime(connection: Connection) -> int:
@@ -321,7 +342,7 @@ def add_project_name(sync_engine: Engine, project_key: int, name: str) -> None:
 
 
 def write_member_assignments(sync_engine: Engine, seeded: Seeded) -> None:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     for key, user in seeded.users.items():
         if key in INACTIVE_USERS:
             continue
@@ -330,6 +351,6 @@ def write_member_assignments(sync_engine: Engine, seeded: Seeded) -> None:
 
 
 def write_admin_assignments(sync_engine: Engine, seeded: Seeded, alpha_key: int) -> None:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     add_assignment(sync_engine, seeded.user_id("AD"), ADMIN)
     add_assignment(sync_engine, seeded.user_id("PA"), PROJECT_ADMIN, alpha_key)

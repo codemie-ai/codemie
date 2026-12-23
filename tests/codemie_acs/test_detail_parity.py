@@ -14,64 +14,29 @@
 
 from __future__ import annotations
 
-import logging
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
 from codemie.configs import config
-from codemie.configs.logger import logger
 from codemie.rest_api.main import app
 from codemie.rest_api.models.assistant import Assistant
 from tests.codemie_acs.login import as_user, load_user
 from tests.codemie_acs.parity_cases import DETAIL_CASES
-from tests.codemie_acs.seed import seed
 
-MODES = [("legacy", "legacy")]
 HTTP_CASES = [case for case in DETAIL_CASES if not case.via_login]
-
-
-class _Capture(logging.Handler):
-    def __init__(self) -> None:
-        super().__init__()
-        self.messages: list[str] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.messages.append(record.getMessage())
-
-
-@pytest.fixture
-def check_failures():
-    handler = _Capture()
-    logger.handlers.insert(0, handler)
-    try:
-        yield lambda: [message for message in handler.messages if message.startswith("acs_check_failed:")]
-    finally:
-        logger.removeHandler(handler)
-
-
-@pytest.fixture
-def seeded(sync_engine):
-    return seed(sync_engine)
-
-
-@pytest.fixture
-def client():
-    return TestClient(app)
 
 
 def _detail(client: TestClient, assistant_id: str):
     return client.get(f"/v1/assistants/id/{assistant_id}")
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
 @pytest.mark.parametrize("case", HTTP_CASES, ids=[case.id for case in HTTP_CASES])
-def test_detail_route_returns_the_result_of_today(mode, implementation, case, seeded, client):
+def test_detail_route_returns_the_result_of_today(case, seeded, client):
     with as_user(load_user(seeded.users[case.user])):
         response = _detail(client, seeded.assistant_id(case.assistant))
 
-    assert (mode, implementation) in MODES
     assert response.status_code == case.legacy_status
     assert (response.status_code == 200) is case.verdict
     if response.status_code == 200:
@@ -79,12 +44,10 @@ def test_detail_route_returns_the_result_of_today(mode, implementation, case, se
         assert response.json()["user_abilities"] == case.user_abilities
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_denied_read_returns_the_body_of_today(mode, implementation, seeded, client):
+def test_denied_read_returns_the_body_of_today(seeded, client):
     with as_user(load_user(seeded.users["X"])):
         response = _detail(client, seeded.assistant_id("P"))
 
-    assert (mode, implementation) in MODES
     assert response.status_code == 401
     assert response.json() == {
         "error": {
@@ -96,12 +59,10 @@ def test_denied_read_returns_the_body_of_today(mode, implementation, seeded, cli
     }
 
 
-@pytest.mark.parametrize(("mode", "implementation"), MODES)
-def test_missing_id_returns_the_body_of_today(mode, implementation, seeded, client):
+def test_missing_id_returns_the_body_of_today(seeded, client):
     with as_user(load_user(seeded.users["O"])):
         response = _detail(client, seeded.missing_assistant_id)
 
-    assert (mode, implementation) in MODES
     assert response.status_code == 404
     assert response.json() == {
         "error": {

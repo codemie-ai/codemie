@@ -57,7 +57,7 @@ def _resume_locally_stub(execution_id, source, prepare, start, **_kwargs):
 def _run(negotiated: bool, items: list[str]):
     gen = _FakeQueue()
     raw = MagicMock()
-    with patch("codemie.rest_api.routers.utils.ThreadPoolExecutor.submit") as submit:
+    with patch("codemie.rest_api.routers.utils.ContextExecutor.submit") as submit:
 
         def produce(func, *args, **kwargs):
             for item in items:

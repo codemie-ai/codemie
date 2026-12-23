@@ -33,6 +33,7 @@ def create_async_engine():
     with (
         patch.object(postgres, "create_async_engine", factory),
         patch.object(postgres.atexit, "register"),
+        patch.object(postgres, "_register_audit_listeners"),
         patch.object(postgres.config, "PG_IAM_AUTH_PROVIDER", ""),
         patch.object(postgres.config, "PG_POOL_SIZE", APPLICATION_POOL_SIZE),
         patch.dict(PostgresClient._async_engines, clear=True),

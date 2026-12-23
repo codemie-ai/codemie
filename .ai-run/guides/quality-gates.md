@@ -84,9 +84,11 @@ Tests of an Alembic migration or of PostgreSQL-only SQL skip themselves unless `
 
 **Run**: `make test-acs`
 
-**Pass**: `alembic upgrade head` runs once on a template database of a PostgreSQL 17 server, each test in `tests/codemie_acs` runs on its own clone of it, and pytest exits successfully. Coverage goes to `coverage-acs.xml`; no `acs_t_*` database is left.
+**Pass**: `alembic upgrade head` runs once on a template database of a PostgreSQL 17 server, each test in `tests/codemie_acs` that opens a connection runs on its own clone of it (made at its first connection), and pytest exits successfully. A test that starts with `seed_shipped_registry()` gets a clone that already holds the shipped registry. Coverage goes to `coverage-acs.xml`; no `acs_t_*` database is left.
 
 **Server order**: 1. `ACS_TEST_PG_URL`, when set (a PostgreSQL 17 server and a role that can create databases). 2. The developer's PostgreSQL, found by `tests/codemie_acs/dev_server.py`, when it answers within 2 s, is 17 or later and the role can create databases. 3. A `postgres-test` container (`docker-compose.yml`, profile `test`). The target prints one line saying which server it uses and why.
+
+**Workers**: `pytest-acs.ini` runs the tests in 4 pytest-xdist processes. A query on `pg_locks` or another server-wide view must filter on the current database. To debug one test, add `-n 0`.
 
 **Options**: `make test-acs ACS_PG=container` skips step 2 and always uses `postgres-test`; `ACS_TEST_PG_URL` overrides both. `make test-acs-db-stop` stops the container. `up -d --wait` needs Compose 2.1 or later; the `COMPOSE` variable falls back to the standalone `docker-compose` when the `docker compose` plugin is missing.
 

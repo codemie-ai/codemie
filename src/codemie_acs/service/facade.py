@@ -14,24 +14,31 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from typing import Protocol
+from datetime import UTC, datetime
+from typing import Any, Protocol
 
 from sqlalchemy.orm import Session
 
 from codemie.clients.postgres import get_session
+from codemie.configs.logger import logger
+from codemie_acs.repository.decision_log_event import DecisionLogEvent
 from codemie_acs.repository.list_timeout import StatementTimeoutNotSet, StatementTimeoutStopped
 from codemie_acs.repository.mode import read_mode_row
+from codemie_acs.repository.relation import TIME_PARAM
+from codemie_acs.service import decision_log_events
+from codemie_acs.service.audit_values import UnknownModeError, record_time, recorded_time, time_from_row
 from codemie_acs.service.context import AcsContext, AcsTime, AcsTimePart, mode_status
 from codemie_acs.service.decision import (
+    NO_HOOK,
     AcsVerbs,
     AuthorizeTarget,
     Capabilities,
+    ContextVerdict,
     Governed,
     HeldPermissions,
-    NO_HOOK,
     ListAccess,
     ListHook,
     ListText,
@@ -45,6 +52,8 @@ from codemie_acs.service.decision import (
     ProjectTarget,
     Target,
 )
+from codemie_acs.service.decision_log_events import DecisionSite
+from codemie_acs.service.decision_log_pipeline import pipeline
 from codemie_acs.service.errors import AcsError, NoCheckError, raise_check_failed
 from codemie_acs.service.mode import ACTIVATED_MODES, AcsMode
 from codemie_acs.service.registry import (
@@ -57,7 +66,7 @@ from codemie_acs.service.registry import (
     registration_for,
 )
 from codemie_acs.service.registry.entries import OwnedClassEntry
-from codemie_acs.vocabulary import ObjectType, TargetKind
+from codemie_acs.vocabulary import EventVerdict, ObjectType, TargetKind
 
 NO_SEAM_RULE = "no seam rule"
 NO_PAGE_READER = "no page reader"
@@ -67,7 +76,7 @@ PAGE_READ_FAILED = "page read failed"
 class AcsFacade(Protocol):
     def check_object(self, context: AcsContext, operation: str, target: Target, model: Governed) -> ObjectVerdict: ...
 
-    def check_context(self, context: AcsContext, operation: str, project_name: str | None) -> bool: ...
+    def check_context(self, context: AcsContext, operation: str, project_name: str | None) -> ContextVerdict: ...
 
     def check_owned(
         self, context: AcsContext, operation: str, target: OwnedTarget, owned: OwnedClassEntry
@@ -104,16 +113,21 @@ def implementation(mode: AcsMode) -> AcsFacade | None:
 def read_time(site: str) -> AcsTime:
     try:
         with get_session() as session:
-            row = read_mode_row(session)
+            connection = session.connection()
+            recorded = recorded_time(connection)
+            if recorded is not None:
+                return recorded
+            row = read_mode_row(connection)
+            now = None if row is None else time_from_row(row)
+            if now is not None:
+                record_time(connection, now)
+    except UnknownModeError as exc:
+        raise_check_failed(site, str(exc))
     except Exception as exc:
         raise_check_failed(site, "mode read failed", exc)
-    if row is None:
+    if now is None:
         raise_check_failed(site, "mode row missing")
-    try:
-        mode = AcsMode(row.mode)
-    except ValueError:
-        raise_check_failed(site, f"unknown mode {row.mode!r}")
-    return AcsTime(mode, row.epoch, row.first_activating_epoch, row.sync_started_at)
+    return now
 
 
 def _time_and_seam(context: AcsContext, site: str) -> tuple[AcsContext, AcsTime, Seam | None]:
@@ -122,7 +136,9 @@ def _time_and_seam(context: AcsContext, site: str) -> tuple[AcsContext, AcsTime,
         context = replace(context, time=time_part)
     seam = active_seam
     if seam is not None:
-        return context, time_part.get_or_fill(seam.time), seam
+        now = seam.time()
+        time_part.get_or_fill(lambda: now)
+        return context, now, seam
     return context, time_part.get_or_fill(lambda: read_time(site)), None
 
 
@@ -180,22 +196,78 @@ def _require_list_operation(
     return context, target
 
 
-def _within_contract[T](mode: AcsMode, site: str, cause: str, call: Callable[[], T]) -> T:
-    if mode not in ACTIVATED_MODES:
-        return call()
+def _records_events(now: AcsTime) -> bool:
+    return now.mode in ACTIVATED_MODES and active_seam is None
+
+
+def _put_event(site: str, started_at: datetime, build: Callable[[], DecisionLogEvent]) -> None:
     try:
+        event = build()
+    except Exception:
+        logger.exception(f"acs_decision_log_event_failed: site={site}, domain=acs")
+        pipeline.queue.count_drop(started_at)
+    else:
+        pipeline.queue.put(event)
+
+
+def _recorded[T](
+    now: AcsTime,
+    site: str,
+    call: Callable[[], T],
+    on_success: Callable[[T, datetime], DecisionLogEvent],
+    on_failure: Callable[[datetime], DecisionLogEvent],
+) -> T:
+    if not _records_events(now):
         return call()
-    except AcsError:
+    started_at = datetime.now(UTC)
+    try:
+        result = call()
+    except Exception:
+        _put_event(site, started_at, lambda: on_failure(started_at))
         raise
-    except Exception as exc:
-        raise_check_failed(site, cause, exc)
+    _put_event(site, started_at, lambda: on_success(result, started_at))
+    return result
+
+
+def _recorded_decision[T](site: DecisionSite, call_site: str, call: Callable[[], T]) -> T:
+    return _recorded(
+        site.now,
+        call_site,
+        call,
+        lambda verdict, started_at: decision_log_events.decision_event(site, verdict, started_at),
+        lambda started_at: decision_log_events.error_event(site, started_at),
+    )
+
+
+def _list_type(target: ObjectType | OwnedClassEntry) -> ObjectType | None:
+    return target if isinstance(target, ObjectType) else target.host_type
+
+
+def _list_time(params: Mapping[str, Any], started_at: datetime) -> datetime:
+    return params.get(TIME_PARAM, started_at)
+
+
+def _recorded_list[T: (ListAccess, ListText)](
+    site: DecisionSite, target: ObjectType | OwnedClassEntry, call_site: str, call: Callable[[], T]
+) -> T:
+    return _recorded(
+        site.now,
+        call_site,
+        call,
+        lambda result, started_at: decision_log_events.list_event(site, target, _list_time(result.params, started_at)),
+        lambda started_at: decision_log_events.list_event(site, target, started_at, EventVerdict.ERROR),
+    )
 
 
 def _object_verdict(context: AcsContext, operation: str, target: Target, model: Governed, site: str) -> ObjectDecision:
     _require_object_operation(target.type, operation, site)
     selected, use_context, now = _select_implementation(context, site)
-    verdict = _decided(
-        now.mode, site, "object check failed", lambda: selected.check_object(use_context, operation, target, model)
+    verdict = _recorded_decision(
+        DecisionSite(use_context, now, operation, target.type, target.id),
+        site,
+        lambda: _decided(
+            now.mode, site, "object check failed", lambda: selected.check_object(use_context, operation, target, model)
+        ),
     )
     return ObjectDecision(verdict.object, verdict.found, verdict.verbs, verdict.allowed, mode=now.mode)
 
@@ -245,8 +317,13 @@ def visible(context: AcsContext | None, operation: str, site: str, *, model: Gov
     context, target = _require_list_operation(context, model, operation, site)
     _require_user(context, site)
     selected, use_context, now = _select_implementation(context, site)
-    access = _decided(
-        now.mode, site, "list check failed", lambda: selected.list_access(use_context, target, operation, model)
+    access = _recorded_list(
+        DecisionSite(use_context, now, operation, _list_type(target), None),
+        target,
+        site,
+        lambda: _decided(
+            now.mode, site, "list check failed", lambda: selected.list_access(use_context, target, operation, model)
+        ),
     )
     return _for_site(access, now.mode, site)
 
@@ -255,8 +332,13 @@ def list_text(context: AcsContext | None, operation: str, site: str, *, model: G
     context, target = _require_list_operation(context, model, operation, site)
     _require_user(context, site)
     selected, use_context, now = _select_implementation(context, site)
-    text = _decided(
-        now.mode, site, "list text failed", lambda: selected.list_text(use_context, target, operation, model)
+    text = _recorded_list(
+        DecisionSite(use_context, now, operation, _list_type(target), None),
+        target,
+        site,
+        lambda: _decided(
+            now.mode, site, "list text failed", lambda: selected.list_text(use_context, target, operation, model)
+        ),
     )
     return _for_site(text, now.mode, site)
 
@@ -278,21 +360,31 @@ def page_row_verbs(access: ListAccess | ListText, rows: Sequence[PageRow]) -> li
 
 
 def _decided[T](mode: AcsMode, site: str, cause: str, call: Callable[[], T]) -> T:
-    def run() -> T:
-        try:
-            return call()
-        except NoCheckError as exc:
-            raise_check_failed(site, exc.cause)
-
-    return _within_contract(mode, site, cause, run)
+    try:
+        return call()
+    except NoCheckError as exc:
+        raise_check_failed(site, exc.cause)
+    except AcsError:
+        raise
+    except Exception as exc:
+        if mode not in ACTIVATED_MODES:
+            raise
+        raise_check_failed(site, cause, exc)
 
 
 def _context_decision(context: AcsContext, operation: str, project_name: str | None, site: str) -> ObjectDecision:
     selected, use_context, now = _select_implementation(context, site)
-    allowed = _decided(
-        now.mode, site, "context check failed", lambda: selected.check_context(use_context, operation, project_name)
+    verdict = _recorded_decision(
+        DecisionSite(use_context, now, operation, None, None),
+        site,
+        lambda: _decided(
+            now.mode,
+            site,
+            "context check failed",
+            lambda: selected.check_context(use_context, operation, project_name),
+        ),
     )
-    return ObjectDecision(None, True, frozenset(), bool(allowed), mode=now.mode)
+    return ObjectDecision(None, True, frozenset(), bool(verdict.allowed), mode=now.mode)
 
 
 def _object_decision(context: AcsContext, operation: str, target: ObjectTarget, site: str) -> ObjectDecision:
@@ -310,8 +402,15 @@ def _owned_decision(context: AcsContext, operation: str, target: OwnedTarget, si
     if operation not in owned.operations:
         raise_check_failed(site, f"no owned-record check for {operation}")
     selected, use_context, now = _select_implementation(context, site)
-    verdict = _decided(
-        now.mode, site, "owned-record check failed", lambda: selected.check_owned(use_context, operation, target, owned)
+    verdict = _recorded_decision(
+        DecisionSite(use_context, now, operation, owned.host_type, target.id),
+        site,
+        lambda: _decided(
+            now.mode,
+            site,
+            "owned-record check failed",
+            lambda: selected.check_owned(use_context, operation, target, owned),
+        ),
     )
     return ObjectDecision(None, verdict.found, frozenset(), verdict.allowed, mode=now.mode, has_path=verdict.has_path)
 

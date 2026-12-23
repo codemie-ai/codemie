@@ -29,7 +29,8 @@ from codemie.rest_api.security.authentication import authenticate, finish_authen
 from codemie.rest_api.security.user import User
 from codemie_acs import bootstrap
 from codemie_acs.legacy.adapter import LegacyAdapter
-from codemie_acs.rest_api.security import Gate, anonymous_context, route_streams
+from codemie_acs.rest_api.security import Gate, anonymous_context
+from codemie_acs.rest_api.streams import route_streams
 from codemie_acs.service import facade
 from codemie_acs.service.codes import AcsDenialError
 from codemie_acs.service.context import (
@@ -46,8 +47,6 @@ from codemie_acs.service.decision import ObjectDecision
 from codemie_acs.service.errors import AcsError
 from codemie_acs.service.mode import AcsMode
 from codemie_acs.service.registry import named_operation
-from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from tests.codemie_acs.acs_rows import (
     add_lifetime,
     add_member,
@@ -56,7 +55,8 @@ from tests.codemie_acs.acs_rows import (
     add_subject,
     assign_permissions,
 )
-from tests.codemie_acs.capture import Logged, mode_reads, set_mode, statements
+from tests.codemie_acs.capture import check_failure_records, mode_reads, set_mode, statements
+from tests.codemie_acs.conftest import seed_shipped_registry
 from codemie_acs.vocabulary import OverrideEffect
 
 HOLDER = "holder"
@@ -78,7 +78,7 @@ def _raises_refused() -> NoReturn:
 
 @pytest.fixture
 def world(sync_engine):
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     set_mode(sync_engine, AcsMode.ENFORCE)
     add_subject(sync_engine, HOLDER)
     project_key = add_lifetime(sync_engine, ())
@@ -103,10 +103,6 @@ def _run(gate: Gate) -> ObjectDecision:
 
 def _hold(world, *codes: str, project: bool = False) -> None:
     assign_permissions(world.engine, HOLDER, codes, world.project_key if project else None)
-
-
-def _check_failures(records: list[Logged]) -> list[Logged]:
-    return [record for record in records if record.message.startswith("acs_check_failed:")]
 
 
 @pytest.mark.parametrize("permission", [PLATFORM_PERMISSION, CONVERSATION_ADMIN_PERMISSION])
@@ -157,8 +153,8 @@ def test_gate_of_a_permission_it_cannot_take_is_the_acs_500_before_the_mode_read
         _run(Gate(permission))
 
     assert (caught.value.code, caught.value.message) == (500, "Access check failed")
-    assert len(_check_failures(captured_logs)) == 1
-    assert f"site={ROUTE_PATH}," in _check_failures(captured_logs)[0].message
+    assert len(check_failure_records(captured_logs)) == 1
+    assert f"site={ROUTE_PATH}," in check_failure_records(captured_logs)[0].message
     assert mode_reads(executed) == []
 
 
@@ -239,7 +235,7 @@ def test_legacy_gate_of_an_operation_with_no_entry_is_the_acs_500_with_one_log_l
         _run(Gate(PLATFORM_PERMISSION))
 
     assert (caught.value.code, caught.value.message) == (500, "Access check failed")
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
 
 
 def test_the_api_exports_the_forms_and_the_authorize_pieces():

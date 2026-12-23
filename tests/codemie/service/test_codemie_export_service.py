@@ -62,7 +62,7 @@ class TestCodemieExportService:
             patch(
                 'tarfile.open', return_value=MagicMock(__enter__=lambda s: s, __exit__=MagicMock(return_value=False))
             ),
-            patch('threading.Thread'),
+            patch('codemie.service.codemie_export_service.ContextThread'),
         ):
             CodemieExportService.tar(assistant_id='test-id', user='test-user')
 

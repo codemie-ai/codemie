@@ -14,20 +14,30 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from alembic import command
+from alembic.script import Script, ScriptDirectory
 from sqlalchemy import create_engine, text
 
 from codemie.clients.postgres import PostgresClient
 from codemie.configs import config
 from codemie_acs.models import ACS_METADATA
 from tests.codemie_acs.conftest import RUN_EPOCH, RUN_ID, _clone_counter, _database_url, _reset_engine_caches
-from tests.codemie_acs.migration_steps import migrate, migration_module
-from tests.codemie_acs.sql_catalog import ENUMS, TABLES, acs_objects_outside, catalog_of_sources, describe, differences
+from tests.codemie_acs.migration_steps import alembic_config, migrate
+from tests.codemie_acs.sql_catalog import (
+    ENUMS,
+    FUNCTIONS,
+    TABLES,
+    TRIGGERS,
+    acs_objects_outside,
+    catalog_of_sources,
+    describe,
+    differences,
+)
 
 OTHER_SCHEMA = "acme"
-FIRST_ACS_MIGRATION = "acs_mode_table"
-LAST_ACS_MIGRATION = "acs_system_authority"
 
 
 def _database_name() -> str:
@@ -53,10 +63,18 @@ def other_schema_database(acs_template_database, monkeypatch):
         acs_template_database.execute(text(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)'))
 
 
+def _acs_migrations() -> list[Script]:
+    newest_first = ScriptDirectory.from_config(alembic_config()).walk_revisions()
+    return [script for script in newest_first if "_acs_" in Path(script.path).name]
+
+
 @pytest.fixture
 def migrated_in_other_schema(other_schema_database):
-    migrate(command.stamp, migration_module(FIRST_ACS_MIGRATION).down_revision)
-    migrate(command.upgrade, migration_module(LAST_ACS_MIGRATION).revision)
+    with other_schema_database.connect() as connection:
+        connection.execute(text(f"CREATE TABLE {OTHER_SCHEMA}.assistants (id text)"))
+    for script in reversed(_acs_migrations()):
+        migrate(command.stamp, script.down_revision)
+        migrate(command.upgrade, script.revision)
     return other_schema_database
 
 
@@ -86,11 +104,15 @@ def test_the_objects_in_the_configured_schema_agree_with_the_sources_rendered_fo
 
 
 def test_the_downgrade_removes_every_acs_object_from_the_configured_schema(migrated_in_other_schema):
-    migrate(command.downgrade, migration_module(FIRST_ACS_MIGRATION).down_revision)
+    for script in _acs_migrations():
+        migrate(command.stamp, script.revision)
+        migrate(command.downgrade, script.down_revision)
 
     with migrated_in_other_schema.connect() as connection:
         tables = connection.execute(text(TABLES), {"schema": OTHER_SCHEMA}).all()
         enums = connection.execute(text(ENUMS), {"schema": OTHER_SCHEMA}).all()
+        functions = connection.execute(text(FUNCTIONS), {"schema": OTHER_SCHEMA}).all()
+        triggers = connection.execute(text(TRIGGERS), {"schema": OTHER_SCHEMA}).all()
         outside = acs_objects_outside(connection, OTHER_SCHEMA)
 
-    assert (tables, enums, outside) == ([], [], [])
+    assert (tables, enums, functions, triggers, outside) == ([], [], [], [], [])

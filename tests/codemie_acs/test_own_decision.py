@@ -19,21 +19,23 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from sqlalchemy.engine import Engine
 
+from codemie.clients.postgres import transactional_session
 from codemie_acs.models import acs_operation
 from codemie_acs.repository import relation
+from codemie.rest_api.security.user import User
 from codemie_acs.repository.legacy_tables import settings
-from codemie_acs.service import rule_revision, statements
+from codemie_acs.service import statements
 from codemie_acs.service.authorize import authorize
+from codemie_acs.service.context import make_context
 from codemie_acs.service.decision import OwnedTarget
 from codemie_acs.service.errors import AcsNotFoundError
 from codemie_acs.service.mode import AcsMode
-from codemie_acs.service.registry.checks import any_code
-from codemie_acs.service.registry.entries import OwnedClassEntry
+from codemie_acs.service.native import NativeImplementation
+from codemie_acs.service.registry.entries import OwnedClassEntry, any_code
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.service.system_context import system_context
 from codemie_acs.vocabulary import Grade, ObjectType, OperationVerb, OverrideEffect, PrincipalKind, SubjectType, Verb
 from tests.codemie_acs.acs_rows import (
@@ -47,6 +49,7 @@ from tests.codemie_acs.acs_rows import (
     set_operation,
 )
 from tests.codemie_acs.capture import set_mode
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.owned_classes import (
     GOVERNED_HOST_CLASS,
     GOVERNED_HOST_OPERATION,
@@ -57,7 +60,7 @@ from tests.codemie_acs.owned_classes import (
     PROJECT_HOST_CLASS,
     PROJECT_HOST_OPERATION,
     HostLessRecord,
-    declare_owned_classes,
+    ProjectHostRecord,
     save_governed_host_record,
     save_host_less_record,
     save_project_host_record,
@@ -104,7 +107,7 @@ class World(NamedTuple):
 
 @pytest.fixture
 def world(sync_engine) -> World:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     for subject_id in (OWNER, HOLDER, ASSISTANT_OWNER):
         add_subject(sync_engine, subject_id)
     project_key = add_lifetime(sync_engine, ())
@@ -307,6 +310,13 @@ def test_an_owner_without_the_operation_permission_has_a_path_and_is_not_allowed
     assert _integration(world, OWNER) == PATH_WITHOUT_PERMISSION
 
 
+def test_an_inactive_owner_has_no_path(world):
+    add_subject(world.engine, "inactive", active=False)
+    _holds(world, "inactive", INTEGRATION_DELETE)
+
+    assert _integration(world, "inactive", record_id=save_host_less_record("inactive")) == NO_PATH
+
+
 def test_the_operation_permission_held_only_in_another_project_does_not_allow_the_owner(world):
     _holds(world, OWNER, GUARDRAIL_MANAGE, project_key=world.other_project_key)
 
@@ -403,12 +413,6 @@ def test_the_own_statement_holds_no_permission_code(owned, operation):
     assert [entry.code for entry in SHIPPED_REGISTRY.permissions if entry.code in text] == []
 
 
-def test_the_service_builds_each_own_statement_one_time():
-    assert statements.own_statement(PROJECT_HOST_CLASS, PROJECT_HOST_OPERATION) is statements.own_statement(
-        PROJECT_HOST_CLASS, PROJECT_HOST_OPERATION
-    )
-
-
 def test_two_owned_classes_that_differ_only_in_their_owner_get_their_own_statements():
     other_owner = replace(HOST_LESS_CLASS, owner=settings.c.project_name)
 
@@ -416,21 +420,6 @@ def test_two_owned_classes_that_differ_only_in_their_owner_get_their_own_stateme
     second = relation.sql_text(statements.own_statement(other_owner, HOST_LESS_OPERATION))
 
     assert first != second
-
-
-def test_the_statement_texts_hold_an_own_statement_for_each_class_and_its_operations_only(monkeypatch):
-    declare_owned_classes(monkeypatch)
-    texts = rule_revision.statement_texts()
-    expected = {
-        f"own.{owned.table.name}.{operation}": (owned, operation)
-        for owned in (GOVERNED_HOST_CLASS, PROJECT_HOST_CLASS, HOST_LESS_CLASS)
-        for operation in owned.operations
-    }
-
-    assert {key: text for key, text in texts.items() if key.startswith("own.")} == {
-        key: relation.sql_text(statements.own_statement(*statement)) for key, statement in expected.items()
-    }
-    assert "own.guardrails.personal-integration.delete" not in texts
 
 
 def _anonymous_owns_a_host_less_record(world: World, *, subject_row: bool) -> str:
@@ -537,3 +526,23 @@ def test_in_enforce_authorize_allows_a_system_label_a_listed_owned_operation_on_
         decision = authorize(context, LISTED_OWNED_OPERATION.name, OwnedTarget(HostLessRecord, world.integration_id))
 
     assert (decision.found, decision.has_path, decision.allowed) == (True, False, True)
+
+
+def test_the_native_owned_check_carries_evidence_for_a_record_and_none_for_a_missing_one(world):
+    user = User(id=HOLDER, username=HOLDER, name=HOLDER, email=f"{HOLDER}@example.com", project_names=[])
+    context = make_context(user, "corr")
+
+    with transactional_session() as session:
+        xact_id = session.execute(text("SELECT pg_current_xact_id()::text")).scalar_one()
+        found, missing = (
+            NativeImplementation().check_owned(
+                context, PROJECT_HOST_OPERATION, OwnedTarget(ProjectHostRecord, record_id), PROJECT_HOST_CLASS
+            )
+            for record_id in (world.guardrail_id, MISSING_RECORD)
+        )
+
+    assert (found.found, found.project_key, str(found.xact_id)) == (True, str(world.project_key), xact_id)
+    assert found.snapshot
+    assert (missing.found, missing.allowed) == (False, False)
+    assert (missing.project_key, missing.xact_id, missing.snapshot) == (None, None, None)
+    assert missing.decided_at is not None

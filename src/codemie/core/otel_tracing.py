@@ -129,7 +129,7 @@ def propagated_span(
     attributes: dict[str, Any] | None = None,
     kind: SpanKind = SpanKind.INTERNAL,
 ) -> Generator[trace.Span, None, None]:
-    """Start a child span inside a thread that doesn't inherit contextvars.
+    """Start a child span inside a background thread.
 
     Attaches the OTel context captured on the HTTP handler thread, starts a child span,
     records any unhandled exception, then detaches on exit — regardless of exception.

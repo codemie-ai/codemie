@@ -14,44 +14,16 @@
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 
 import pytest
 
-from codemie.configs.logger import logger
 from codemie.rest_api.security.user import User
 from codemie_acs.service.decision import ObjectDecision, user_abilities
 from codemie_acs.service.errors import AcsError, raise_check_failed
 from codemie_acs.service.mode import AcsMode
 from codemie_acs.service.registry import registration_for
 from codemie_acs.vocabulary import Verb
-
-
-@dataclasses.dataclass(frozen=True)
-class _Logged:
-    message: str
-    level: int
-    exc_info: tuple | None
-
-
-class _Capture(logging.Handler):
-    def __init__(self) -> None:
-        super().__init__()
-        self.records: list[_Logged] = []
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.records.append(_Logged(record.getMessage(), record.levelno, record.exc_info))
-
-
-@pytest.fixture
-def captured_logs():
-    handler = _Capture()
-    logger.handlers.insert(0, handler)
-    try:
-        yield handler.records
-    finally:
-        logger.removeHandler(handler)
 
 
 def _decision(*verbs: Verb) -> ObjectDecision:

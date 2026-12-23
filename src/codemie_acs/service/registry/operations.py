@@ -152,7 +152,7 @@ _NAMED_OPERATIONS: Final[tuple[OperationEntry, ...]] = (
 )
 
 _NAMED_CLASSES: Final = frozenset(PermissionClass) - {PermissionClass.OBJECT, PermissionClass.ADMIN_SCOPE}
-_NO_NAMED_OPERATION: Final = frozenset({"workflow:author-mcp", "skill:author-mcp", "mapping:manage"})
+_NO_NAMED_OPERATION: Final = frozenset({"mapping:manage"})
 _NAMED_ADMIN_SCOPE: Final = frozenset({"integration:manage-llm-key"})
 
 

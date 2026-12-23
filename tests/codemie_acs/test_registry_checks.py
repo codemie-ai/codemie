@@ -17,21 +17,18 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from sqlalchemy import column, literal_column, table
-from sqlalchemy.dialects.postgresql import JSONB
 
-from codemie_acs.repository.legacy_tables import assistants, workflows
+from codemie_acs.repository.legacy_tables import workflows
 from codemie_acs.service.registry import owned_class_for
 from codemie_acs.service.registry.entries import (
     FieldProjection,
-    GovernedHost,
     MethodTableEntry,
     OperationEntry,
     OperationKey,
     OwnedClassEntry,
     PermissionEntry,
-    ProjectHost,
     Registry,
+    RetirementEntry,
     RoleEntry,
     RolePermissionEntry,
     RouteLink,
@@ -41,57 +38,11 @@ from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
 from codemie_acs.service.registry.type_rules import TYPE_RULES
 from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, TargetKind, Verb
 from tests.codemie_acs.owned_classes import declare_owned_classes
-from tests.codemie_acs.test_role_tables import MALFORMED_PERMISSION_CODES
 
 VIEW = PermissionEntry("p:view", PermissionClass.OBJECT, "View")
 FULL_RULES = {entry.type: entry for entry in TYPE_RULES}
 ASSISTANT_RULE = FULL_RULES[ObjectType.ASSISTANT]
-WORKFLOW_RULE = FULL_RULES[ObjectType.WORKFLOW]
 CONVERSATION_RULE = FULL_RULES[ObjectType.CONVERSATION]
-
-
-def test_duplicate_operation_key_is_rejected():
-    with pytest.raises(ValueError, match="operation"):
-        Registry(
-            revision=1,
-            permissions=(VIEW,),
-            type_rules=(ASSISTANT_RULE,),
-            operations=(
-                OperationEntry("read", "p:view", ObjectType.ASSISTANT, OperationVerb.VIEW),
-                OperationEntry("read", "p:view", ObjectType.ASSISTANT, OperationVerb.USE),
-            ),
-            resources=("p", "assistant"),
-        )
-
-
-@pytest.mark.parametrize("code", MALFORMED_PERMISSION_CODES)
-def test_malformed_permission_code_is_rejected(code):
-    with pytest.raises(ValueError, match="code format"):
-        Registry(
-            revision=1,
-            permissions=(PermissionEntry(code, PermissionClass.OBJECT, "Malformed"),),
-            resources=("p", "assistant", "Assistant", "assistant_x", "аssistant"),
-        )
-
-
-def test_role_permission_of_an_unknown_permission_is_rejected():
-    with pytest.raises(ValueError, match="'p:nope'"):
-        Registry(
-            revision=1,
-            permissions=(VIEW,),
-            roles=(RoleEntry("viewer", "Viewer"),),
-            role_permissions=(RolePermissionEntry("viewer", "p:view"), RolePermissionEntry("viewer", "p:nope")),
-            resources=("p",),
-        )
-
-
-def test_parent_absent_from_the_registry_is_rejected():
-    with pytest.raises(ValueError, match="parent"):
-        Registry(
-            revision=1,
-            permissions=(PermissionEntry("p:view:name", PermissionClass.OBJECT, "View name", parent_code="p:view"),),
-            resources=("p",),
-        )
 
 
 def test_one_error_names_every_problem():
@@ -100,22 +51,18 @@ def test_one_error_names_every_problem():
             revision=1,
             permissions=(
                 VIEW,
-                VIEW,
                 PermissionEntry("assitant:read", PermissionClass.OBJECT, "Read"),
-                PermissionEntry("Bad", PermissionClass.OBJECT, "Bad"),
+                PermissionEntry("p:manage-any", PermissionClass.ADMIN_SCOPE, "Manage any"),
             ),
-            roles=(RoleEntry("viewer", "Viewer", assign_permission_code="p:nope"),),
-            role_permissions=(RolePermissionEntry("db_role", "p:view"),),
-            resources=("p",),
+            resources=("p", "p"),
         )
 
     problems = str(error.value).splitlines()[1:]
     assert problems == [
-        "- it holds the permission 'p:view' more than once",
+        "- it holds the resource 'p' more than once",
         "- the permission 'assitant:read' is of the resource 'assitant', which it does not list",
-        "- the permission 'Bad' breaks the code format",
-        "- it gives a permission to the role 'db_role', which it does not hold",
-        "- it makes 'p:nope' the assign permission of the role 'viewer' but does not hold it",
+        "- the admin-scope permission 'p:manage-any' has no reader: no type and verb, no member marker, "
+        "and no operation names it",
     ]
 
 
@@ -127,13 +74,14 @@ READ = OperationEntry("p.read", "p:view", ObjectType.ASSISTANT, OperationVerb.VI
 RUN = OperationEntry("p.run", "p:run")
 OWN = OperationEntry("p.own", "p:own")
 OWN_ON_ASSISTANT = OperationEntry("p.own-mapping", "p:own", ObjectType.ASSISTANT, OperationVerb.USE)
+VIEWER = RoleEntry("viewer", "Viewer")
 
 
 def _registry(**parts) -> Registry:
     return Registry(
         revision=1,
-        permissions=(VIEW, PLATFORM, OWNED, FIELD, ASSISTANT_FIELD),
         **{
+            "permissions": (VIEW, PLATFORM, OWNED, FIELD, ASSISTANT_FIELD),
             "resources": ("p", "assistant"),
             "operations": (READ, RUN, OWN, OWN_ON_ASSISTANT),
             "type_rules": (ASSISTANT_RULE,),
@@ -148,16 +96,55 @@ def _problems(**parts) -> list[str]:
     return str(error.value).splitlines()[1:]
 
 
-def test_an_operation_of_an_unknown_permission_is_rejected():
-    assert _problems(operations=(READ, OperationEntry("p.nope", "p:nope"))) == [
-        "- the operation 'p.nope' names the permission 'p:nope', which the registry does not hold"
-    ]
+@pytest.mark.parametrize(
+    ("parts", "reference"),
+    [
+        (
+            {"permissions": (VIEW, replace(FIELD, parent_code="p:old")), "operations": (READ,)},
+            "the permission 'p:view:name' names the permission 'p:old'",
+        ),
+        (
+            {"operations": (replace(RUN, permission_code="p:old"),)},
+            "the operation 'p.run' names the permission 'p:old'",
+        ),
+        (
+            {"operations": (replace(READ, type=ObjectType.WORKFLOW),)},
+            "the operation 'p.read' names the type rule 'workflow'",
+        ),
+        (
+            {"roles": (replace(VIEWER, assign_permission_code="p:old"),)},
+            "the role 'viewer' names the permission 'p:old'",
+        ),
+        (
+            {"roles": (VIEWER,), "role_permissions": (RolePermissionEntry("viewer", "p:old"),)},
+            "the role 'viewer' names the permission 'p:old'",
+        ),
+        (
+            {"role_permissions": (RolePermissionEntry("dropped", "p:view"),)},
+            "a role permission names the role 'dropped'",
+        ),
+    ],
+    ids=["parent", "operation permission", "operation type", "assign permission", "role permission", "role"],
+)
+def test_a_reference_to_an_entry_the_registry_does_not_hold_is_rejected_also_when_it_is_retired(parts, reference):
+    problems = _problems(**parts, retirements=(RetirementEntry("p:old", "p:view"),))
+
+    assert problems == [f"- {reference}, which the registry does not hold"]
 
 
-def test_an_operation_of_a_type_with_no_type_rule_is_rejected():
-    problems = _problems(operations=(OperationEntry("p.read", "p:view", ObjectType.WORKFLOW, OperationVerb.VIEW),))
+@pytest.mark.parametrize(
+    ("parts", "kind"),
+    [
+        ({"permissions": (VIEW, replace(VIEW, display_name="Other")), "operations": ()}, "permission"),
+        ({"operations": (READ, replace(READ, verb=OperationVerb.USE))}, "operation"),
+        ({"type_rules": (ASSISTANT_RULE, replace(ASSISTANT_RULE, table=workflows))}, "type rule"),
+        ({"roles": (VIEWER, replace(VIEWER, confined=True))}, "role"),
+    ],
+)
+def test_two_entries_with_one_key_are_rejected(parts, kind):
+    [problem] = _problems(**parts)
 
-    assert problems == ["- the operation 'p.read' of the type 'workflow' is of a type with no type rule"]
+    assert problem.startswith(f"- it holds the {kind} ") and problem.endswith(" more than once")
 
 
 @pytest.mark.parametrize(
@@ -281,36 +268,6 @@ def test_a_type_rule_with_no_verbs_is_rejected():
     assert problems == ["- the type rule of the type 'assistant' has no verbs"]
 
 
-def test_an_owner_over_a_column_of_another_declared_table_is_rejected():
-    problems = _problems(
-        type_rules=(replace(ASSISTANT_RULE, owner=workflows.c.created_by), WORKFLOW_RULE),
-        resources=("p", "assistant", "workflow"),
-    )
-
-    assert problems == [
-        "- the type rule of the type 'assistant' has the owner over the column 'workflows.created_by', "
-        "which is not of its table 'assistants'"
-    ]
-
-
-@pytest.mark.parametrize("part", ("id_column", "project", "row_condition"))
-def test_every_expression_of_a_type_rule_is_held_to_its_own_table(part):
-    problems = _problems(type_rules=(replace(ASSISTANT_RULE, **{part: workflows.c.project == "x"}),))
-
-    assert len(problems) == 1
-    assert "'assistant'" in problems[0]
-    assert "'workflows.project'" in problems[0]
-
-
-def test_an_owner_over_a_column_of_no_table_is_rejected():
-    problems = _problems(type_rules=(replace(ASSISTANT_RULE, owner=column("x")),))
-
-    assert problems == [
-        "- the type rule of the type 'assistant' has the owner over the column 'x', "
-        "which is not of its table 'assistants'"
-    ]
-
-
 def test_two_type_rules_on_one_table_are_rejected_and_each_names_its_type():
     shared = replace(ASSISTANT_RULE, type=ObjectType.WORKFLOW)
 
@@ -320,21 +277,6 @@ def test_two_type_rules_on_one_table_are_rejected_and_each_names_its_type():
         "- the type rule of the type 'assistant' shares the table 'assistants' with another type rule",
         "- the type rule of the type 'workflow' shares the table 'assistants' with another type rule",
     ]
-
-
-def test_a_type_rule_of_an_unregistered_resource_is_rejected():
-    problems = _problems(type_rules=(replace(ASSISTANT_RULE, type=ObjectType.WORKFLOW),), operations=())
-
-    assert problems == [
-        "- the type rule of the type 'workflow' names the resource 'workflow', which the registry does not list"
-    ]
-
-
-def test_a_suspended_flag_over_another_table_is_rejected():
-    problems = _problems(type_rules=(replace(ASSISTANT_RULE, suspended_flag=column("x") == literal_column("'y'")),))
-
-    assert len(problems) == 1
-    assert "the suspended flag over the column 'x'" in problems[0]
 
 
 @pytest.mark.parametrize(
@@ -361,52 +303,15 @@ def test_an_admin_scope_permission_of_a_type_rule_type_with_no_type_or_no_verb_i
     ]
 
 
-@pytest.mark.parametrize(
-    ("permission", "problem"),
-    [
-        (
-            PermissionEntry(
-                "assistant:view-any",
-                PermissionClass.ADMIN_SCOPE,
-                "assistant:view-any",
-                type=ObjectType.ASSISTANT,
-                verb=Verb.MANAGE,
-            ),
-            "- the permission 'assistant:view-any' has the type and verb of 'assistant:manage-any'",
-        ),
-        (
-            PermissionEntry(
-                "assistant:manage-llm-key",
-                PermissionClass.ADMIN_SCOPE,
-                "assistant:manage-llm-key",
-                type=ObjectType.ASSISTANT,
-                verb=Verb.MANAGE,
-            ),
-            "- the permission 'assistant:manage-llm-key' has the type and verb of 'assistant:manage-any'",
-        ),
-        (
-            PermissionEntry(
-                "assistant:view-any",
-                PermissionClass.OBJECT,
-                "assistant:view-any",
-                type=ObjectType.ASSISTANT,
-                verb=Verb.VIEW,
-            ),
-            "- the permission 'assistant:view-any' has a type or a verb but is not admin-scope",
-        ),
-    ],
-    ids=("other-any-code", "not-an-any-code", "not-admin-scope"),
-)
-def test_a_permission_whose_type_and_verb_do_not_give_its_admin_scope_any_code_is_rejected(permission, problem):
-    with pytest.raises(ValueError) as error:
-        Registry(
-            revision=1,
-            permissions=(permission,),
-            resources=("assistant",),
-            type_rules=(ASSISTANT_RULE,),
-        )
+def test_a_permission_with_a_type_and_a_verb_that_is_not_admin_scope_is_rejected():
+    permission = replace(TYPED_ADMIN, permission_class=PermissionClass.OBJECT)
 
-    assert str(error.value).splitlines()[1:] == [problem]
+    with pytest.raises(ValueError) as error:
+        Registry(revision=1, permissions=(permission,), resources=("assistant",), type_rules=(ASSISTANT_RULE,))
+
+    assert str(error.value).splitlines()[1:] == [
+        "- the permission 'assistant:edit-any' has a type or a verb but is not admin-scope"
+    ]
 
 
 MEMBER_MARKER_PROBLEM = "- permission {code} has the member marker but is not admin-scope with no type and no verb"
@@ -594,9 +499,8 @@ WORKFLOW_OWNED_CLASS = OwnedClassEntry(
     table=workflows,
     id_column=workflows.c.id,
     owner=workflows.c.created_by["id"].astext == "u",
-    operations=(OWN.name,),
+    operations=("user-preference.manage",),
 )
-OTHER_WORKFLOWS = table("workflows", column("missing"), column("project"))
 
 
 class WorkflowModel:
@@ -607,163 +511,15 @@ class UnmappedModel:
     pass
 
 
-def test_an_owned_class_over_columns_of_its_own_table_loads():
-    registry = _registry(owned_classes=(WORKFLOW_OWNED_CLASS,))
-
-    assert registry.owned_classes == (WORKFLOW_OWNED_CLASS,)
-
-
-def test_an_owner_of_an_owned_class_over_a_column_of_another_table_is_rejected():
-    owned_class = replace(WORKFLOW_OWNED_CLASS, owner=assistants.c.created_by["id"].astext == "u")
-
-    problems = _problems(owned_classes=(owned_class,))
-
-    assert problems == [
-        "- the owned class of the table 'workflows' has the owner over the column 'assistants.created_by', "
-        "which is not of its table 'workflows'"
-    ]
-
-
-def test_an_owner_of_an_owned_class_over_a_column_of_no_table_is_rejected():
-    problems = _problems(owned_classes=(replace(WORKFLOW_OWNED_CLASS, owner=column("x") == "u"),))
-
-    assert problems == [
-        "- the owned class of the table 'workflows' has the owner over the column 'x', "
-        "which is not of its table 'workflows'"
-    ]
-
-
-SAME_NAMED_ASSISTANTS = table("assistants", column("created_by", JSONB))
-SAME_NAMED_WORKFLOWS = table("workflows", column("created_by", JSONB))
-
-
-@pytest.mark.parametrize(
-    ("parts", "expected"),
-    [
-        (
-            {"type_rules": (replace(ASSISTANT_RULE, owner=SAME_NAMED_ASSISTANTS.c.created_by["id"].astext == "u"),)},
-            "- the type rule of the type 'assistant' has the owner over the column 'assistants.created_by', "
-            "which is not of its table 'assistants'",
-        ),
-        (
-            {
-                "owned_classes": (
-                    replace(WORKFLOW_OWNED_CLASS, owner=SAME_NAMED_WORKFLOWS.c.created_by["id"].astext == "u"),
-                )
-            },
-            "- the owned class of the table 'workflows' has the owner over the column 'workflows.created_by', "
-            "which is not of its table 'workflows'",
-        ),
-    ],
-    ids=["type rule", "owned class"],
-)
-def test_an_owner_over_a_same_named_column_of_another_table_object_is_rejected(parts, expected):
-    assert expected in _problems(**parts)
-
-
-def test_an_owned_class_with_a_governed_host_of_a_type_with_no_type_rule_is_rejected():
-    owned_class = replace(WORKFLOW_OWNED_CLASS, host=GovernedHost(ObjectType.WORKFLOW, workflows.c.id))
-
-    problems = _problems(owned_classes=(owned_class,))
-
-    assert "- the owned class of the table 'workflows' has a host of the type 'workflow', which has no type rule" in (
-        problems
-    )
-
-
-def test_an_owned_class_with_hosts_over_columns_of_its_own_table_loads():
-    governed = replace(
-        WORKFLOW_OWNED_CLASS,
-        operations=(OWN_ON_ASSISTANT.name,),
-        host=GovernedHost(ObjectType.ASSISTANT, workflows.c.project),
-    )
-    project = replace(WORKFLOW_OWNED_CLASS, host=ProjectHost(workflows.c.project))
-
-    assert _registry(owned_classes=(governed,)).owned_classes == (governed,)
-    assert _registry(owned_classes=(project,)).owned_classes == (project,)
-
-
-@pytest.mark.parametrize(
-    ("owned_class", "name"),
-    [
-        (replace(WORKFLOW_OWNED_CLASS, id_column=OTHER_WORKFLOWS.c.missing), "id column"),
-        (
-            replace(
-                WORKFLOW_OWNED_CLASS,
-                operations=(OWN_ON_ASSISTANT.name,),
-                host=GovernedHost(ObjectType.ASSISTANT, OTHER_WORKFLOWS.c.missing),
-            ),
-            "host id column",
-        ),
-        (replace(WORKFLOW_OWNED_CLASS, host=ProjectHost(OTHER_WORKFLOWS.c.missing)), "host project column"),
-    ],
-)
-def test_an_owned_class_naming_a_column_its_table_lacks_is_rejected(owned_class, name):
-    problems = _problems(owned_classes=(owned_class,))
-
-    assert problems == [
-        f"- the owned class of the table 'workflows' has the {name} over the column 'workflows.missing', "
-        "which is not of its table 'workflows'"
-    ]
-
-
-def test_two_owned_classes_on_one_table_are_rejected():
-    problems = _problems(owned_classes=(WORKFLOW_OWNED_CLASS, WORKFLOW_OWNED_CLASS))
-
-    assert "- it holds the owned class 'workflows' more than once" in problems
-
-
-def test_an_owned_class_that_names_no_operation_is_rejected():
-    problems = _problems(owned_classes=(replace(WORKFLOW_OWNED_CLASS, operations=()),))
-
-    assert problems == ["- the owned class of the table 'workflows' names no operation"]
-
-
-@pytest.mark.parametrize(
-    ("operations", "host", "expected"),
-    [
-        (("p.nope",), None, "the operation 'p.nope'"),
-        ((RUN.name,), None, "the operation 'p.run'"),
-        (
-            (OWN.name,),
-            GovernedHost(ObjectType.ASSISTANT, workflows.c.project),
-            "the operation 'p.own' of the type 'assistant'",
-        ),
-        ((OWN_ON_ASSISTANT.name,), None, "the operation 'p.own-mapping'"),
-    ],
-    ids=["unknown", "not own", "own of no host type", "own of another host type"],
-)
-def test_an_owned_class_naming_an_operation_that_is_not_an_own_operation_of_its_host_type_is_rejected(
-    operations, host, expected
-):
-    problems = _problems(owned_classes=(replace(WORKFLOW_OWNED_CLASS, operations=operations, host=host),))
-
-    assert problems == [
-        f"- the owned class of the table 'workflows' names {expected}, "
-        "which is not an owned-record operation of its host type"
-    ]
-
-
-def test_an_own_operation_named_by_two_owned_classes_is_rejected():
-    other = OwnedClassEntry(
-        table=assistants, id_column=assistants.c.id, owner=assistants.c.project == "u", operations=(OWN.name,)
-    )
-
-    problems = _problems(owned_classes=(WORKFLOW_OWNED_CLASS, other))
-
-    assert problems == ["- the operation 'p.own' is named by more than one owned class"]
-
-
 def test_the_shipped_registry_holds_no_owned_class():
     assert SHIPPED_REGISTRY.owned_classes == ()
     assert owned_class_for(WorkflowModel) is None
 
 
 def test_an_owned_class_is_found_by_the_table_of_its_model_only_under_a_registry_that_holds_it(monkeypatch):
-    owned_class = replace(WORKFLOW_OWNED_CLASS, operations=("user-preference.manage",))
-    declare_owned_classes(monkeypatch, replace(SHIPPED_REGISTRY, owned_classes=(owned_class,)))
+    declare_owned_classes(monkeypatch, replace(SHIPPED_REGISTRY, owned_classes=(WORKFLOW_OWNED_CLASS,)))
 
-    assert owned_class_for(WorkflowModel) is owned_class
+    assert owned_class_for(WorkflowModel) is WORKFLOW_OWNED_CLASS
     assert owned_class_for(UnmappedModel) is None
 
 
@@ -859,3 +615,36 @@ def test_a_projection_naming_an_update_operation_that_is_no_object_operation_of_
         "- the projection 'name' of the type 'assistant' names the update operation 'assistant.update', "
         "which is not an object operation of the type 'assistant'"
     ]
+
+
+TO_VIEW = RetirementEntry("p:old", "p:view")
+
+
+@pytest.mark.parametrize(
+    ("parts", "problem"),
+    [
+        ({"retirements": (RetirementEntry("p:old"),)}, "it retires the permission 'p:old' with no successor"),
+        (
+            {"retirements": (RetirementEntry("p:old", "p:nope"),)},
+            "it retires the permission 'p:old' to 'p:nope', which it does not hold as a permission",
+        ),
+        (
+            {"retirements": (RetirementEntry("p:old", "p:gone"), RetirementEntry("p:gone", "p:view"))},
+            "it retires the permission 'p:old' to 'p:gone', which it retires too",
+        ),
+        (
+            {"retirements": (RetirementEntry("p:run", "p:view"),), "operations": (READ, OWN, OWN_ON_ASSISTANT)},
+            "it retires the permission 'p:run' but still holds it",
+        ),
+        ({"retirements": (TO_VIEW, TO_VIEW)}, "it holds the retirement 'p:old' more than once"),
+    ],
+    ids=[
+        "no-successor",
+        "unknown-successor",
+        "retired-successor",
+        "still-listed",
+        "listed-twice",
+    ],
+)
+def test_an_invalid_retirement_fails_the_registry_build(parts, problem):
+    assert _problems(**parts) == [f"- {problem}"]

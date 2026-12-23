@@ -55,10 +55,3 @@ class RegistryInvalidError(ValueError):
     def __init__(self, problems: Sequence[str]) -> None:
         super().__init__("the ACS registry is invalid:\n" + "\n".join(f"- {problem}" for problem in problems))
         self.problems = tuple(problems)
-
-
-class RegistryWaitTimeoutError(RuntimeError):
-    def __init__(self, revision: int, database_revision: int | None) -> None:
-        super().__init__(f"the database ACS registry revision {database_revision} did not reach {revision} in time")
-        self.revision = revision
-        self.database_revision = database_revision

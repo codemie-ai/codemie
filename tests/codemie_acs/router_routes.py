@@ -30,7 +30,8 @@ import codemie_acs.rest_api.routers as acs_routers
 from codemie.enterprise.mcp_auth import router as mcp_auth_module
 from codemie.rest_api.routers import integration_gateway_alerts, integration_gateway_authz, integration_gateway_llm
 from codemie.rest_api.security.authentication import authenticate
-from codemie_acs.rest_api.security import AcsForm, Authorized, Gate, anonymous_context
+from codemie_acs.rest_api.security import Authorized, Gate, anonymous_context
+from codemie_acs.rest_api.streams import AcsForm
 from codemie_acs.service import facade
 from codemie_acs.service.registry import object_operation_verb, registration_for
 from codemie_acs.service.registry.entries import OperationKey

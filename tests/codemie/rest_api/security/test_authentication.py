@@ -45,7 +45,7 @@ from codemie.rest_api.security.user_context import (
 )
 from codemie.rest_api.security.idp.local import LocalIdp
 from codemie.configs import config
-from codemie_acs.api import AcsChannel
+from codemie_acs.context_api import AcsChannel
 from codemie_acs.service.context import (
     SubjectType,
     get_request_context,

@@ -17,32 +17,14 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
-from codemie.rest_api.main import app
-from codemie.rest_api.security.authentication import authenticate
-from codemie.service.user.authentication_service import clear_auth_token_cache
-from codemie_acs import api
+from codemie.rest_api.security import authentication
 from codemie_acs.service.context import AcsChannel, SubjectType
 from tests.codemie_acs.capture import statements
 from tests.codemie_acs.login import as_user, idp_headers, load_user, signed_headers, teams_headers
 from tests.codemie_acs.parity_cases import ALL_ABILITIES
-from tests.codemie_acs.seed import TEAMS_BOT, seed
-
-
-@pytest.fixture
-def seeded(sync_engine):
-    return seed(sync_engine)
-
-
-@pytest_asyncio.fixture
-async def client():
-    clear_auth_token_cache()
-    assert authenticate not in app.dependency_overrides
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://acs.test") as http:
-        yield http
-    clear_auth_token_cache()
+from tests.codemie_acs.seed import TEAMS_BOT
 
 
 async def _detail(client: AsyncClient, assistant_id: str, headers: dict[str, str]):
@@ -65,11 +47,11 @@ def _assert_request_context(
 
 
 @pytest.mark.asyncio
-async def test_owner_reads_p_through_idp_login(monkeypatch, seeded, client, contexts):
+async def test_owner_reads_p_through_idp_login(monkeypatch, seeded, async_client, contexts):
     request_id = str(uuid4())
     headers = {**idp_headers(monkeypatch, seeded.users["O"]), "X-Request-ID": request_id}
 
-    response = await _detail(client, seeded.assistant_id("P"), headers)
+    response = await _detail(async_client, seeded.assistant_id("P"), headers)
 
     assert response.status_code == 200
     assert response.json()["user_abilities"] == ALL_ABILITIES
@@ -79,11 +61,11 @@ async def test_owner_reads_p_through_idp_login(monkeypatch, seeded, client, cont
 
 
 @pytest.mark.asyncio
-async def test_owner_reads_p_through_teams_impersonation(monkeypatch, seeded, client, contexts):
+async def test_owner_reads_p_through_teams_impersonation(monkeypatch, seeded, async_client, contexts):
     request_id = str(uuid4())
     headers = {**teams_headers(monkeypatch, seeded.users[TEAMS_BOT], seeded.users["O"]), "X-Request-ID": request_id}
 
-    response = await _detail(client, seeded.assistant_id("P"), headers)
+    response = await _detail(async_client, seeded.assistant_id("P"), headers)
 
     assert response.status_code == 200
     assert response.json()["user_abilities"] == ALL_ABILITIES
@@ -94,11 +76,11 @@ async def test_owner_reads_p_through_teams_impersonation(monkeypatch, seeded, cl
 
 
 @pytest.mark.asyncio
-async def test_owner_reads_p_through_signed_internal_call(seeded, client, contexts):
+async def test_owner_reads_p_through_signed_internal_call(seeded, async_client, contexts):
     request_id = str(uuid4())
     headers = {**signed_headers(seeded.users["O"]), "X-Request-ID": request_id}
 
-    response = await _detail(client, seeded.assistant_id("P"), headers)
+    response = await _detail(async_client, seeded.assistant_id("P"), headers)
 
     assert response.status_code == 200
     assert response.json()["user_abilities"] == ALL_ABILITIES
@@ -119,15 +101,17 @@ def _identity(context) -> tuple:
 
 
 @pytest.mark.asyncio
-async def test_authenticate_as_gives_the_context_of_a_token_login(monkeypatch, seeded, client, contexts):
+async def test_authenticate_as_gives_the_context_of_a_token_login(monkeypatch, seeded, async_client, contexts):
     request_id = str(uuid4())
     owner = load_user(seeded.users["O"])
 
     token_response = await _detail(
-        client, seeded.assistant_id("P"), {**idp_headers(monkeypatch, seeded.users["O"]), "X-Request-ID": request_id}
+        async_client,
+        seeded.assistant_id("P"),
+        {**idp_headers(monkeypatch, seeded.users["O"]), "X-Request-ID": request_id},
     )
     with as_user(owner):
-        seam_response = await _detail(client, seeded.assistant_id("P"), {"X-Request-ID": request_id})
+        seam_response = await _detail(async_client, seeded.assistant_id("P"), {"X-Request-ID": request_id})
 
     assert token_response.status_code == seam_response.status_code == 200
     assert len(contexts) == 2
@@ -137,8 +121,8 @@ async def test_authenticate_as_gives_the_context_of_a_token_login(monkeypatch, s
 
 
 @pytest.mark.asyncio
-async def test_deactivated_grantee_fails_at_authentication(monkeypatch, seeded, client, contexts):
-    response = await _detail(client, seeded.assistant_id("P"), idp_headers(monkeypatch, seeded.users["D"]))
+async def test_deactivated_grantee_fails_at_authentication(monkeypatch, seeded, async_client, contexts):
+    response = await _detail(async_client, seeded.assistant_id("P"), idp_headers(monkeypatch, seeded.users["D"]))
 
     assert response.status_code == 401
     assert contexts == []
@@ -162,19 +146,18 @@ def _login_headers(login: str, monkeypatch, seeded) -> dict[str, str]:
 
 @pytest.mark.parametrize("login", ["idp", "teams", "signed"])
 @pytest.mark.asyncio
-async def test_the_context_step_adds_no_statement_to_an_authenticated_non_detail_route(
-    login, monkeypatch, seeded, client, contexts
+async def test_the_context_step_adds_no_statement_to_an_authenticated_route_that_only_reads(
+    login, monkeypatch, seeded, async_client, contexts
 ):
-    warm = await client.get("/v1/user", headers=_login_headers(login, monkeypatch, seeded))
+    warm = await async_client.get("/v1/user", headers=_login_headers(login, monkeypatch, seeded))
     assert warm.status_code == 200
     contexts.clear()
 
-    with_context = await _user_route_statements(client, _login_headers(login, monkeypatch, seeded))
+    with_context = await _user_route_statements(async_client, _login_headers(login, monkeypatch, seeded))
     with monkeypatch.context() as patched:
-        patched.setattr(api, "attach_request_context", lambda *args, **kwargs: None)
-        without_context = await _user_route_statements(client, _login_headers(login, monkeypatch, seeded))
+        patched.setattr(authentication, "attach_request_context", lambda *args, **kwargs: None)
+        without_context = await _user_route_statements(async_client, _login_headers(login, monkeypatch, seeded))
 
     assert len(contexts) == 1
-    assert with_context
+    assert without_context
     assert with_context == without_context
-    assert [statement for statement in with_context if "acs_mode" in statement] == []

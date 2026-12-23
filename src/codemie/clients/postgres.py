@@ -29,6 +29,7 @@ from urllib.parse import quote_plus
 
 from codemie.configs import config
 from codemie.configs.logger import logger
+from codemie_acs.context_api import forget_audit_settings, install_before_a_write
 
 
 def _get_gcp_iam_token() -> str:
@@ -88,6 +89,15 @@ def _register_iam_token_event(
     @event.listens_for(target, "do_connect")
     def _inject_iam_token(dialect, conn_rec, cargs, cparams):
         cparams["password"] = _get_iam_token(host=host, port=port, user=user)
+
+
+def _register_audit_listeners(engine) -> None:
+    """Set the audit settings of each transaction just before its first write."""
+    from sqlalchemy import event
+
+    target = engine.sync_engine if hasattr(engine, "sync_engine") else engine
+    event.listen(target, "begin", forget_audit_settings)
+    event.listen(target, "before_cursor_execute", install_before_a_write)
 
 
 class PostgresClient:
@@ -151,19 +161,31 @@ class PostgresClient:
         """
         pid = os.getpid()
         if pid not in cls._engines:
-            cls._engines[pid] = create_engine(
-                url=cls._get_connection_string(),
-                echo=False,  # config.is_local
-                pool_pre_ping=True,
+            cls._engines[pid] = cls._create_sync_engine(
                 pool_size=config.PG_POOL_SIZE if cls.initial_pid == pid else 2,
                 max_overflow=config.PG_MAX_OVERFLOW,
-                json_serializer=lambda v: json.dumps(v, default=pydantic_encoder),
-                connect_args={"options": f"-c search_path={config.DEFAULT_DB_SCHEMA},public"},
             )
-            if config.PG_IAM_AUTH_PROVIDER:
-                _register_iam_token_event(cls._engines[pid])
             atexit.register(cls.cleanup_engine)
         return cls._engines[pid]
+
+    @classmethod
+    def _create_sync_engine(cls, *, pool_size: int, max_overflow: int, pool_timeout: float | None = None):
+        """One sync engine against the application database, with the audit listeners and IAM when configured."""
+        pool_options = {"pool_timeout": pool_timeout} if pool_timeout is not None else {}
+        engine = create_engine(
+            url=cls._get_connection_string(),
+            echo=False,
+            pool_pre_ping=True,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            json_serializer=lambda v: json.dumps(v, default=pydantic_encoder),
+            connect_args={"options": f"-c search_path={config.DEFAULT_DB_SCHEMA},public"},
+            **pool_options,
+        )
+        _register_audit_listeners(engine)
+        if config.PG_IAM_AUTH_PROVIDER:
+            _register_iam_token_event(engine)
+        return engine
 
     @classmethod
     def cleanup_engine(cls):
@@ -186,18 +208,7 @@ class PostgresClient:
         concurrency it was sized for. `pool_timeout` bounds the wait for a free connection
         (SQLAlchemy's default, 30 s, unless the caller needs a shorter bound).
         """
-        engine = create_engine(
-            url=cls._get_connection_string(),
-            echo=False,
-            pool_pre_ping=True,
-            pool_size=pool_size,
-            max_overflow=0,
-            pool_timeout=pool_timeout,
-            json_serializer=lambda v: json.dumps(v, default=pydantic_encoder),
-            connect_args={"options": f"-c search_path={config.DEFAULT_DB_SCHEMA},public"},
-        )
-        if config.PG_IAM_AUTH_PROVIDER:
-            _register_iam_token_event(engine)
+        engine = cls._create_sync_engine(pool_size=pool_size, max_overflow=0, pool_timeout=pool_timeout)
         atexit.register(engine.dispose)
         return engine
 
@@ -289,6 +300,12 @@ class PostgresClient:
         return engines[pid]
 
     @classmethod
+    async def dispose_dedicated_async_engine(cls, name: str) -> None:
+        engine = cls._dedicated_async_engines.get(name, {}).pop(os.getpid(), None)
+        if engine is not None:
+            await engine.dispose()
+
+    @classmethod
     def cleanup_dedicated_async_engines(cls):
         pid = os.getpid()
         for engines in cls._dedicated_async_engines.values():
@@ -331,6 +348,7 @@ class PostgresClient:
             **pool_options,
             **engine_kwargs,
         )
+        _register_audit_listeners(engine)
         if config.PG_IAM_AUTH_PROVIDER:
             _register_iam_token_event(engine)
         return engine
@@ -389,6 +407,11 @@ def alembic_upgrade_enterprise_postgres() -> None:
 # opening their own, so a caller can run several writes in a single transaction. Request-scoped and
 # async-safe, following the same ContextVar pattern as rest_api.security.user_context.
 _current_session: ContextVar[Session | None] = ContextVar("current_db_session", default=None)
+
+
+def clear_ambient_session() -> None:
+    """Drop the ambient `transactional_session()` session from the current context."""
+    _current_session.set(None)
 
 
 class _JoinedSession:

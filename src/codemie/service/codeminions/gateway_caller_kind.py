@@ -31,12 +31,12 @@ own reads (NG3) and shares `live_refusal`.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from concurrent.futures import Executor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from codemie.clients.postgres import get_async_session
 from codemie.configs.logger import logger
+from codemie.core.thread_context import ContextExecutor
 from codemie.core.tool_confirmation_policy import ToolCallPolicy
 from codemie.rest_api.models.codeminions import SessionPhase, SessionState
 from codemie.rest_api.models.settings import Settings
@@ -138,7 +138,7 @@ class SandboxCallerKind:
     lane's own: a fast-lane resolve reads on it, so it never waits behind the default executor's work.
     """
 
-    def __init__(self, verifier: SandboxIdentityVerifier, *, fast_executor: Executor | None = None) -> None:
+    def __init__(self, verifier: SandboxIdentityVerifier, *, fast_executor: ContextExecutor | None = None) -> None:
         self._verifier = verifier
         self._fast_executor = fast_executor
 
@@ -253,7 +253,9 @@ async def _live_caller(
     return _Live(caller, principal, attributes, user)
 
 
-def register_sandbox_kind(kinds: CallerKinds, *, fast_executor: Executor | None = None) -> tuple[str, str] | None:
+def register_sandbox_kind(
+    kinds: CallerKinds, *, fast_executor: ContextExecutor | None = None
+) -> tuple[str, str] | None:
     """Register the sandbox kind with the configured provider's identity verifier and the fast lane's executor.
 
     Returns where the caller token travels, `(token_header, token_scheme)`, when registered; None (nothing registered)

@@ -52,6 +52,7 @@ from codemie.core.models import (
 )
 from codemie.core.routing_info import RoutingInfo
 from codemie.core.thread import CancellationReason, ThreadedGenerator, finalize_thoughts
+from codemie.core.thread_context import ContextThread
 from codemie.enterprise.litellm.proxy_router import handle_agent_exception
 from codemie.rest_api.a2a.client.remote_agent_connection import (
     RemoteAgentConnections,
@@ -883,6 +884,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
         # Assistant execution runs in a separate pool so assistant streams and
         # background generation do not contend with workflow producers/consumers.
         self._start_stream(stream, generator_queue)
+        request_context = contextvars.copy_context()
 
         # We pass an empty string to avoid sending the default None value in the chat history.
         response = StreamedGenerationResult(generated="")
@@ -960,6 +962,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
                 a2ui_envelopes,
                 user_message_received_at,
                 agent,
+                context=request_context,
             )
             raise
         finally:
@@ -1159,14 +1162,12 @@ class StandardAssistantHandler(AssistantRequestHandler):
                 assistant=AssistantDetails(id=self.assistant.id, name=self.assistant.name),
             )
         )
-        # The worker builds the agent on a pool thread that copies no context, and the background
-        # task itself runs in the outer request context where the router's origin block never
+        # The background task runs in the outer request context where the router's origin block never
         # applied - so the worker is handed a snapshot of this context, the way the chat-naming task
         # is, and the run's models read the same origin the first turn would have.
         context = contextvars.copy_context()
         background_tasks.add_task(
             run_assistant_in_thread_pool,
-            context.run,
             self._background_generate,
             request,
             background_task_id,
@@ -1175,6 +1176,7 @@ class StandardAssistantHandler(AssistantRequestHandler):
             include_tool_errors,
             error_detail_level,
             user_message_received_at,
+            context=context,
         )
 
         return BaseModelResponse(
@@ -1455,7 +1457,7 @@ class A2AAssistantHandler(AssistantRequestHandler):
                 worker_done.set()
 
         # The remote call runs on its own thread so chunks reach the UI while it runs and the server loop is free.
-        threading.Thread(target=contextvars.copy_context().run, args=(run_remote,), daemon=True).start()
+        ContextThread(target=run_remote, daemon=True, keep_time=False).start()
 
         # Wait for the first remote frame (or the end of the call): a version rejection arrives before any frame,
         # while an HTTP status can still be returned.

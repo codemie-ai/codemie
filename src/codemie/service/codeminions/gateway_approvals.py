@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from concurrent.futures import Executor
 from typing import Any
 from uuid import uuid4
 
@@ -42,6 +41,7 @@ from sqlalchemy import Engine
 from sqlalchemy.exc import DBAPIError
 
 from codemie.configs.logger import logger
+from codemie.core.thread_context import ContextExecutor
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
@@ -122,7 +122,7 @@ class SessionApprovalSink:
     `executor` is the lane's own, set on the fast lane: `find_or_create` and the claim run on it, so they never wait
     behind the default executor's work. None keeps the default executor."""
 
-    def __init__(self, session_id: str, engine: Engine | None = None, executor: Executor | None = None) -> None:
+    def __init__(self, session_id: str, engine: Engine | None = None, executor: ContextExecutor | None = None) -> None:
         self.session_id = session_id
         self._executor = executor
         self._approvals = CodeMinionsApprovalRepository(engine=engine)

@@ -20,20 +20,19 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from codemie_acs.repository import relation
+from codemie_acs import repository
 
 SNAPSHOT_DIR = Path(__file__).with_name("statement_snapshots")
 MANIFEST_PATH = SNAPSHOT_DIR / "statement_manifest.json"
-LICENSE_HEADER = (Path(relation.__file__).with_name("sql") / "010_acs_mode.sql").read_text().split("\n\n", 1)[0]
+LICENSE_HEADER = (
+    (Path(repository.__file__).with_name("sql") / "010_acs_build_row_key.sql").read_text().split("\n\n", 1)[0]
+)
 GOLDEN_KEYS: tuple[str, ...] = (
     "context.a2a.discover",
     "context.conversation.admin-list.raw",
     "assistant.assistant.read",
     "conversation.conversation.read",
     "skill.skill.read",
-    "assistant.read.verbs",
-    "conversation.read.verbs",
-    "skill.read.verbs",
     "assistant.list.direct_arm",
     "assistant.list.path_arm",
     "assistant.list.named_user",
@@ -42,6 +41,7 @@ GOLDEN_KEYS: tuple[str, ...] = (
     "conversation.list.path_arm",
     "hosted-application.list.path_arm",
     "assistant.row.fields",
+    "assistant.row.operations",
     "permission.effective",
     "permission.provenance",
     "permission.scoped",
@@ -56,11 +56,15 @@ def statement_digest(text: str) -> str:
     return f"sha256:{hashlib.sha256(text.encode()).hexdigest()}"
 
 
+def revision_of(texts: Mapping[str, str]) -> str:
+    digest = hashlib.sha256()
+    for name in sorted(texts):
+        digest.update(f"{name}\0{texts[name]}\0".encode())
+    return digest.hexdigest()
+
+
 def expected_manifest(texts: Mapping[str, str]) -> dict[str, Any]:
-    return {
-        "rule_revision": relation.rule_revision(texts),
-        "statements": {key: statement_digest(text) for key, text in sorted(texts.items())},
-    }
+    return {"statements": {key: statement_digest(text) for key, text in sorted(texts.items())}}
 
 
 def manifest_text(manifest: Mapping[str, Any]) -> str:

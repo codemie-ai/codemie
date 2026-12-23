@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import json
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from enum import StrEnum
 from time import time
 from typing import Any, List, Optional, TypedDict
@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from codemie.chains.base import StreamedGenerationResult
 from codemie.configs import logger
 from codemie.core.models import ChatMessage
+from codemie.core.thread_context import ContextExecutor
 from codemie.rest_api.models.assistant import Assistant, AssistantType
 from codemie.rest_api.models.guardrail import GuardrailEntity
 from codemie.rest_api.models.settings import SettingsBase
@@ -110,7 +111,7 @@ class BedrockAgentCoreRuntimeService(BaseBedrockService):
         if not paged_settings:
             return results
 
-        with ThreadPoolExecutor(max_workers=min(len(paged_settings), 10)) as executor:
+        with ContextExecutor(max_workers=min(len(paged_settings), 10), keep_time=True) as executor:
             future_to_setting = {
                 executor.submit(BedrockAgentCoreRuntimeService._fetch_main_entity_names_for_setting, setting): setting
                 for setting in paged_settings

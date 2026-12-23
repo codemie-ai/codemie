@@ -25,16 +25,14 @@ and provides both synchronous and asynchronous interfaces for toolkit operations
 Key Components:
     - MCPToolkitService: Main service class for managing toolkits
     - TTLCache: Time-based caching for toolkit instances
-    - ThreadPoolExecutor: Handles async operations in synchronous contexts
+    - ContextExecutor: Handles async operations in synchronous contexts
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import hashlib
 import re
-from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from typing import ClassVar, Any, Tuple
 from urllib.parse import urlsplit
@@ -51,6 +49,7 @@ from codemie.core.exceptions import (
     UserTokenRequiredException,
 )
 from codemie.core.models import ToolConfig
+from codemie.core.thread_context import ContextExecutor
 from codemie.rest_api.models.assistant import MCPServerDetails
 from codemie.rest_api.models.settings import SettingsBase
 from codemie.service.security.recovered_run_stop import stop_if_recovered_run
@@ -549,8 +548,8 @@ class MCPToolkitService:
             in_running_loop = False
 
         if in_running_loop:
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                return executor.submit(lambda: asyncio.run(coroutine)).result()
+            with ContextExecutor(max_workers=1, keep_time=True) as executor:
+                return executor.submit(asyncio.run, coroutine).result()
         return asyncio.run(coroutine)
 
     @staticmethod
@@ -1390,10 +1389,8 @@ class MCPToolkitService:
             # Offload the coroutine to a separate thread to avoid deadlock.
             # asyncio.run() is safe to call from a thread with no running loop.
             # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
-            caller_context = contextvars.copy_context()
-            with ThreadPoolExecutor(max_workers=1) as executor:
+            with ContextExecutor(max_workers=1, keep_time=True) as executor:
                 future = executor.submit(
-                    caller_context.run,
                     lambda: asyncio.run(
                         self.get_toolkit_async(
                             server_config=server_config,
@@ -1403,7 +1400,7 @@ class MCPToolkitService:
                             use_cache=should_use_cache,
                             execution_context=execution_context,
                         )
-                    ),
+                    )
                 )
                 return future.result()
         else:

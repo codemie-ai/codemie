@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import ColumnElement
 from sqlalchemy.dialects import postgresql
 
 from codemie.core.workflow_models.workflow_config import WorkflowConfig
@@ -32,13 +33,13 @@ from codemie_acs.vocabulary import ObjectType, Verb
 RULES = {entry.type: entry for entry in TYPE_RULES}
 ALL_VERBS = frozenset({Verb.VIEW, Verb.USE, Verb.EDIT, Verb.MANAGE})
 EXPECTED = {
-    ObjectType.ASSISTANT: ("assistant", "assistant_id", "assistants"),
-    ObjectType.DATA_SOURCE: ("data-source", "index_id", "index_info"),
-    ObjectType.WORKFLOW: ("workflow", "workflow_id", "workflows"),
-    ObjectType.INTEGRATION: ("integration", "setting_id", "settings"),
-    ObjectType.SKILL: ("skill", "skill_id", "skills"),
-    ObjectType.CONVERSATION: ("conversation", "conversation_id", "conversations"),
-    ObjectType.HOSTED_APPLICATION: ("hosted-application", "app_id", "hosted_applications"),
+    ObjectType.ASSISTANT: ("assistant_id", "assistants"),
+    ObjectType.DATA_SOURCE: ("index_id", "index_info"),
+    ObjectType.WORKFLOW: ("workflow_id", "workflows"),
+    ObjectType.INTEGRATION: ("setting_id", "settings"),
+    ObjectType.SKILL: ("skill_id", "skills"),
+    ObjectType.CONVERSATION: ("conversation_id", "conversations"),
+    ObjectType.HOSTED_APPLICATION: ("app_id", "hosted_applications"),
 }
 MODELS = {
     ObjectType.ASSISTANT: Assistant,
@@ -60,16 +61,16 @@ RULE_VALUES = {
 }
 
 
-def _expressions(entry: TypeRuleEntry):
-    return [value for _, value in entry.expressions()]
+def _expressions(entry: TypeRuleEntry) -> list[ColumnElement]:
+    parts = (entry.id_column, entry.owner, entry.project, entry.row_condition, entry.suspended_flag)
+    return [part for part in parts if part is not None]
 
 
 @pytest.mark.parametrize("object_type", list(EXPECTED))
-def test_resource_id_parameter_and_table_of_each_type(object_type):
-    resource, id_param, table_name = EXPECTED[object_type]
+def test_id_parameter_and_table_of_each_type(object_type):
+    id_param, table_name = EXPECTED[object_type]
     entry = RULES[object_type]
 
-    assert entry.resource == resource
     assert entry.id_param == id_param
     assert entry.table.name == table_name
     assert entry.id_column.table is entry.table

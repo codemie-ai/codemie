@@ -133,7 +133,7 @@ def test_start_frees_pending_slot_when_stream_raises():
     executor.stream.side_effect = RuntimeError("boom")
     _, start = module.build_callbacks(EXEC_ID)
 
-    with patch.object(module, "execution_registry", registry), patch.object(module.threading, "Thread") as thread_cls:
+    with patch.object(module, "execution_registry", registry), patch.object(module, "ContextThread") as thread_cls:
         # Run the thread target inline to keep the test deterministic.
         thread_cls.side_effect = lambda target, args=(), **kw: SimpleNamespace(
             start=lambda: target(*args), daemon=kw.get("daemon")

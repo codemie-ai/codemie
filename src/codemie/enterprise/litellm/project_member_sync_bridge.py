@@ -28,6 +28,7 @@ from typing import Any
 
 from codemie.configs import logger
 from codemie.core.event_loop import adopt_background, get_main_event_loop
+from codemie.core.thread_context import ContextThread
 
 
 def _log_abandoned(member_key: str, timeout: float) -> None:
@@ -91,7 +92,7 @@ def _run_on_fallback_thread(coro: Coroutine[Any, Any, None], member_key: str, ti
         if report_late_outcome:
             _log_abandoned_sync_completed(member_key, cancelled=False, error=error)
 
-    worker = threading.Thread(target=_run_in_thread, name="project-member-runtime-sync", daemon=False)
+    worker = ContextThread(target=_run_in_thread, name="project-member-runtime-sync", daemon=False, keep_time=False)
     worker.start()
     worker.join(timeout=timeout)
 

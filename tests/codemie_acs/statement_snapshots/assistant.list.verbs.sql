@@ -17,21 +17,19 @@
 FROM (SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, a.role_code AS source_id, a.project_key AS scope_key, a.grantor_id AS grantor_id, a.granted_at AS granted_at, NULL AS expires_at, false AS deny, NULL AS reason_id 
 FROM acs_assignment AS a JOIN acs_subject AS s ON s.id = a.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN (SELECT DISTINCT rp.role_code AS role_code, rp.permission_code AS permission_code 
 FROM acs_role_permission AS rp) AS acs_rp ON acs_rp.role_code = a.role_code JOIN acs_permission AS pm ON pm.code = acs_rp.permission_code AND pm.retired_at IS NULL AND pm.class = 'ADMIN_SCOPE' AND pm.type = 'ASSISTANT' LEFT OUTER JOIN acs_project AS p ON p.project_key = a.project_key AND p.ended_at IS NULL 
-WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
+WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' AND pm.class != 'CONVERSATION_ADMIN' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
 FROM acs_override AS ov JOIN acs_subject AS s ON s.id = ov.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN acs_permission AS pm ON pm.code = ov.permission_code AND pm.retired_at IS NULL AND pm.class = 'ADMIN_SCOPE' AND pm.type = 'ASSISTANT' 
 WHERE ov.revoked_at IS NULL AND (ov.expires_at IS NULL OR ov.expires_at >= %(acs_decision_time)s)) AS acs_r)
- SELECT CAST(array_agg(DISTINCT acs_p.verb) AS TEXT[]) AS acs_verbs 
-FROM (SELECT o.id AS object_id, v.verb AS verb 
+ SELECT acs_access.verbs AS acs_verbs 
+FROM (SELECT CAST(array_agg(DISTINCT acs_p.verb) AS TEXT[]) AS verbs, CAST(array_agg(DISTINCT acs_p.verb) FILTER (WHERE NOT acs_p.by_any) AS TEXT[]) AS shared_verbs, CAST(array_agg(DISTINCT acs_p.verb) FILTER (WHERE acs_p.by_any) AS TEXT[]) AS any_verbs 
+FROM (SELECT v.verb AS verb, false AS by_any 
 FROM acs_object AS o JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL JOIN acs_grade_verb AS v ON v.grade = 'MANAGE' 
-WHERE o.type = 'ASSISTANT' AND o.owner_id = %(acs_subject)s UNION ALL SELECT o.id AS object_id, v.verb AS verb 
+WHERE o.type = 'ASSISTANT' AND o.owner_id = %(acs_subject)s AND o.id = acs_page.id UNION ALL SELECT v.verb AS verb, false AS by_any 
 FROM acs_grant AS g JOIN acs_object AS o ON o.type = g.object_type AND o.id = g.object_id AND o.type = 'ASSISTANT' JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' AND NOT s.external JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL JOIN acs_grade_verb AS v ON v.grade = g.grade 
-WHERE g.principal_kind = 'USER' AND g.principal_id = %(acs_subject)s UNION ALL SELECT o.id AS object_id, v.verb AS verb 
+WHERE g.principal_kind = 'USER' AND g.principal_id = %(acs_subject)s AND o.id = acs_page.id UNION ALL SELECT v.verb AS verb, false AS by_any 
 FROM acs_grant AS g JOIN acs_object AS o ON o.type = g.object_type AND o.id = g.object_id AND o.type = 'ASSISTANT' JOIN acs_member AS m ON m.project_key = o.project_key AND m.subject_id = %(acs_subject)s JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL JOIN acs_grade_verb AS v ON v.grade = g.grade 
-WHERE g.principal_kind = 'PROJECT' UNION ALL SELECT o.id AS object_id, v.verb AS verb 
+WHERE g.principal_kind = 'PROJECT' AND o.id = acs_page.id UNION ALL SELECT v.verb AS verb, false AS by_any 
 FROM acs_grant AS g JOIN acs_object AS o ON o.type = g.object_type AND o.id = g.object_id AND o.type = 'ASSISTANT' JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL JOIN acs_grade_verb AS v ON v.grade = g.grade 
-WHERE g.principal_kind = 'EVERYONE' UNION ALL SELECT o.id AS object_id, v.verb AS verb 
-FROM acs_held_verbs JOIN acs_object AS o ON o.type = 'ASSISTANT' JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL JOIN acs_grade_verb AS v ON v.grade = CAST(CAST(acs_held_verbs.any_verb AS TEXT) AS acs_grade) 
-WHERE acs_held_verbs.scope_key IS NULL AND NOT acs_held_verbs.denied AND acs_held_verbs.permission_class = 'ADMIN_SCOPE' AND acs_held_verbs.any_type = 'ASSISTANT' UNION ALL SELECT o.id AS object_id, v.verb AS verb 
-FROM acs_held_verbs JOIN acs_object AS o ON o.project_key = acs_held_verbs.scope_key AND o.type = 'ASSISTANT' JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL JOIN acs_grade_verb AS v ON v.grade = CAST(CAST(acs_held_verbs.any_verb AS TEXT) AS acs_grade) 
-WHERE NOT acs_held_verbs.denied AND acs_held_verbs.permission_class = 'ADMIN_SCOPE' AND acs_held_verbs.any_type = 'ASSISTANT') AS acs_p 
-WHERE acs_p.object_id = acs_page.id)
+WHERE g.principal_kind = 'EVERYONE' AND o.id = acs_page.id UNION ALL SELECT v.verb AS verb, true AS by_any 
+FROM acs_object AS o JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL JOIN acs_held_verbs ON (acs_held_verbs.scope_key IS NULL OR acs_held_verbs.scope_key = o.project_key) AND NOT acs_held_verbs.denied AND acs_held_verbs.permission_class = 'ADMIN_SCOPE' AND acs_held_verbs.any_type = 'ASSISTANT' JOIN acs_grade_verb AS v ON v.grade = CAST(CAST(acs_held_verbs.any_verb AS TEXT) AS acs_grade) 
+WHERE o.type = 'ASSISTANT' AND o.id = acs_page.id) AS acs_p) AS acs_access)

@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import as_completed
 from typing import List, Literal, Optional
 import re
 from botocore.exceptions import ClientError
@@ -21,6 +21,7 @@ from codemie.configs import logger
 from codemie.core.ability import Ability, Action
 
 from codemie.core.models import CreatedByUser
+from codemie.core.thread_context import ContextExecutor
 from codemie.rest_api.models.guardrail import Guardrail
 from codemie.rest_api.models.settings import AWSCredentials, Settings, SettingsBase
 from codemie.rest_api.models.vendor import ImportGuardrail
@@ -71,7 +72,7 @@ class BedrockGuardrailService(BaseBedrockService):
             return results
 
         # Parallelize the AWS API calls
-        with ThreadPoolExecutor(max_workers=min(len(paged_settings), 10)) as executor:
+        with ContextExecutor(max_workers=min(len(paged_settings), 10), keep_time=True) as executor:
             # Submit all tasks
             future_to_setting = {
                 executor.submit(BedrockGuardrailService._fetch_main_entity_names_for_setting, setting): setting

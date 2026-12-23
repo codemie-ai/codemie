@@ -19,14 +19,12 @@ from datetime import UTC, datetime, timedelta
 from typing import NamedTuple
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import Select, insert
 from sqlalchemy.engine import Engine
 
 from codemie_acs.models import acs_subject
 from codemie_acs.repository import relation
 from codemie_acs.service.registry.roles import ADMIN, PROJECT_ADMIN
-from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.vocabulary import ObjectType, OverrideEffect, PermissionClass, RolePermissionSource, SubjectType
 from tests.codemie_acs.acs_rows import (
     GRANTED_AT,
@@ -39,7 +37,9 @@ from tests.codemie_acs.acs_rows import (
     add_role,
     end_lifetime,
     override_reason_id,
+    set_permission_class,
 )
+from tests.codemie_acs.conftest import seed_shipped_registry
 
 SUBJECT = "subject"
 INACTIVE = "inactive"
@@ -199,7 +199,9 @@ def test_the_platform_context_keeps_only_the_platform_assignments_and_the_overri
     assert _read(world, None) == ({READ, SETTINGS}, expected)
 
 
-def test_a_project_scoped_assignment_gives_no_platform_class_permission(world):
+@pytest.mark.parametrize("permission_class", [PermissionClass.PLATFORM, PermissionClass.CONVERSATION_ADMIN])
+def test_a_project_scoped_assignment_gives_no_permission_that_counts_only_at_platform_scope(world, permission_class):
+    set_permission_class(world.engine, SETTINGS, permission_class)
     add_assignment(world.engine, SUBJECT, SETTER, world.alpha)
 
     assert _read(world) == (set(), Counter())
@@ -334,12 +336,11 @@ PROJECT_ADMIN_SUBJECT = "project-admin"
 ORDINARY = "ordinary"
 ASSISTANT_MANAGE_ANY = "assistant:manage-any"
 DATA_SOURCE_VIEW_ANY = "data-source:view-any"
-ASSISTANT_SLICE = (("class", PermissionClass.ADMIN_SCOPE.name), ("type", ObjectType.ASSISTANT.name))
 
 
 @pytest.fixture
 def admins(sync_engine) -> Engine:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     with sync_engine.begin() as connection:
         for subject_id in (PLATFORM_ADMIN, PROJECT_ADMIN_SUBJECT, ORDINARY):
             connection.execute(insert(acs_subject).values(id=subject_id, active=True))
@@ -357,10 +358,10 @@ def admins(sync_engine) -> Engine:
     return sync_engine
 
 
-def _held(engine: Engine, subject_id: str, slice_by: relation.HeldSlice = ()) -> list[dict]:
+def _rows(engine: Engine, statement: Select, subject_id: str) -> list[dict]:
     binds = {**relation.subject_binds(subject_id, SubjectType.USER), relation.TIME_PARAM: TIME}
     with engine.connect() as connection:
-        return [dict(row) for row in connection.execute(relation.held_rows(slice_by), binds).mappings()]
+        return [dict(row) for row in connection.execute(statement, binds).mappings()]
 
 
 def _counted(rows: list[dict]) -> Counter:
@@ -369,14 +370,14 @@ def _counted(rows: list[dict]) -> Counter:
 
 @pytest.mark.parametrize("subject_id", [PLATFORM_ADMIN, PROJECT_ADMIN_SUBJECT, ORDINARY])
 def test_the_assistant_slice_of_the_held_rows_is_the_full_held_rows_filtered_by_class_and_type(admins, subject_id):
-    full = _held(admins, subject_id)
+    full = _rows(admins, relation.held_rows(), subject_id)
     expected = [
         row
         for row in full
         if row["permission_class"] == PermissionClass.ADMIN_SCOPE and row["any_type"] == ObjectType.ASSISTANT
     ]
 
-    sliced = _held(admins, subject_id, ASSISTANT_SLICE)
+    sliced = _rows(admins, relation.held_any_rows(ObjectType.ASSISTANT), subject_id)
 
     assert _counted(sliced) == _counted(expected)
     assert len(sliced) < len(full)
@@ -385,20 +386,10 @@ def test_the_assistant_slice_of_the_held_rows_is_the_full_held_rows_filtered_by_
 
 @pytest.mark.parametrize("subject_id", [PLATFORM_ADMIN, PROJECT_ADMIN_SUBJECT])
 def test_the_assistant_slice_keeps_the_deny_of_an_any_code_and_every_row_it_marks(admins, subject_id):
-    sliced = _held(admins, subject_id, ASSISTANT_SLICE)
+    sliced = _rows(admins, relation.held_any_rows(ObjectType.ASSISTANT), subject_id)
 
     manage_any = [row for row in sliced if row["permission_code"] == ASSISTANT_MANAGE_ANY]
     assert sum(row["deny"] for row in manage_any) == 1
     assert len(manage_any) > 1
     assert all(row["denied"] for row in manage_any)
     assert not any(row["denied"] for row in sliced if row["permission_code"] != ASSISTANT_MANAGE_ANY)
-
-
-def test_a_slice_on_a_column_outside_the_permission_row_stops_the_builder():
-    with pytest.raises(relation.NotAPermissionColumnError):
-        relation.held_rows((("scope_key", ObjectType.ASSISTANT.name),))
-
-
-def test_a_slice_on_a_permission_code_stops_the_builder():
-    with pytest.raises(relation.NotARuleConstantError):
-        relation.held_rows((("class", ASSISTANT_MANAGE_ANY),))

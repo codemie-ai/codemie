@@ -28,6 +28,7 @@ require optional ML dependencies to be installed.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -47,6 +48,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from codemie.clients.postgres import get_session
+from codemie.core.thread_context import ContextThread
 from codemie.service.marketplace_management import audit_read_repository as audit_reads
 from codemie.configs.marketplace_management import (
     get_marketplace_management_config,
@@ -1284,8 +1286,10 @@ class AuditCache:
                 self._finished_at[kind] = time.time()
                 self._running[kind] = False
 
-        thread = threading.Thread(
+        thread = contextvars.Context().run(
+            ContextThread,
             target=_worker,
+            keep_time=False,
             name=f"marketplace-audit-{self._kind_to_key(kind)}",
             daemon=True,
         )
@@ -1362,7 +1366,9 @@ class AuditCache:
             while not stop.wait(AUDIT_HEARTBEAT_INTERVAL_SECONDS):
                 self._touch_heartbeat(run_id)
 
-        ticker = threading.Thread(target=_tick, name=f"marketplace-audit-heartbeat-{run_id[:8]}", daemon=True)
+        ticker = ContextThread(
+            target=_tick, name=f"marketplace-audit-heartbeat-{run_id[:8]}", daemon=True, keep_time=False
+        )
         ticker.start()
         try:
             yield

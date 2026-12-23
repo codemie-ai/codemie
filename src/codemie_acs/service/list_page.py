@@ -15,15 +15,15 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, NamedTuple
+from typing import NamedTuple
 
-from sqlalchemy import Column, ColumnElement, Row, func, literal_column, union_all
+from sqlalchemy import Column, ColumnElement, func, literal_column, union_all
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql import operators
 from sqlalchemy.sql.elements import ColumnClause, UnaryExpression
-from sqlalchemy.sql.selectable import Select
+from sqlalchemy.sql.selectable import CompoundSelect, Select
 from sqlalchemy.sql.visitors import replacement_traverse
-from sqlmodel import select
+from sqlmodel import Session, select
 
 from codemie_acs.service.decision import PAGE_ALIAS, Governed, ListAccess, PageRow
 
@@ -34,39 +34,48 @@ ORDER_MODIFIERS = (operators.asc_op, operators.desc_op, operators.nulls_first_op
 
 
 class PageWindow(NamedTuple):
+    order: Sequence[ColumnElement]
     page: int
     per_page: int
 
 
-def list_count(queries: Sequence[Select], model: Governed) -> Select:
-    if len(queries) == 1:
-        return select(func.count()).select_from(queries[0].subquery())
-    ids = union_all(*(query.with_only_columns(_id_column(model)).order_by(None) for query in queries))
-    return select(func.count()).select_from(ids.subquery())
+class Page(NamedTuple):
+    total: int
+    rows: list[PageRow]
 
 
-def list_page(
+def read_page(
+    session: Session,
     queries: Sequence[Select],
-    order: Sequence[ColumnElement],
     model: Governed,
     window: PageWindow,
     access: ListAccess,
-) -> Select:
-    """Select one page of the arms of a list in the given order."""
+) -> Page:
+    """Count the rows of a list and read one page of them; `queries` holds one query for each arm of the access."""
+    with access.hook(session):
+        total = session.exec(_count_query(queries, model), params=access.params).one()
+    with access.hook(session):
+        result = session.exec(_page_query(queries, model, window, access), params=access.params).all()
+    if access.verbs is None:
+        return Page(total, [PageRow(item=item) for item in result])
+    return Page(total, [PageRow(item=item, verbs=verbs) for item, verbs in result])
+
+
+def _count_query(queries: Sequence[Select], model: Governed) -> Select:
+    ids = [query.with_only_columns(_id_column(model)).order_by(None) for query in queries]
+    counted = ids[0] if len(ids) == 1 else union_all(*ids)
+    return select(func.count()).select_from(counted.subquery())
+
+
+def _page_query(queries: Sequence[Select], model: Governed, window: PageWindow, access: ListAccess) -> Select:
     if len(queries) > 1:
-        return _page_of_the_union(queries, order, model, window, access)
+        return _page_of_the_union(queries, model, window, access)
+    page = _cut(queries[0].order_by(None).order_by(*window.order), window)
     if access.verbs is None:
-        return queries[0].offset(window.page * window.per_page).limit(window.per_page)
-    position = func.row_number().over(order_by=order).label(PAGE_POSITION)
-    inner = queries[0].order_by(None).order_by(*order).add_columns(position)
-    inner = inner.offset(window.page * window.per_page).limit(window.per_page).subquery(PAGE_ALIAS)
+        return page
+    position = func.row_number().over(order_by=window.order).label(PAGE_POSITION)
+    inner = page.add_columns(position).subquery(PAGE_ALIAS)
     return select(aliased(model, inner), access.verbs).order_by(inner.c[PAGE_POSITION])
-
-
-def list_page_rows(result: Sequence[Any | Row[Any]], access: ListAccess) -> list[PageRow]:
-    if access.verbs is None:
-        return [PageRow(item=item) for item in result]
-    return [PageRow(item=row[0], verbs=row[1]) for row in result]
 
 
 def _id_column(model: Governed) -> Column:
@@ -74,23 +83,20 @@ def _id_column(model: Governed) -> Column:
     return column
 
 
-def _page_of_the_union(
-    queries: Sequence[Select],
-    order: Sequence[ColumnElement],
-    model: Governed,
-    window: PageWindow,
-    access: ListAccess,
-) -> Select:
+def _cut[S: (Select, CompoundSelect)](query: S, window: PageWindow) -> S:
+    return query.offset(window.page * window.per_page).limit(window.per_page)
+
+
+def _page_of_the_union(queries: Sequence[Select], model: Governed, window: PageWindow, access: ListAccess) -> Select:
     id_column = _id_column(model)
-    names = _sort_key_names(order)
+    names = _sort_key_names(window.order)
     narrow = [
-        query.with_only_columns(id_column, *_sort_key_columns(order, names, id_column.name)).order_by(None)
+        query.with_only_columns(id_column, *_sort_key_columns(window.order, names, id_column.name)).order_by(None)
         for query in queries
     ]
-    union_order = [_on_the_union(clause, name) for clause, name in zip(order, names, strict=True)]
-    ordered = union_all(*narrow).order_by(*union_order)
-    keys = ordered.offset(window.page * window.per_page).limit(window.per_page).subquery(PAGE_KEYS)
-    position = func.row_number().over(order_by=order).label(PAGE_POSITION)
+    union_order = [_on_the_union(clause, name) for clause, name in zip(window.order, names, strict=True)]
+    keys = _cut(union_all(*narrow).order_by(*union_order), window).subquery(PAGE_KEYS)
+    position = func.row_number().over(order_by=window.order).label(PAGE_POSITION)
     rows = select(model, position).select_from(keys).join(model, id_column == keys.c[id_column.name])
     rows = rows.subquery(PAGE_ALIAS)
     columns = [aliased(model, rows)]

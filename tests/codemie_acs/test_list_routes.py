@@ -41,11 +41,13 @@ from tests.codemie_acs.acs_rows import (
     write_admin_assignments,
     write_member_assignments,
 )
-from tests.codemie_acs.capture import set_mode
+from tests.codemie_acs.capture import check_failure_records, set_mode
 from tests.codemie_acs.legacy_rows import save_conversation, save_skill
 from tests.codemie_acs.login import load_user
 from tests.codemie_acs.owned_classes import GOVERNED_HOST_OPERATION, declare_owned_classes, save_governed_host_record
-from tests.codemie_acs.seed import ALPHA, OWNER, Seeded, seed
+from tests.codemie_acs.seed import ALPHA, OWNER, Seeded
+
+pytestmark = pytest.mark.usefixtures("shipped_registry")
 
 SKILL_ROUTE = "/test-skills"
 MISMATCHED_ROUTE = "/test-assistants-as-workflows"
@@ -102,11 +104,6 @@ def _client(user: User) -> TestClient:
 
 
 @pytest.fixture
-def seeded(sync_engine) -> Seeded:
-    return seed(sync_engine)
-
-
-@pytest.fixture
 def skill(sync_engine, seeded) -> Skill:
     lifetimes = write_acs_rows(sync_engine, seeded)
     write_member_assignments(sync_engine, seeded)
@@ -142,7 +139,7 @@ def test_a_route_declaring_visible_for_an_operation_of_another_type_answers_with
 
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert len([record for record in captured_logs if record.message.startswith("acs_check_failed:")]) == 1
+    assert len(check_failure_records(captured_logs)) == 1
 
 
 def test_a_route_declaring_visible_for_a_type_with_no_legacy_filter_answers_with_the_500_envelope_in_legacy(
@@ -154,7 +151,7 @@ def test_a_route_declaring_visible_for_a_type_with_no_legacy_filter_answers_with
 
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert len([record for record in captured_logs if record.message.startswith("acs_check_failed:")]) == 1
+    assert len(check_failure_records(captured_logs)) == 1
 
 
 def test_a_route_declaring_visible_for_a_declared_owned_class_answers_with_the_rows_of_the_query_form(
@@ -203,4 +200,4 @@ def test_a_route_declaring_visible_for_the_admin_list_on_the_assistant_answers_w
 
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert len([record for record in captured_logs if record.message.startswith("acs_check_failed:")]) == 1
+    assert len(check_failure_records(captured_logs)) == 1

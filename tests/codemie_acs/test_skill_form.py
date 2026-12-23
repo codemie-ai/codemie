@@ -44,7 +44,9 @@ from tests.codemie_acs.acs_rows import (
 from tests.codemie_acs.capture import set_mode
 from tests.codemie_acs.legacy_rows import save_skill
 from tests.codemie_acs.login import load_user
-from tests.codemie_acs.seed import ALPHA, OWNER, Seeded, seed
+from tests.codemie_acs.seed import ALPHA, OWNER, Seeded
+
+pytestmark = pytest.mark.usefixtures("shipped_registry")
 
 READ_ROUTE = "/test-skills/{skill_id}"
 UPDATE_ROUTE = "/test-skills/{skill_id}/update"
@@ -100,11 +102,6 @@ def _client(user: User) -> TestClient:
         return _answer(decision)
 
     return TestClient(test_app)
-
-
-@pytest.fixture
-def seeded(sync_engine) -> Seeded:
-    return seed(sync_engine)
 
 
 @pytest.fixture

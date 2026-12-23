@@ -18,7 +18,6 @@ import asyncio
 import contextvars
 import threading
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from opentelemetry import context as otel_context
@@ -26,6 +25,7 @@ from opentelemetry import trace
 from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
 from codemie.core.event_loop import get_main_event_loop, set_main_event_loop
+from codemie.core.thread_context import ContextExecutor
 from codemie.enterprise.litellm import project_member_sync_executor as executor_module
 from codemie.enterprise.litellm.project_member_sync_executor import (
     ProjectMemberSyncExecutor,
@@ -39,8 +39,8 @@ WAIT_TIMEOUT = 5.0
 _request_marker: contextvars.ContextVar[str] = contextvars.ContextVar("_request_marker", default="unset")
 
 
-class _RecordingPool(ThreadPoolExecutor):
-    """ThreadPoolExecutor that records every instance and every submit."""
+class _RecordingPool(ContextExecutor):
+    """ContextExecutor that records every instance and every submit."""
 
     instances: list[_RecordingPool] = []
 
@@ -64,7 +64,7 @@ class _FailingSubmitPool(_RecordingPool):
 def recording_pool(monkeypatch) -> list[_RecordingPool]:
     instances: list[_RecordingPool] = []
     monkeypatch.setattr(_RecordingPool, "instances", instances)
-    monkeypatch.setattr(executor_module, "ThreadPoolExecutor", _RecordingPool)
+    monkeypatch.setattr(executor_module, "ContextExecutor", _RecordingPool)
     return instances
 
 
@@ -174,7 +174,7 @@ async def test_worker_exception_propagates_and_frees_the_slot(recording_pool):
 
 @pytest.mark.asyncio
 async def test_failing_submit_releases_the_slot_and_reraises(monkeypatch):
-    monkeypatch.setattr(executor_module, "ThreadPoolExecutor", _FailingSubmitPool)
+    monkeypatch.setattr(executor_module, "ContextExecutor", _FailingSubmitPool)
     executor = ProjectMemberSyncExecutor(workers=2)
     try:
         # More attempts than slots: a leaked slot would make the third attempt hang.

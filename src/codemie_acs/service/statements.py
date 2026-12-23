@@ -22,7 +22,7 @@ from sqlalchemy import ColumnElement, ScalarSelect, Select, TableClause, false
 from codemie_acs.repository import relation, row_values
 from codemie_acs.repository.relation import (
     ListPieces,
-    ObjectStatement,
+    NotARuleConstantError,
     OperationRef,
     OwnedFacts,
     TypeFacts,
@@ -54,11 +54,13 @@ def _operation_names() -> frozenset[str]:
 
 @shipped_cache
 def operation_ref(name: str, target_type: ObjectType | None) -> OperationRef:
-    return OperationRef(name, None if target_type is None else ObjectType(target_type), _operation_names())
+    if name not in _operation_names():
+        raise NotARuleConstantError(name)
+    return OperationRef(name, None if target_type is None else ObjectType(target_type))
 
 
 @shipped_cache
-def object_statement(target_type: ObjectType, operation: str) -> ObjectStatement:
+def object_statement(target_type: ObjectType, operation: str) -> Select:
     return relation.object_decision(type_facts(target_type), operation_ref(operation, target_type))
 
 

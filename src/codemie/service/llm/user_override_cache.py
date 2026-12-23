@@ -18,9 +18,9 @@ A chat resolves the model several times and a model list twice, and each resolut
 through a new synchronous session, including the common case where the user has none. Inside a model-access
 scope (see model_access_context) the answer is remembered per (user, project), so a request reads it once.
 
-The entries live in the model-access scope, so every thread that inherits the request's context shares them
-(asyncio.to_thread does). A plain thread started inside a request does not inherit them and reads the database
-each time, which is correct, only not cached. Outside any scope nothing is remembered.
+The entries live in the model-access scope, so every worker that runs in a copy of the request's context
+shares them (asyncio.to_thread and the wrappers of codemie.core.thread_context do). Outside any scope nothing
+is remembered.
 """
 
 from __future__ import annotations

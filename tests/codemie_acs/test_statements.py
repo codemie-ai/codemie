@@ -17,9 +17,10 @@ from __future__ import annotations
 from codemie.rest_api.models.assistant import Assistant
 from codemie_acs.repository import relation
 from codemie_acs.repository.relation import TypeFacts
-from codemie_acs.service import rule_revision, statements
+from codemie_acs.service import statements
 from codemie_acs.vocabulary import ObjectType
 from tests.codemie_acs.system_labels import TEST_LABEL
+from tests.codemie_acs.statement_texts import statement_texts
 
 SYSTEM_AUTHORITY_TABLE = "acs_system_authority"
 
@@ -45,6 +46,6 @@ def test_the_list_pieces_read_no_system_authority_row():
 
 
 def test_no_statement_text_holds_a_system_label_literal():
-    texts = rule_revision.statement_texts()
+    texts = statement_texts()
 
     assert [key for key, text in texts.items() if TEST_LABEL in text or "registry-sync" in text] == []

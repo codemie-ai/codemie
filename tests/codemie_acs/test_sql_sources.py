@@ -18,10 +18,10 @@ import pytest
 
 from codemie.clients.postgres import PostgresClient
 from codemie.configs import config
-from tests.codemie_acs.conftest import RUN_EPOCH, RUN_ID, STALE_DATABASE_PATTERN
+from tests.codemie_acs.conftest import RUN_EPOCH, RUN_ID, STALE_DATABASE_PATTERN, _clone_counter
 from tests.codemie_acs.sql_catalog import catalog_of_sources, describe, differences
 
-SOURCE_DATABASE = f"acs_t_{RUN_EPOCH}_{RUN_ID}_src"
+SOURCE_DATABASE = f"acs_t_{RUN_EPOCH}_{RUN_ID}_{next(_clone_counter)}"
 
 
 @pytest.fixture
@@ -30,13 +30,14 @@ def source_database(acs_template_database):
         yield catalog
 
 
-def test_the_migrated_acs_objects_agree_with_their_source_files(source_database):
+def test_the_migrated_acs_objects_agree_with_the_models_and_the_sql_sources(source_database):
     with PostgresClient.get_engine().connect() as connection:
         migrated = describe(connection, config.DEFAULT_DB_SCHEMA)
 
     assert source_database["tables"]
     assert source_database["enums"]
-    assert "acs_grade_verb" in {row[0] for row in source_database["rows"]}
+    assert source_database["functions"]
+    assert source_database["triggers"]
     assert differences(migrated, source_database) == {}
 
 

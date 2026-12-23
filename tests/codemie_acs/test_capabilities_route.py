@@ -22,7 +22,7 @@ from fastapi import FastAPI, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import insert, text
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.main import app as main_app
@@ -30,14 +30,15 @@ from codemie.rest_api.security.authentication import authenticate, finish_authen
 from codemie.rest_api.security.user import User
 from codemie.service.user.authentication_service import clear_auth_token_cache
 from codemie_acs import bootstrap
+from codemie_acs.models import acs_subject
 from codemie_acs.rest_api import routers as acs_routers
 from codemie_acs.rest_api.schemas import AcsMode
-from codemie_acs.service import facade
 from codemie_acs.service.registry.roles import BASELINE, DEFAULT_MEMBER, PROJECT_ADMIN
-from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
-from tests.codemie_acs.acs_rows import add_assignment, add_lifetime, add_project_name, add_subject
-from tests.codemie_acs.capture import mode_reads, set_mode, statements
+from codemie_acs.vocabulary import OverrideEffect
+from tests.codemie_acs.acs_rows import add_assignment, add_lifetime, add_override, add_project_name, add_subject
+from tests.codemie_acs.capture import check_failure_records, mode_reads, set_mode, statements
+from tests.codemie_acs.conftest import seed_shipped_registry
+from tests.codemie_acs.history_rows import set_context
 from tests.codemie_acs.login import idp_headers
 from tests.codemie_acs.seed import SeedUser
 
@@ -47,6 +48,7 @@ ALPHA = "alpha"
 BETA = "beta"
 GAMMA = "gamma"
 DELTA = "delta"
+PLATFORM_CODE = "data-source:import"
 PROJECT_CODE = "project:update"
 BASELINE_CODE = "conversation:create"
 CHECK_FAILED = {"error": {"message": "Access check failed", "details": None, "help": None}}
@@ -93,7 +95,7 @@ def _world(mode: AcsMode, sync_engine, user: User, projects: tuple[str, ...] = (
     if mode is AcsMode.LEGACY:
         set_mode(sync_engine, AcsMode.LEGACY)
         return
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     set_mode(sync_engine, AcsMode.ENFORCE)
     add_subject(sync_engine, user.id)
     add_assignment(sync_engine, user.id, BASELINE)
@@ -182,6 +184,7 @@ def test_the_mode_fields_come_from_one_mode_read(
     sync_engine, mode, first_activating_epoch, sync_started, after_revert, started
 ):
     with sync_engine.begin() as conn:
+        set_context(conn)
         conn.execute(
             text(
                 "UPDATE acs_mode SET mode = :mode, epoch = 3, first_activating_epoch = :first, "
@@ -190,8 +193,10 @@ def test_the_mode_fields_come_from_one_mode_read(
             {"mode": mode.value, "first": first_activating_epoch, "started": sync_started},
         )
     if mode is AcsMode.ENFORCE:
-        sync(SHIPPED_REGISTRY)
-        add_subject(sync_engine, USER_ID)
+        seed_shipped_registry()
+        with sync_engine.begin() as conn:
+            set_context(conn)
+            conn.execute(insert(acs_subject).values(id=USER_ID))
 
     with statements() as executed:
         response = _client(_user()).get(PATH)
@@ -222,6 +227,15 @@ def test_a_project_adds_the_permissions_held_in_it_and_an_unknown_one_adds_none(
     assert known["permissions"] == sorted(known["permissions"])
 
 
+def test_a_grant_override_at_platform_comes_with_and_without_a_project(sync_engine):
+    user = _user()
+    _world(AcsMode.ENFORCE, sync_engine, user)
+    add_override(sync_engine, user.id, PLATFORM_CODE, OverrideEffect.GRANT)
+
+    assert PLATFORM_CODE in _read(user)["permissions"]
+    assert PLATFORM_CODE in _read(user, "missing")["permissions"]
+
+
 @pytest.mark.parametrize("mode", MODES, ids=[m.value for m in MODES])
 def test_a_project_admin_of_several_projects_sees_them_sorted_whatever_the_project_parameter(mode, sync_engine):
     user = _user(GAMMA, ALPHA, DELTA, BETA)
@@ -237,52 +251,48 @@ def test_a_project_admin_of_several_projects_sees_them_sorted_whatever_the_proje
     assert _read(user, "missing")["scoped_permissions"] == scoped
 
 
-def _mode_read_raises(sync_engine, monkeypatch):
-    def broken(session):
-        raise RuntimeError("database gone")
-
-    monkeypatch.setattr(facade, "read_mode_row", broken)
+def _mode_read_fails(sync_engine):
+    with sync_engine.begin() as conn:
+        conn.execute(text("ALTER TABLE acs_mode RENAME TO acs_mode_gone"))
     return True
 
 
-def _no_mode_row(sync_engine, monkeypatch):
+def _no_mode_row(sync_engine):
     with sync_engine.begin() as conn:
         conn.execute(text("DELETE FROM acs_mode"))
     return True
 
 
-def _unknown_mode(sync_engine, monkeypatch):
+def _unknown_mode(sync_engine):
     with sync_engine.begin() as conn:
         conn.execute(text("ALTER TABLE acs_mode DROP CONSTRAINT acs_mode_mode_valid"))
         conn.execute(text("UPDATE acs_mode SET mode = 'later'"))
     return True
 
 
-def _no_context(sync_engine, monkeypatch):
+def _no_context(sync_engine):
     return False
 
 
 @pytest.mark.parametrize(
     ("arrange", "cause"),
     [
-        (_mode_read_raises, "mode read failed"),
+        (_mode_read_fails, "mode read failed"),
         (_no_mode_row, "mode row missing"),
         (_unknown_mode, "unknown mode 'later'"),
         (_no_context, "no request context"),
     ],
-    ids=["mode-read-raises", "mode-row-missing", "unknown-mode", "no-context"],
+    ids=["mode-read-fails", "mode-row-missing", "unknown-mode", "no-context"],
 )
-def test_a_failed_check_answers_the_plain_500_and_logs_the_cause(
-    arrange, cause, sync_engine, monkeypatch, captured_logs
-):
-    attach_context = arrange(sync_engine, monkeypatch)
+def test_a_failed_check_answers_the_plain_500_and_logs_the_cause(arrange, cause, sync_engine, captured_logs):
+    attach_context = arrange(sync_engine)
     client = _client(_user(), attach_context=attach_context, raise_server_exceptions=False)
 
     response = client.get(PATH)
 
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert "database gone" not in response.text
-    failures = [r for r in captured_logs if r.message.startswith("acs_check_failed:")]
+    assert "acs_mode" not in response.text
+    failures = check_failure_records(captured_logs)
     assert len(failures) == 1
     assert failures[0].message.startswith(f"acs_check_failed: site={PATH}, cause={cause}")

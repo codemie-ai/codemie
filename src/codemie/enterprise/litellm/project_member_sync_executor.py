@@ -35,9 +35,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import contextvars
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import Any
 
 from opentelemetry.context import Context
@@ -45,6 +44,7 @@ from opentelemetry.context import Context
 from codemie.configs import config
 from codemie.core.event_loop import get_main_event_loop
 from codemie.core.otel_tracing import attach_otel_context, detach_otel_context, get_otel_context_for_thread
+from codemie.core.thread_context import ContextExecutor
 
 
 def _call_with_otel_context[T](otel_ctx: Context, fn: Callable[..., T], kwargs: dict[str, Any]) -> T:
@@ -67,16 +67,18 @@ class ProjectMemberSyncExecutor:
     def __init__(self, workers: int | None = None, thread_name_prefix: str = "litellm-project-member-sync") -> None:
         self._workers = workers if workers is not None else config.LITELLM_PROJECT_MEMBER_SYNC_WORKERS
         self._thread_name_prefix = thread_name_prefix
-        self._executor: ThreadPoolExecutor | None = None
+        self._executor: ContextExecutor | None = None
         self._semaphore: asyncio.BoundedSemaphore | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
 
-    def _get_executor(self) -> ThreadPoolExecutor:
+    def _get_executor(self) -> ContextExecutor:
         if self._closed:
             raise RuntimeError("Project member sync executor is shut down")
         if self._executor is None:
-            self._executor = ThreadPoolExecutor(max_workers=self._workers, thread_name_prefix=self._thread_name_prefix)
+            self._executor = ContextExecutor(
+                max_workers=self._workers, thread_name_prefix=self._thread_name_prefix, keep_time=False
+            )
         return self._executor
 
     async def run[T](self, fn: Callable[..., T], /, **kwargs: Any) -> T:
@@ -93,10 +95,9 @@ class ProjectMemberSyncExecutor:
         semaphore, loop = self._semaphore, self._loop
 
         await semaphore.acquire()
-        ctx = contextvars.copy_context()
         otel_ctx = get_otel_context_for_thread()
         try:
-            cf = self._get_executor().submit(ctx.run, _call_with_otel_context, otel_ctx, fn, kwargs)
+            cf = self._get_executor().submit(_call_with_otel_context, otel_ctx, fn, kwargs)
         except BaseException:
             semaphore.release()
             raise

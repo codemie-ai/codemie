@@ -14,8 +14,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from codemie.core.exceptions import ExtendedHTTPException
@@ -48,9 +46,6 @@ TARGETS = {
     TargetKind.PROJECT: ProjectTarget(OBJECT_ID),
     TargetKind.NONE: None,
 }
-NOT_FOUND = ObjectDecision(object=None, found=False, verbs=frozenset(), mode=AcsMode.LEGACY)
-NO_VERB = ObjectDecision(object=None, found=True, verbs=frozenset(), mode=AcsMode.LEGACY)
-USE_ONLY = ObjectDecision(object=None, found=True, verbs=frozenset({Verb.USE}), mode=AcsMode.LEGACY)
 PASSIVE_MODES = [AcsMode.LEGACY, AcsMode.SHADOW]
 ACTIVE_MODES = [AcsMode.ACTIVATING, AcsMode.ENFORCE]
 
@@ -64,13 +59,6 @@ class _Recorder:
 
     def denied(self) -> None:
         self.calls.append(("denied",))
-
-
-def _refuse(decision: ObjectDecision, mode: AcsMode) -> _Recorder:
-    recorder = _Recorder()
-    with pytest.raises(AcsError):
-        refuse(replace(decision, mode=mode), OBJECT_TARGET, recorder.not_found, recorder.denied, site=SITE)
-    return recorder
 
 
 def test_the_codes_table_holds_every_code_with_its_status():
@@ -103,34 +91,6 @@ def test_the_access_denied_help_is_the_help_of_the_host_denial():
     assert raised.value.help == ACCESS_DENIED_HELP
 
 
-@pytest.mark.parametrize("mode", [AcsMode.LEGACY, AcsMode.ENFORCE])
-def test_refuse_answers_not_found_in_every_mode(mode):
-    assert _refuse(NOT_FOUND, mode).calls == [("not_found", OBJECT_ID)]
-
-
-@pytest.mark.parametrize("decision", [NO_VERB, USE_ONLY], ids=["no-verb", "use-only"])
-@pytest.mark.parametrize("mode", PASSIVE_MODES)
-def test_refuse_keeps_the_host_denial_in_legacy_and_shadow(mode, decision):
-    assert _refuse(decision, mode).calls == [("denied",)]
-
-
-@pytest.mark.parametrize("mode", ACTIVE_MODES)
-def test_refuse_answers_no_verb_like_a_missing_id_in_activated_modes(mode):
-    assert _refuse(NO_VERB, mode).calls == [("not_found", OBJECT_ID)]
-
-
-@pytest.mark.parametrize("mode", ACTIVE_MODES)
-def test_refuse_raises_access_denied_for_a_view_less_verb_in_activated_modes(mode):
-    recorder = _Recorder()
-
-    with pytest.raises(AcsDenialError) as raised:
-        refuse(replace(USE_ONLY, mode=mode), OBJECT_TARGET, recorder.not_found, recorder.denied, site=SITE)
-
-    assert raised.value.code == 403
-    assert raised.value.details == {"acs_code": "access_denied"}
-    assert recorder.calls == []
-
-
 def _decision(mode, *, found=True, verbs=frozenset(), has_path=None):
     return ObjectDecision(object=None, found=found, verbs=verbs, mode=mode, has_path=has_path)
 
@@ -150,10 +110,17 @@ def test_refuse_gives_the_passed_not_found_for_a_missing_record_outside_the_acti
     assert isinstance(error, AcsError)
 
 
-def test_refuse_gives_the_passed_denied_for_any_other_no_outside_the_activated_modes():
-    decision = _decision(AcsMode.LEGACY, verbs=frozenset({Verb.VIEW}), has_path=True)
-
-    error, calls = _outcome(decision, TargetKind.OWNED, passed=True)
+@pytest.mark.parametrize("mode", PASSIVE_MODES)
+@pytest.mark.parametrize(
+    ("kind", "decision"),
+    [
+        (TargetKind.OBJECT, {}),
+        (TargetKind.OWNED, {"verbs": frozenset({Verb.VIEW}), "has_path": True}),
+    ],
+    ids=["object without a verb", "owned record with a path"],
+)
+def test_refuse_gives_the_passed_denied_for_any_other_no_outside_the_activated_modes(mode, kind, decision):
+    error, calls = _outcome(_decision(mode, **decision), kind, passed=True)
 
     assert calls == [("denied",)]
     assert isinstance(error, AcsError)
@@ -210,18 +177,20 @@ def test_refuse_gives_the_standard_not_found_for_a_missing_record_without_a_pass
     assert calls == []
 
 
-def test_refuse_gives_not_found_for_an_object_without_a_verb():
-    error, calls = _outcome(_decision(AcsMode.ENFORCE), TargetKind.OBJECT, passed=True)
-    standard, standard_calls = _outcome(_decision(AcsMode.ENFORCE), TargetKind.OBJECT, passed=False)
+@pytest.mark.parametrize("mode", ACTIVE_MODES)
+def test_refuse_gives_not_found_for_an_object_without_a_verb(mode):
+    error, calls = _outcome(_decision(mode), TargetKind.OBJECT, passed=True)
+    standard, standard_calls = _outcome(_decision(mode), TargetKind.OBJECT, passed=False)
 
     assert calls == [("not_found", OBJECT_ID)]
     assert isinstance(standard, AcsNotFoundError)
     assert standard_calls == []
 
 
+@pytest.mark.parametrize("mode", ACTIVE_MODES)
 @pytest.mark.parametrize("passed", [True, False])
-def test_refuse_gives_access_denied_for_an_object_with_a_verb(passed):
-    error, calls = _outcome(_decision(AcsMode.ENFORCE, verbs=frozenset({Verb.USE})), TargetKind.OBJECT, passed=passed)
+def test_refuse_gives_access_denied_for_an_object_with_a_verb(mode, passed):
+    error, calls = _outcome(_decision(mode, verbs=frozenset({Verb.USE})), TargetKind.OBJECT, passed=passed)
 
     assert isinstance(error, AcsDenialError)
     assert error.details == {"acs_code": "access_denied"}

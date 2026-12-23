@@ -70,6 +70,7 @@ from codemie.core.error_constants import ErrorCode
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import BaseModelResponse
 from codemie.rest_api.middleware.disconnect import detached_request
+from codemie.rest_api.routers.utils import run_in_thread_pool
 from codemie.service.conversation import clear_participants, feed_sources, turn_senders, turns
 from codemie.service.conversation.assistant_frame_stamping import LineStamper, frame_stamper
 from codemie.service.conversation.assistant_live_text import ASSISTANT_SOURCE, AssistantTextStream
@@ -220,7 +221,7 @@ class _StreamHandle:
     def _end(self) -> None:
         if self.reader is not None and not self.reader.done():
             self.reader.cancel()
-        self._loop.run_in_executor(None, _end_quietly, self.conversation_id, self.request_uuid)
+        run_in_thread_pool(_end_quietly, self.conversation_id, self.request_uuid)
 
 
 def _end_unregistered(conversation_id: str, turn_id: str, handle: _StreamHandle) -> None:
@@ -245,7 +246,7 @@ def _end_abandoned_claim(conversation_id: str, turn_id: str, claiming: asyncio.F
     nothing left no turn."""
     if claiming.cancelled() or claiming.exception() is not None:
         return
-    asyncio.get_running_loop().run_in_executor(None, _end_quietly, conversation_id, turn_id)
+    run_in_thread_pool(_end_quietly, conversation_id, turn_id)
 
 
 def _abort_if_stopped(conversation_id: str, turn_id: str) -> None:

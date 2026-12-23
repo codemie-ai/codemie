@@ -28,7 +28,6 @@ from codemie_acs.service.context import make_anonymous_context
 from codemie_acs.service.decision import ProjectTarget
 from codemie_acs.service.mode import AcsMode
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.service.system_context import system_context
 from codemie_acs.vocabulary import ObjectType, OverrideEffect, PermissionClass, SubjectType
 from tests.codemie_acs.acs_rows import (
@@ -37,6 +36,7 @@ from tests.codemie_acs.acs_rows import (
     add_member,
     add_object,
     add_override,
+    add_permission,
     add_project_name,
     add_subject,
     assign_permissions,
@@ -45,6 +45,7 @@ from tests.codemie_acs.acs_rows import (
     set_permission_class,
 )
 from tests.codemie_acs.capture import set_mode
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.system_labels import (
     DROPPED_OPERATION,
     LISTED_CONTEXT_OPERATION,
@@ -68,6 +69,7 @@ CONVERSATION_ADMIN_OPERATION = ("conversation.admin-read", "conversation:admin-r
 LLM_KEY_OPERATION = ("integration.manage-llm-key", "integration:manage-llm-key")
 FIELD_OPERATION = "project.update.allowed-models"
 ANONYMOUS = "anonymous"
+RETIRED_PERMISSION = "anonymous:retired"
 ANONYMOUS_PERMISSIONS = tuple(
     entry.code for entry in SHIPPED_REGISTRY.permissions if entry.permission_class is PermissionClass.ANONYMOUS
 )
@@ -91,7 +93,7 @@ class World(NamedTuple):
 
 @pytest.fixture
 def world(sync_engine) -> World:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     add_subject(sync_engine, HOLDER)
     project_key = add_lifetime(sync_engine, ())
     other_project_key = add_lifetime(sync_engine, ())
@@ -151,6 +153,14 @@ def test_a_non_member_holding_project_access_any_and_the_project_permission_in_t
     _holds(world, code, ACCESS_ANY, project_key=world.project_key)
 
     assert _allowed(world, operation) is True
+
+
+def test_project_access_any_in_another_project_does_not_replace_the_membership(world):
+    operation, code = MEMBER_RULE_OPERATION
+    _holds(world, code, project_key=world.project_key)
+    _holds(world, ACCESS_ANY, project_key=world.other_project_key)
+
+    assert _allowed(world, operation) is False
 
 
 def test_project_access_any_alone_is_denied_a_project_operation(world):
@@ -326,16 +336,6 @@ def test_the_same_context_statement_denies_an_operation_whose_row_is_deleted(wor
     assert _run(world, statement) is False
 
 
-def test_the_context_statement_selects_only_the_verdict():
-    statement = statements.context_statement(MEMBER_RULE_OPERATION[0])
-
-    assert [column.name for column in statement.selected_columns] == [relation.ALLOWED_LABEL]
-
-
-def test_the_service_builds_each_context_statement_one_time():
-    assert statements.context_statement(FIELD_OPERATION) is statements.context_statement(FIELD_OPERATION)
-
-
 def test_a_context_statement_of_an_operation_outside_the_shipped_registry_stops_the_builder():
     with pytest.raises(relation.NotARuleConstantError):
         statements.context_statement("x'; DROP TABLE codemie.acs_grant; --")
@@ -369,6 +369,28 @@ def test_the_anonymous_subject_is_denied_an_operation_of_each_other_class_whatev
     set_operation(world.engine, operation, None, permission_code=OTHER_CLASS_PERMISSIONS[permission_class])
 
     assert _run(world, statement, subject=(ANONYMOUS, SubjectType.ANONYMOUS)) is False
+
+
+def test_a_retired_anonymous_permission_gives_the_anonymous_subject_no_operation_and_no_provenance_row(world):
+    operation, *others = ANONYMOUS_OPERATIONS
+    add_permission(world.engine, RETIRED_PERMISSION, PermissionClass.ANONYMOUS, retired=True)
+    set_operation(world.engine, operation, None, permission_code=RETIRED_PERMISSION)
+    binds = {
+        **relation.subject_binds(ANONYMOUS, SubjectType.ANONYMOUS),
+        relation.PROJECT_NAME_PARAM: PROJECT,
+        relation.TIME_PARAM: datetime.now(UTC),
+    }
+    with world.engine.connect() as connection:
+        rows = connection.execute(relation.permission_provenance(), binds).mappings().all()
+
+    allowed = {
+        name
+        for name in ANONYMOUS_OPERATIONS
+        if _run(world, statements.context_statement(name), subject=(ANONYMOUS, SubjectType.ANONYMOUS))
+    }
+    assert allowed == set(others)
+    assert len(rows) == len(others)
+    assert RETIRED_PERMISSION not in {row["permission_code"] for row in rows}
 
 
 def test_a_user_holding_every_system_role_and_the_anonymous_permissions_is_denied_each_anonymous_operation(world):

@@ -16,9 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import contextvars
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
@@ -26,6 +24,7 @@ import httpx
 
 from codemie.configs.config import config
 from codemie.configs.logger import logger
+from codemie.core.thread_context import ContextExecutor
 from codemie.rest_api.security.user_context import get_current_user
 from codemie.service.security.jwt_utils import parse_jwt_exp
 from codemie.service.security.thread_safe_ttl_cache import ThreadSafeTTLCache
@@ -253,9 +252,8 @@ class OIDCTokenExchangeService:
 
         if in_running_loop:
             # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
-            caller_context = contextvars.copy_context()
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(caller_context.run, lambda: asyncio.run(coro))
+            with ContextExecutor(max_workers=1, keep_time=True) as executor:
+                future = executor.submit(asyncio.run, coro)
                 return future.result()
         else:
             return asyncio.run(coro)

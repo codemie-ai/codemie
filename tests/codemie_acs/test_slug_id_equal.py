@@ -15,10 +15,8 @@
 from __future__ import annotations
 
 import pytest
-from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from codemie.rest_api.main import app
 from tests.codemie_acs.login import as_user, load_user
 from tests.codemie_acs.seed import ALPHA, Seeded, seed
 
@@ -43,11 +41,6 @@ def seeded(sync_engine) -> Seeded:
                 {"slug": _slug(key), "id": item.id},
             )
     return result
-
-
-@pytest.fixture
-def client():
-    return TestClient(app)
 
 
 def _slug(assistant_key: str) -> str:

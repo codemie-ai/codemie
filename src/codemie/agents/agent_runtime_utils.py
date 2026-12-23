@@ -249,13 +249,13 @@ def with_captured_origin(method):
     """Re-publish the origin the agent captured at construction around an agent entry point.
 
     The agent and its own model are built where the entry point published an origin, but the run
-    is handed to `assistant_executor`, a plain thread pool that copies no context. Every model built
-    during the run - a tool's own LLM, a history-compaction summary, a retrieval embedding - is
-    therefore constructed on a thread where nothing is published and would send no origin at all.
-    Publishing the captured value again on the invoking thread gives all of them the origin the run
-    started with, and the token form restores whatever the pooled thread carried before, so a
-    finished run leaves nothing behind for the next one. Lives here rather than on an agent class
-    because the tool-call-resume mixin needs it too, and the mixin is imported by the agents.
+    is handed to `assistant_executor`, whose worker runs in a copy of the context of the submit, and
+    the origin block of the entry point can be closed by then. Every model built during the run - a
+    tool's own LLM, a history-compaction summary, a retrieval embedding - would then send no origin.
+    Publishing the captured value again on the invoking thread gives all of them the origin the agent
+    was built with, and the token form restores the previous value when the run ends. Lives here rather
+    than on an agent class because the tool-call-resume mixin needs it too, and the mixin is imported
+    by the agents.
 
     The model-access scope (who the run acts for, their cohort and overrides) is re-entered the same way, so a
     tool's own LLM (a KB search, say) resolves for the requesting user and shares the request's cohort read.

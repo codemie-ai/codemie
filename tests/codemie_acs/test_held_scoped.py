@@ -23,10 +23,9 @@ from sqlalchemy.engine import Engine
 from codemie_acs.models import acs_permission, acs_project
 from codemie_acs.repository import relation
 from codemie_acs.service.registry.roles import ADMIN, PROJECT_ADMIN
-from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.vocabulary import OverrideEffect, SubjectType
 from tests.codemie_acs.acs_rows import add_assignment, add_lifetime, add_override, add_project_name, add_subject
+from tests.codemie_acs.conftest import seed_shipped_registry
 
 SUBJECT = "subject"
 TIME = datetime(2026, 6, 1, 12, tzinfo=UTC)
@@ -34,12 +33,12 @@ ALPHA = "alpha"
 BETA = "beta"
 
 PROJECT_UPDATE = "project:update"
-PLATFORM_ONLY = "data-source:import"
+PLATFORM_ONLY = {"data-source:import", "conversation:admin-list"}
 
 
 @pytest.fixture
 def engine(sync_engine) -> Engine:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     add_subject(sync_engine, SUBJECT)
     return sync_engine
 
@@ -54,7 +53,9 @@ def _project(engine: Engine, name: str | None) -> int:
 def _scoped(engine: Engine) -> set[tuple[str, str]]:
     binds = {**relation.subject_binds(SUBJECT, SubjectType.USER), relation.TIME_PARAM: TIME}
     with engine.connect() as connection:
-        return {(row.permission_code, row.name) for row in connection.execute(relation.scoped_permissions(), binds)}
+        rows = connection.execute(relation.scoped_permissions(), binds).all()
+    assert len(rows) == len({row.permission_code for row in rows})
+    return {(row.permission_code, name) for row in rows for name in row.project_names}
 
 
 def _effective(engine: Engine) -> set[str]:
@@ -74,7 +75,7 @@ def test_a_project_scoped_assignment_gives_the_permission_with_the_project_name(
     assert PROJECT_UPDATE not in _effective(engine)
 
 
-def test_assignments_of_two_projects_give_one_row_for_each_project(engine):
+def test_assignments_of_two_projects_name_both_projects(engine):
     add_assignment(engine, SUBJECT, PROJECT_ADMIN, _project(engine, ALPHA))
     add_assignment(engine, SUBJECT, PROJECT_ADMIN, _project(engine, BETA))
 
@@ -84,13 +85,13 @@ def test_assignments_of_two_projects_give_one_row_for_each_project(engine):
     }
 
 
-def test_a_project_scoped_assignment_gives_no_platform_class_permission(engine):
+def test_a_project_scoped_assignment_gives_no_permission_that_counts_only_at_platform_scope(engine):
     add_assignment(engine, SUBJECT, ADMIN, _project(engine, ALPHA))
 
     scoped_codes = {code for code, _ in _scoped(engine)}
     assert PROJECT_UPDATE in scoped_codes
-    assert PLATFORM_ONLY not in scoped_codes
-    assert PLATFORM_ONLY not in _effective(engine)
+    assert PLATFORM_ONLY.isdisjoint(scoped_codes)
+    assert PLATFORM_ONLY.isdisjoint(_effective(engine))
 
 
 def test_a_platform_assignment_of_the_same_code_takes_it_out_of_the_scoped_rows(engine):

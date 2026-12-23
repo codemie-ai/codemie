@@ -26,13 +26,20 @@ from codemie.configs import config
 
 QUERY_CANCELED_SQLSTATE: Final = "57014"
 TIMEOUT_PARAM: Final = "acs_timeout_ms"
-PREVIOUS_PARAM: Final = "acs_previous_timeout"
+PREVIOUS_PARAMS: Final = ("acs_previous_timeout", "acs_previous_jit", "acs_previous_workers")
 
-SET_TIMEOUT = text(
-    "WITH prev AS (SELECT current_setting('statement_timeout') AS v) "
-    "SELECT prev.v, set_config('statement_timeout', :acs_timeout_ms, true) FROM prev"
+SET_LIST_SETTINGS = text(
+    "WITH prev AS (SELECT current_setting('statement_timeout') AS acs_previous_timeout, "
+    "current_setting('jit') AS acs_previous_jit, "
+    "current_setting('max_parallel_workers_per_gather') AS acs_previous_workers) "
+    "SELECT prev.*, set_config('statement_timeout', :acs_timeout_ms, true), set_config('jit', 'off', true), "
+    "set_config('max_parallel_workers_per_gather', '0', true) FROM prev"
 )
-RESTORE_TIMEOUT = text("SELECT set_config('statement_timeout', :acs_previous_timeout, true)")
+RESTORE_SETTINGS = text(
+    "SELECT set_config('statement_timeout', :acs_previous_timeout, true), "
+    "set_config('jit', :acs_previous_jit, true), "
+    "set_config('max_parallel_workers_per_gather', :acs_previous_workers, true)"
+)
 
 
 class StatementTimeoutStopped(Exception):
@@ -47,7 +54,7 @@ def _stopped_at_timeout(error: DBAPIError) -> bool:
     return getattr(error.orig, "pgcode", None) == QUERY_CANCELED_SQLSTATE
 
 
-def _set_timeout(session: Session, statement: TextClause, params: dict[str, str]) -> Result:
+def _run_setting(session: Session, statement: TextClause, params: dict[str, str]) -> Result:
     try:
         return session.execute(statement, params)
     except DBAPIError as error:
@@ -55,9 +62,10 @@ def _set_timeout(session: Session, statement: TextClause, params: dict[str, str]
 
 
 @contextmanager
-def statement_timeout_hook(session: Session) -> Iterator[None]:
+def list_settings_hook(session: Session) -> Iterator[None]:
     timeout = {TIMEOUT_PARAM: str(config.ACS_LIST_STATEMENT_TIMEOUT_MS)}
-    previous = _set_timeout(session, SET_TIMEOUT, timeout).scalar_one()
+    row = _run_setting(session, SET_LIST_SETTINGS, timeout).mappings().one()
+    previous = {name: row[name] for name in PREVIOUS_PARAMS}
     try:
         yield
     except DBAPIError as error:
@@ -65,6 +73,6 @@ def statement_timeout_hook(session: Session) -> Iterator[None]:
             raise StatementTimeoutStopped from error
         raise
     except BaseException:
-        _set_timeout(session, RESTORE_TIMEOUT, {PREVIOUS_PARAM: previous})
+        _run_setting(session, RESTORE_SETTINGS, previous)
         raise
-    _set_timeout(session, RESTORE_TIMEOUT, {PREVIOUS_PARAM: previous})
+    _run_setting(session, RESTORE_SETTINGS, previous)

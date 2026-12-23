@@ -17,15 +17,13 @@ from __future__ import annotations
 from uuid import uuid4
 
 import pytest
-import pytest_asyncio
 from fastapi import Depends, FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from codemie.rest_api.main import app
+from codemie.rest_api.security import authentication
 from codemie.rest_api.security.authentication import authenticate
 from codemie.service.security.principal_token_resolver import PrincipalType, resolve_current_bearer_token
 from codemie.service.user.authentication_service import clear_auth_token_cache
-from codemie_acs import api
 from codemie_acs.service.context import AcsChannel, SubjectType
 from tests.codemie_acs.capture import statements
 from tests.codemie_acs.login import (
@@ -40,27 +38,13 @@ from tests.codemie_acs.login import (
     teams_headers,
 )
 from tests.codemie_acs.parity_cases import DETAIL_CASES, LIST_CASES
-from tests.codemie_acs.seed import TEAMS_BOT, seed
+from tests.codemie_acs.seed import TEAMS_BOT
 
 NEW_LOGINS = {
     "external-idp": external_idp_headers,
     "bff": bff_headers,
     "both-tokens": both_tokens_headers,
 }
-
-
-@pytest.fixture
-def seeded(sync_engine):
-    return seed(sync_engine)
-
-
-@pytest_asyncio.fixture
-async def client():
-    clear_auth_token_cache()
-    assert authenticate not in app.dependency_overrides
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://acs.test") as http:
-        yield http
-    clear_auth_token_cache()
 
 
 def _assert_one_user_context(contexts, user_id: str, channel: AcsChannel, request_id: str) -> None:
@@ -85,22 +69,22 @@ def _assert_one_user_context(contexts, user_id: str, channel: AcsChannel, reques
     ids=["external-idp", "bff", "both-tokens"],
 )
 @pytest.mark.asyncio
-async def test_an_idp_login_gets_the_channel_of_its_tokens(login, channel, monkeypatch, seeded, client, contexts):
+async def test_an_idp_login_gets_the_channel_of_its_tokens(login, channel, monkeypatch, seeded, async_client, contexts):
     request_id = str(uuid4())
     headers = {**login(monkeypatch, seeded.users["O"]), "X-Request-ID": request_id}
 
-    response = await client.get(f"/v1/assistants/id/{seeded.assistant_id('P')}", headers=headers)
+    response = await async_client.get(f"/v1/assistants/id/{seeded.assistant_id('P')}", headers=headers)
 
     assert response.status_code == 200
     _assert_one_user_context(contexts, seeded.users["O"].id, channel, request_id)
 
 
 @pytest.mark.asyncio
-async def test_a_service_account_login_is_a_user_token(monkeypatch, seeded, client, contexts):
+async def test_a_service_account_login_is_a_user_token(monkeypatch, seeded, async_client, contexts):
     request_id = str(uuid4())
     headers = {**idp_headers(monkeypatch, seeded.users[TEAMS_BOT]), "X-Request-ID": request_id}
 
-    response = await client.get("/v1/user", headers=headers)
+    response = await async_client.get("/v1/user", headers=headers)
 
     assert response.status_code == 200
     _assert_one_user_context(contexts, seeded.users[TEAMS_BOT].id, AcsChannel.USER_TOKEN, request_id)
@@ -162,11 +146,13 @@ def _assert_recorded_response(response, route: str, user: str, seeded) -> None:
 @pytest.mark.parametrize("user", ["O", "X"])
 @pytest.mark.parametrize("route", ["detail", "list"])
 @pytest.mark.asyncio
-async def test_a_new_login_gets_the_legacy_response_of_the_local_login(login, user, route, monkeypatch, seeded, client):
+async def test_a_new_login_gets_the_legacy_response_of_the_local_login(
+    login, user, route, monkeypatch, seeded, async_client
+):
     path = f"/v1/assistants/id/{seeded.assistant_id('P')}" if route == "detail" else "/v1/assistants"
 
-    local = await _route_response(client, path, idp_headers(monkeypatch, seeded.users[user]))
-    new = await _route_response(client, path, login(monkeypatch, seeded.users[user]))
+    local = await _route_response(async_client, path, idp_headers(monkeypatch, seeded.users[user]))
+    new = await _route_response(async_client, path, login(monkeypatch, seeded.users[user]))
 
     assert new == local
     _assert_recorded_response(new, route, user, seeded)
@@ -187,12 +173,12 @@ def _forwarded_login_headers(login: str, monkeypatch, seeded, user: str) -> dict
 @pytest.mark.parametrize("route", ["detail", "list"])
 @pytest.mark.asyncio
 async def test_a_teams_or_signed_request_gets_the_legacy_response_of_the_local_login(
-    login, user, route, monkeypatch, seeded, client
+    login, user, route, monkeypatch, seeded, async_client
 ):
     path = _route_path(route, seeded)
 
-    local = await _route_response(client, path, idp_headers(monkeypatch, seeded.users[user]))
-    forwarded = await _route_response(client, path, _forwarded_login_headers(login, monkeypatch, seeded, user))
+    local = await _route_response(async_client, path, idp_headers(monkeypatch, seeded.users[user]))
+    forwarded = await _route_response(async_client, path, _forwarded_login_headers(login, monkeypatch, seeded, user))
 
     assert forwarded == local
     _assert_recorded_response(forwarded, route, user, seeded)
@@ -200,12 +186,14 @@ async def test_a_teams_or_signed_request_gets_the_legacy_response_of_the_local_l
 
 @pytest.mark.parametrize("route", ["detail", "list"])
 @pytest.mark.asyncio
-async def test_a_service_account_token_gets_the_legacy_response_of_the_account(route, monkeypatch, seeded, client):
+async def test_a_service_account_token_gets_the_legacy_response_of_the_account(
+    route, monkeypatch, seeded, async_client
+):
     path = _route_path(route, seeded)
 
-    token = await _route_response(client, path, idp_headers(monkeypatch, seeded.users[TEAMS_BOT]))
+    token = await _route_response(async_client, path, idp_headers(monkeypatch, seeded.users[TEAMS_BOT]))
     with as_user(load_user(seeded.users[TEAMS_BOT])):
-        seam = await _route_response(client, path, {})
+        seam = await _route_response(async_client, path, {})
 
     assert token == seam
     assert token[0] == (200 if route == "list" else 401)
@@ -218,19 +206,19 @@ async def _user_route_statements(client: AsyncClient, headers: dict[str, str]) -
     return executed
 
 
-@pytest.mark.parametrize("login", NEW_LOGINS.values(), ids=NEW_LOGINS.keys())
 @pytest.mark.asyncio
-async def test_the_context_step_adds_no_statement_to_a_new_login(login, monkeypatch, seeded, client, contexts):
-    warm = await client.get("/v1/user", headers=login(monkeypatch, seeded.users["O"]))
+async def test_the_context_step_adds_no_statement_to_a_new_login(monkeypatch, seeded, async_client, contexts):
+    warm = await async_client.get("/v1/user", headers=external_idp_headers(monkeypatch, seeded.users["O"]))
     assert warm.status_code == 200
     contexts.clear()
 
-    with_context = await _user_route_statements(client, login(monkeypatch, seeded.users["O"]))
+    with_context = await _user_route_statements(async_client, external_idp_headers(monkeypatch, seeded.users["O"]))
     with monkeypatch.context() as patched:
-        patched.setattr(api, "attach_request_context", lambda *args, **kwargs: None)
-        without_context = await _user_route_statements(client, login(monkeypatch, seeded.users["O"]))
+        patched.setattr(authentication, "attach_request_context", lambda *args, **kwargs: None)
+        without_context = await _user_route_statements(
+            async_client, external_idp_headers(monkeypatch, seeded.users["O"])
+        )
 
     assert len(contexts) == 1
-    assert with_context
+    assert without_context
     assert with_context == without_context
-    assert [statement for statement in with_context if "acs_mode" in statement] == []

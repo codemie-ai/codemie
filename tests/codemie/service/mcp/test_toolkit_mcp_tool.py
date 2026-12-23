@@ -131,7 +131,7 @@ class TestMCPTool(unittest.TestCase):
         self.assertIn("disk is full", str(ctx.exception))
         self.assertNotIn("TypeError", str(ctx.exception))
 
-    @patch("codemie.service.mcp.toolkit.ThreadPoolExecutor")
+    @patch("codemie.service.mcp.toolkit.ContextExecutor")
     def test_execute_with_running_loop(self, mock_executor_class):
         """Test execution from within an existing asyncio loop."""
         # Mock a running loop
@@ -146,8 +146,8 @@ class TestMCPTool(unittest.TestCase):
             # Call execute
             self.tool.execute(test_param="value")
 
-            # Check that ThreadPoolExecutor was used
-            mock_executor_class.assert_called_with(max_workers=1)
+            # Check that ContextExecutor was used
+            mock_executor_class.assert_called_with(max_workers=1, keep_time=True)
             mock_executor.submit.assert_called_once()
             mock_future.result.assert_called_once_with(timeout=config.MCP_CLIENT_TIMEOUT)
 
@@ -381,9 +381,9 @@ class TestMCPTool(unittest.TestCase):
         """Test _aexecute method with mixed content types."""
         asyncio.run(self._async_test_aexecute_mixed_content_types())
 
-    @patch("codemie.service.mcp.toolkit.ThreadPoolExecutor")
+    @patch("codemie.service.mcp.toolkit.ContextExecutor")
     def test_execute_passes_exceptions_from_thread(self, mock_executor_class):
-        """Test that exceptions from ThreadPoolExecutor are propagated."""
+        """Test that exceptions from ContextExecutor are propagated."""
         # Mock a running loop
         mock_loop = AsyncMock()
         with patch("codemie.service.mcp.toolkit.asyncio.get_running_loop", return_value=mock_loop):
@@ -532,7 +532,7 @@ class TestMCPTool(unittest.TestCase):
             self.assertEqual(result, mock_response)
             mock_asyncio_run.assert_called_once()
 
-    @patch("codemie.service.mcp.toolkit.ThreadPoolExecutor")
+    @patch("codemie.service.mcp.toolkit.ContextExecutor")
     def test_execute_with_context_with_running_loop(self, mock_executor_class):
         """Test execute_with_context from within an existing asyncio loop."""
         execution_context = MCPExecutionContext(user_id="user-123")
@@ -550,13 +550,13 @@ class TestMCPTool(unittest.TestCase):
             # Call execute_with_context
             result = self.tool.execute_with_context(execution_context=execution_context, test_param="value")
 
-            # Check that ThreadPoolExecutor was used
-            mock_executor_class.assert_called_with(max_workers=1)
+            # Check that ContextExecutor was used
+            mock_executor_class.assert_called_with(max_workers=1, keep_time=True)
             mock_executor.submit.assert_called_once()
             mock_future.result.assert_called_once_with(timeout=config.MCP_CLIENT_TIMEOUT)
             self.assertEqual(result, "Success")
 
-    @patch("codemie.service.mcp.toolkit.ThreadPoolExecutor")
+    @patch("codemie.service.mcp.toolkit.ContextExecutor")
     def test_execute_with_running_loop_passes_timeout_to_future(self, mock_executor_class):
         """future.result() must be called with timeout=config.MCP_CLIENT_TIMEOUT."""
         mock_loop = MagicMock()
@@ -571,7 +571,7 @@ class TestMCPTool(unittest.TestCase):
 
             mock_future.result.assert_called_once_with(timeout=config.MCP_CLIENT_TIMEOUT)
 
-    @patch("codemie.service.mcp.toolkit.ThreadPoolExecutor")
+    @patch("codemie.service.mcp.toolkit.ContextExecutor")
     def test_execute_with_running_loop_raises_mcp_error_on_timeout(self, mock_executor_class):
         """TimeoutError from future.result() must be converted to MCPToolExecutionError."""
         import concurrent.futures

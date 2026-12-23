@@ -21,13 +21,12 @@ IN_PROGRESS under the claimed generation, then `start`. Both callbacks raise pla
 
 from __future__ import annotations
 
-import contextvars
-import threading
 from collections.abc import Callable
 
 from codemie.configs import logger
 from codemie.core.ability import Ability, Action
 from codemie.core.dependecies import set_disable_prompt_cache
+from codemie.core.thread_context import ContextThread
 from codemie.core.workflow_models.workflow_config import WorkflowMode
 from codemie.service.request_summary_manager import request_summary_manager as request_summary_manager_module
 from codemie.service.workflow_service import WorkflowService
@@ -103,7 +102,11 @@ def build_callbacks(
 
         # The run sees the context that prepare set (prompt-cache flag, request summary), as a background task of
         # the manual endpoint does.
-        context = contextvars.copy_context()
-        threading.Thread(target=context.run, args=(run,), name=f"auto-resume-{execution_id}", daemon=True).start()
+        ContextThread(
+            target=run,
+            keep_time=False,
+            name=f"auto-resume-{execution_id}",
+            daemon=True,
+        ).start()
 
     return prepare, start

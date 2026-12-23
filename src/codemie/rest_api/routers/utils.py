@@ -16,10 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import functools
 import json
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from fastapi import Request, status
@@ -28,6 +27,7 @@ from starlette.responses import StreamingResponse
 from codemie.configs import config, logger
 from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException, ValidationException
+from codemie.core.thread_context import ContextExecutor
 from codemie.rest_api.models.assistant import Assistant, MCPServerDetails
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.skill import Skill
@@ -48,35 +48,40 @@ WORKFLOW_EXECUTION_ID_KEY = "workflow_execution_id"
 # Keep a general-purpose pool for unrelated background work. Workflow streaming producers,
 # assistant execution, and ThoughtConsumer readers must not share a pool because they can
 # block one another under load; separate pools prevent cross-role starvation.
-executor = ThreadPoolExecutor(max_workers=config.THREAD_POOL_MAX_WORKERS, thread_name_prefix="default")
-producer_executor = ThreadPoolExecutor(
+executor = ContextExecutor(
+    max_workers=config.THREAD_POOL_MAX_WORKERS,
+    thread_name_prefix="default",
+    keep_time=False,
+)
+producer_executor = ContextExecutor(
     max_workers=config.THREAD_POOL_MAX_WORKERS,
     thread_name_prefix="producer",
+    keep_time=False,
 )
-assistant_executor = ThreadPoolExecutor(
+assistant_executor = ContextExecutor(
     max_workers=config.ASSISTANT_THREAD_POOL_MAX_WORKERS,
     thread_name_prefix="assistant",
+    keep_time=False,
 )
-consumer_executor = ThreadPoolExecutor(
+consumer_executor = ContextExecutor(
     max_workers=config.THREAD_POOL_MAX_WORKERS,
     thread_name_prefix="consumer",
+    keep_time=False,
 )
 # The assistant chat routes run their blocking handlers here, not on the event loop's default executor and not
 # on assistant_executor: the setup thread builds models and hands work on to assistant_executor, so sharing
 # it could starve the hand-off.
-assistant_chat_executor = ThreadPoolExecutor(
+assistant_chat_executor = ContextExecutor(
     max_workers=config.ASSISTANT_CHAT_THREAD_POOL_MAX_WORKERS,
     thread_name_prefix="assistant-chat",
+    keep_time=True,
 )
 
 
 async def run_in_assistant_chat_executor[T](fn: Callable[..., T], /, *args: Any) -> T:
     """Run a blocking assistant chat handler on assistant_chat_executor, keeping the caller's contextvars."""
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(
-        assistant_chat_executor,
-        functools.partial(contextvars.copy_context().run, fn, *args),
-    )
+    return await loop.run_in_executor(assistant_chat_executor, fn, *args)
 
 
 def raise_access_denied(action: str) -> NoReturn:
@@ -263,9 +268,10 @@ def run_producer_in_thread_pool(func, *args):
     return future
 
 
-def run_assistant_in_thread_pool(func, *args):
-    future = assistant_executor.submit(func, *args)
-    return future
+def run_assistant_in_thread_pool(func, *args, context: contextvars.Context | None = None):
+    if context is None:
+        return assistant_executor.submit(func, *args)
+    return context.run(assistant_executor.submit, func, *args)
 
 
 def _log_consumer_exception(future: Future) -> None:

@@ -310,8 +310,8 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         # None unless a resolved Headroom config was passed; _compose_pre_model_hooks drops None.
         self.headroom_pre_model_hook = build_headroom_pre_model_hook(headroom_config, llm_model, request_uuid)
         # Capture the active OTel context from the calling thread (Thread A / asyncio HTTP handler)
-        # so that stream(), which runs in a bare threading.Thread with no inherited contextvars,
-        # can attach it and become a child of the HTTP request span.
+        # so that stream(), which runs in a background thread, can attach it and become a child
+        # of the HTTP request span.
         self._otel_context = get_otel_context_for_thread()
 
         # Smart tool selection/lookup configuration
@@ -973,9 +973,8 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         This method enables assistant streaming, with the stream’s destination generally being a user interface (UI).
         To handle the incoming stream content, you can use a thread generator.
         """
-        # stream() runs in a bare threading.Thread (Thread C) that does not inherit contextvars
-        # from the asyncio HTTP handler (Thread A).  propagated_span() attaches the context
-        # captured in __init__ so that the span becomes a child of the HTTP request span.
+        # propagated_span() attaches the context captured in __init__ so that the span becomes
+        # a child of the HTTP request span.
         with propagated_span(
             self._otel_context,
             "agent.stream",

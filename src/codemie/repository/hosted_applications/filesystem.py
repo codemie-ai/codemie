@@ -27,7 +27,6 @@ import hmac
 import os
 import re
 import stat
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import partial
@@ -36,6 +35,7 @@ from uuid import uuid4
 
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.lease import LeaseGrant
+from codemie.core.thread_context import ContextExecutor
 
 CHUNK_BYTES = 1024 * 1024
 STORAGE_UNAVAILABLE_MESSAGE = "Application storage is unavailable"
@@ -44,7 +44,7 @@ LOCKS_DIRECTORY = ".locks"
 # Storage I/O never uses the event loop's default executor, which core platform code shares through
 # asyncio.to_thread: a slow or hung volume can hold at most these threads, never the whole process.
 STORAGE_THREADS = 8
-STORAGE_EXECUTOR = ThreadPoolExecutor(max_workers=STORAGE_THREADS, thread_name_prefix="hosted-storage")
+STORAGE_EXECUTOR = ContextExecutor(max_workers=STORAGE_THREADS, thread_name_prefix="hosted-storage", keep_time=False)
 
 
 def storage_call(function, *args, **kwargs):

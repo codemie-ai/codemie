@@ -20,11 +20,11 @@ FROM (SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type A
 FROM acs_assignment AS a JOIN acs_subject AS s ON s.id = a.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN (SELECT DISTINCT rp.role_code AS role_code, rp.permission_code AS permission_code 
 FROM acs_role_permission AS rp) AS acs_rp ON acs_rp.role_code = a.role_code JOIN acs_permission AS pm ON pm.code = acs_rp.permission_code AND pm.retired_at IS NULL AND pm.code IN (SELECT op.permission_code 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') LEFT OUTER JOIN acs_project AS p ON p.project_key = a.project_key AND p.ended_at IS NULL 
-WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') LEFT OUTER JOIN acs_project AS p ON p.project_key = a.project_key AND p.ended_at IS NULL 
+WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' AND pm.class != 'CONVERSATION_ADMIN' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
 FROM acs_override AS ov JOIN acs_subject AS s ON s.id = ov.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN acs_permission AS pm ON pm.code = ov.permission_code AND pm.retired_at IS NULL AND pm.code IN (SELECT op.permission_code 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') 
 WHERE ov.revoked_at IS NULL AND (ov.expires_at IS NULL OR ov.expires_at >= %(acs_decision_time)s)) AS acs_r)
  SELECT coalesce(bool_or(acs_held_list_operation.denied), false) IS false AS acs_list_operation_not_denied 
 FROM acs_held_list_operation) AND conversations.id IN (WITH acs_held_list_operation AS MATERIALIZED 
@@ -33,50 +33,58 @@ FROM (SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type A
 FROM acs_assignment AS a JOIN acs_subject AS s ON s.id = a.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN (SELECT DISTINCT rp.role_code AS role_code, rp.permission_code AS permission_code 
 FROM acs_role_permission AS rp) AS acs_rp ON acs_rp.role_code = a.role_code JOIN acs_permission AS pm ON pm.code = acs_rp.permission_code AND pm.retired_at IS NULL AND pm.code IN (SELECT op.permission_code 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') LEFT OUTER JOIN acs_project AS p ON p.project_key = a.project_key AND p.ended_at IS NULL 
-WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') LEFT OUTER JOIN acs_project AS p ON p.project_key = a.project_key AND p.ended_at IS NULL 
+WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' AND pm.class != 'CONVERSATION_ADMIN' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
 FROM acs_override AS ov JOIN acs_subject AS s ON s.id = ov.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN acs_permission AS pm ON pm.code = ov.permission_code AND pm.retired_at IS NULL AND pm.code IN (SELECT op.permission_code 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') 
 WHERE ov.revoked_at IS NULL AND (ov.expires_at IS NULL OR ov.expires_at >= %(acs_decision_time)s)) AS acs_r)
  SELECT o.id AS object_id 
 FROM acs_object AS o JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' 
-WHERE (EXISTS (SELECT 1 
+WHERE o.type = 'CONVERSATION' AND o.owner_id = %(acs_subject)s AND 'MANAGE' = ANY (array((SELECT v.grade 
 FROM acs_grade_verb AS v 
-WHERE v.grade = 'MANAGE' AND ((SELECT op.verb AS operation_verb 
+WHERE (SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') AS TEXT)))) AND o.type = 'CONVERSATION' AND o.owner_id = %(acs_subject)s AND (SELECT EXISTS (SELECT 1 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') AS TEXT)))) AND ((SELECT EXISTS (SELECT 1 
 FROM acs_held_list_operation 
-WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) UNION ALL SELECT o.id AS object_id 
+WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) OR (EXISTS (SELECT 1 
+FROM acs_held_list_operation 
+WHERE acs_held_list_operation.scope_key = o.project_key AND NOT acs_held_list_operation.denied))) UNION ALL SELECT o.id AS object_id 
 FROM acs_grant AS g JOIN acs_object AS o ON o.type = g.object_type AND o.id = g.object_id AND o.type = 'CONVERSATION' JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' AND NOT s.external 
-WHERE (EXISTS (SELECT 1 
+WHERE g.principal_kind = 'USER' AND g.principal_id = %(acs_subject)s AND CASE WHEN (g.grade = 'USE') THEN 'VIEW_USE' ELSE g.grade END = ANY (array((SELECT v.grade 
 FROM acs_grade_verb AS v 
-WHERE v.grade = CASE WHEN (g.grade = 'USE') THEN 'VIEW_USE' ELSE g.grade END AND ((SELECT op.verb AS operation_verb 
+WHERE (SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') AS TEXT)))) AND g.principal_kind = 'USER' AND g.principal_id = %(acs_subject)s AND (SELECT EXISTS (SELECT 1 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') AS TEXT)))) AND ((SELECT EXISTS (SELECT 1 
 FROM acs_held_list_operation 
-WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) UNION ALL SELECT o.id AS object_id 
+WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) OR (EXISTS (SELECT 1 
+FROM acs_held_list_operation 
+WHERE acs_held_list_operation.scope_key = o.project_key AND NOT acs_held_list_operation.denied))) UNION ALL SELECT o.id AS object_id 
 FROM acs_grant AS g JOIN acs_object AS o ON o.type = g.object_type AND o.id = g.object_id AND o.type = 'CONVERSATION' JOIN acs_member AS m ON m.project_key = o.project_key AND m.subject_id = %(acs_subject)s JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' 
-WHERE (EXISTS (SELECT 1 
+WHERE g.principal_kind = 'PROJECT' AND CASE WHEN (g.grade = 'USE') THEN 'VIEW_USE' ELSE g.grade END = ANY (array((SELECT v.grade 
 FROM acs_grade_verb AS v 
-WHERE v.grade = CASE WHEN (g.grade = 'USE') THEN 'VIEW_USE' ELSE g.grade END AND ((SELECT op.verb AS operation_verb 
+WHERE (SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') AS TEXT)))) AND g.principal_kind = 'PROJECT' AND (SELECT EXISTS (SELECT 1 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') AS TEXT)))) AND ((SELECT EXISTS (SELECT 1 
 FROM acs_held_list_operation 
-WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) UNION ALL SELECT o.id AS object_id 
+WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) OR (EXISTS (SELECT 1 
+FROM acs_held_list_operation 
+WHERE acs_held_list_operation.scope_key = o.project_key AND NOT acs_held_list_operation.denied))) UNION ALL SELECT o.id AS object_id 
 FROM acs_grant AS g JOIN acs_object AS o ON o.type = g.object_type AND o.id = g.object_id AND o.type = 'CONVERSATION' JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' 
-WHERE (EXISTS (SELECT 1 
+WHERE g.principal_kind = 'EVERYONE' AND CASE WHEN (g.grade = 'USE') THEN 'VIEW_USE' ELSE g.grade END = ANY (array((SELECT v.grade 
 FROM acs_grade_verb AS v 
-WHERE v.grade = CASE WHEN (g.grade = 'USE') THEN 'VIEW_USE' ELSE g.grade END AND ((SELECT op.verb AS operation_verb 
+WHERE (SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'conversation.list' AND op.type = 'CONVERSATION') AS TEXT)))) AND g.principal_kind = 'EVERYONE' AND (SELECT EXISTS (SELECT 1 
+WHERE op.name IN ('conversation.list') AND op.type = 'CONVERSATION') AS TEXT)))) AND ((SELECT EXISTS (SELECT 1 
 FROM acs_held_list_operation 
-WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held))
+WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) OR (EXISTS (SELECT 1 
+FROM acs_held_list_operation 
+WHERE acs_held_list_operation.scope_key = o.project_key AND NOT acs_held_list_operation.denied))))

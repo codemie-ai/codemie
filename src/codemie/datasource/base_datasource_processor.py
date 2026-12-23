@@ -19,7 +19,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime
-from concurrent.futures import as_completed, ThreadPoolExecutor
+from concurrent.futures import as_completed
 from typing import List, Optional
 from collections import defaultdict
 
@@ -43,6 +43,7 @@ from codemie.configs.logger import set_logging_info
 from codemie.configs.pyroscope_config import pyroscope_profile
 from codemie.core.dependecies import get_elasticsearch
 from codemie.core.otel_tracing import get_otel_context_for_thread, propagated_span, record_exception_on_span
+from codemie.core.thread_context import ContextExecutor
 from codemie.datasource.callback.base_datasource_callback import DatasourceProcessorCallback
 from codemie.datasource.callback.datasource_monitoring_callback import DatasourceMonitoringCallback
 from codemie.datasource.datasources_config import STORAGE_CONFIG, CODE_CONFIG
@@ -123,7 +124,7 @@ class BaseDatasourceProcessor(ABC):
         if user:
             set_logging_info(uuid=request_uuid, user_id=user.id, username=user.username)
         # Capture the active OTel context from the HTTP handler thread so that process(),
-        # which runs in a background thread with no inherited contextvars, can attach it
+        # which runs in a background thread, can attach it
         # and make the datasource.process span a child of the HTTP request span.
         self._otel_context = get_otel_context_for_thread()
 
@@ -227,10 +228,9 @@ class BaseDatasourceProcessor(ABC):
             Exception: If any error occurs during processing, it is logged, and the error state is set
             on the index before re-raising the exception.
         """
-        # The whole run is indexing traffic. The chunk fan-out pool does not copy context variables,
-        # but the embedding store is built on this thread before the fan-out and handed to the workers,
-        # so the header still reads the origin where the model is constructed.
-        # The job runs on a pool thread outside any request: its models resolve for the datasource's user.
+        # The whole run is indexing traffic. The embedding store is built on this thread before the
+        # fan-out and handed to the workers, so the header reads the origin where the model is constructed.
+        # Its models resolve for the datasource's user.
         with (
             model_access_scope(getattr(self.user, "id", None)),
             spend_origin(TrafficOrigin.DATASOURCE_INDEXING),
@@ -843,7 +843,7 @@ class BaseDatasourceProcessor(ABC):
         2. Calls _cleanup_data_for_incremental_reindex if is_incremental_reindex is set.
         3. Splits the documents into chunks using the `_split_documents` method.
         4. Logs the number of documents and chunks produced after splitting.
-        5. Uses a `ThreadPoolExecutor` to process each document's chunks in parallel.
+        5. Uses a `ContextExecutor` to process each document's chunks in parallel.
         6. Submits tasks to the executor to process each document source and its chunks.
         7. Waits for all tasks to complete and logs the result for each document source.
         8. Returns the number of documents processed after splitting.
@@ -884,7 +884,7 @@ class BaseDatasourceProcessor(ABC):
 
         split_documents_dict = self._apply_guardrails_for_dict(split_documents_dict)
 
-        with ThreadPoolExecutor(max_workers=STORAGE_CONFIG.indexing_threads_count) as executor:
+        with ContextExecutor(max_workers=STORAGE_CONFIG.indexing_threads_count, keep_time=True) as executor:
             futures = []
             for document_source, chunks in split_documents_dict.items():
                 logger.info(

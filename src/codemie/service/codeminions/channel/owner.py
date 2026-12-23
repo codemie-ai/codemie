@@ -52,7 +52,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import concurrent.futures
 import functools
 import secrets
 import socket
@@ -69,6 +68,7 @@ from codemie.clients.postgres import PostgresClient
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.core.lease import LeaseGrant
+from codemie.core.thread_context import ContextExecutor
 from codemie.repository.codeminions_lease_repository import CodeMinionsLeaseRepository, OwnerLease, OwnerToken
 from codemie.service.codeminions.channel.client import ChannelTiming
 from codemie.service.codeminions.channel.poller import PollerDeps, SessionPoller
@@ -173,7 +173,7 @@ class OwnerSupervisor:
         self._epochs: dict[str, int] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._renewal: _Renewal | None = None
-        self._renew_executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._renew_executor: ContextExecutor | None = None
 
     @property
     def host_name(self) -> str:
@@ -196,9 +196,7 @@ class OwnerSupervisor:
         self._loop = asyncio.get_running_loop()
         self._limit = capacity(self._params.max_sessions, self._params.router_pool_size)
         # A new executor per start: a shut-down executor refuses new work.
-        self._renew_executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="codeminions-renew"
-        )
+        self._renew_executor = ContextExecutor(max_workers=1, thread_name_prefix="codeminions-renew", keep_time=False)
         self._loops = [
             asyncio.create_task(self._supervise(), name="codeminions-owner-supervisor"),
             asyncio.create_task(self._renew_loop(), name="codeminions-owner-renew"),
@@ -327,7 +325,10 @@ class OwnerSupervisor:
             sent = self._clock()
             future = asyncio.get_running_loop().run_in_executor(
                 self._renew_executor,
-                functools.partial(self._renew_leases.renew, self._owner_id, session_ids, self._params.ttl_s),
+                self._renew_leases.renew,
+                self._owner_id,
+                session_ids,
+                self._params.ttl_s,
             )
             self._renewal = _Renewal(sent, session_ids, future)
         renewal = self._renewal

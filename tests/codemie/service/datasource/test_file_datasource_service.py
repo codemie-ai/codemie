@@ -18,7 +18,6 @@ import io
 import json
 import time
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from elasticsearch.exceptions import NotFoundError
@@ -27,6 +26,7 @@ from unittest.mock import MagicMock, patch
 
 from codemie.configs import config
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.thread_context import ContextExecutor
 from codemie.datasource.datasources_config import FILE_CONFIG
 from codemie.datasource.file.file_datasource_processor import FILE_PATH_DATA_NT
 from codemie.rest_api.security.user import User
@@ -842,8 +842,8 @@ class TestProcessFilesBatch:
         files = [self._make_upload_file(f"file{i}.txt") for i in range(5)]
 
         with patch(
-            "codemie.service.datasource.file_datasource_service.ThreadPoolExecutor",
-            wraps=ThreadPoolExecutor,
+            "codemie.service.datasource.file_datasource_service.ContextExecutor",
+            wraps=ContextExecutor,
         ) as executor_spy:
             with patch.object(
                 FileDatasourceService,
@@ -852,7 +852,7 @@ class TestProcessFilesBatch:
             ):
                 FileDatasourceService.process_files_batch(files, "user1", MagicMock())
 
-        executor_spy.assert_called_once_with(max_workers=1)
+        executor_spy.assert_called_once_with(max_workers=1, keep_time=True)
 
 
 class _UnrewindableBytesIO(io.BytesIO):

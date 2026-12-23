@@ -20,12 +20,12 @@ import asyncio
 import functools
 from contextlib import ExitStack
 from collections.abc import Callable, Collection
-from concurrent.futures import Executor
 from datetime import datetime, UTC
 from typing import TYPE_CHECKING, Any
 
 from codemie.configs import logger, config
 from codemie.enterprise.workflow_recovery import is_workflow_recovery_enabled
+from codemie.core.thread_context import ContextExecutor
 from codemie.triggers.bindings.run_tracking import completion_fields, in_flight, run_logs
 
 if TYPE_CHECKING:
@@ -119,7 +119,7 @@ async def fail_stale_runs() -> None:
             logger.error("Stale scheduler runs sweep failed: sweep=%s error=%r", name, exc)
 
 
-async def pickup_manual_runs(jobs: dict[str, Job], tasks: set[asyncio.Task], executor: Executor) -> None:
+async def pickup_manual_runs(jobs: dict[str, Job], tasks: set[asyncio.Task], executor: ContextExecutor) -> None:
     """Claim "Run now" runs recorded by the API and execute them with the cron job's own func/kwargs.
 
     `jobs` is Cron's job registry (scheduler_id -> Job); `tasks` holds the in-flight run tasks so they
@@ -166,7 +166,11 @@ async def pickup_manual_runs(jobs: dict[str, Job], tasks: set[asyncio.Task], exe
 
 
 async def execute_manual_run(
-    repo: SchedulerRunRepository, run_id: str, func: Callable[..., Any], kwargs: dict[str, Any], executor: Executor
+    repo: SchedulerRunRepository,
+    run_id: str,
+    func: Callable[..., Any],
+    kwargs: dict[str, Any],
+    executor: ContextExecutor,
 ) -> None:
     """Run a claimed job func. _tracked_run* normally closes the row; if the func fails before it
     does (e.g. rejects run_id), close the row here so it cannot stay `running` and block Run now.

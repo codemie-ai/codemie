@@ -32,11 +32,9 @@ from codemie_acs.service.context import make_context
 from codemie_acs.service.decision import PAGE_ALIAS, PageRow, abilities_of
 from codemie_acs.service.native import NativeImplementation
 from codemie_acs.service.registry import list_operation
-from codemie_acs.service.registry.checks import any_code
-from codemie_acs.service.registry.entries import FieldProjection
+from codemie_acs.service.registry.entries import FieldProjection, any_code
 from codemie_acs.service.registry.field_rules import FieldUpdateOperationError, field_access, field_update_operation
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.vocabulary import FieldAccess, Grade, ObjectType, OverrideEffect, PrincipalKind, SubjectType, Verb
 from tests.codemie_acs.acs_rows import (
     add_grant,
@@ -46,6 +44,7 @@ from tests.codemie_acs.acs_rows import (
     add_subject,
     assign_permissions,
 )
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.legacy_rows import save_assistant
 from tests.codemie_acs.test_registrations import MODELS
 
@@ -60,7 +59,6 @@ SYSTEM_PROMPT_UPDATE = "assistant.update.system-prompt"
 SYSTEM_PROMPT_PERMISSION = "assistant:update:system-prompt"
 PAGE_ID = "acs_page_id"
 ASSISTANT_OPERATIONS = sorted(key.name for key in SHIPPED_REGISTRY.object_operation_verbs if key.type is ASSISTANT)
-MATERIALIZED_HELD = "acs_held_operation AS MATERIALIZED"
 
 
 def _operation_names(object_type: ObjectType) -> list[str]:
@@ -87,7 +85,7 @@ class World(NamedTuple):
 
 @pytest.fixture
 def world(sync_engine) -> World:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     add_subject(sync_engine, OWNER)
     add_subject(sync_engine, HOLDER)
     project_key = add_lifetime(sync_engine, (OWNER,))
@@ -127,7 +125,7 @@ def _object_allowed(world: World, object_type: ObjectType, operation: str, objec
         relation.TIME_PARAM: datetime.now(UTC),
     }
     with world.engine.connect() as connection:
-        return connection.execute(select(decision.allowed), binds).scalar_one()
+        return connection.execute(decision, binds).one().acs_allowed
 
 
 def _hold_edit(world: World) -> None:
@@ -336,8 +334,8 @@ def test_the_page_statement_holds_both_columns_outside_the_paged_subquery(world)
 
     text = relation.sql_text(page)
 
-    assert "jsonb_build_object" not in relation.sql_text(inner.element)
-    assert text.count("jsonb_build_object") >= 2
+    assert "jsonb_object_agg" not in relation.sql_text(inner.element)
+    assert text.count("jsonb_object_agg(") == 2
     with world.engine.connect() as connection:
         row = connection.execute(page, access.params).one()
     verbs, operations, fields = row[-3:]
@@ -382,7 +380,7 @@ def _verdict_verbs(world: World, object_id: str) -> frozenset[Verb]:
         relation.TIME_PARAM: datetime.now(UTC),
     }
     with world.engine.connect() as connection:
-        return frozenset(Verb[name] for name in connection.execute(select(decision.verbs), binds).scalar_one() or ())
+        return frozenset(Verb[name] for name in connection.execute(decision, binds).one().acs_verbs or ())
 
 
 def _verdict_fields(world: World, verbs: frozenset[Verb], object_id: str) -> dict[str, FieldAccess]:

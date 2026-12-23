@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from functools import cache
 from typing import Final
 
 import pytest
@@ -44,10 +45,11 @@ LISTED_OPERATIONS: Final = (
 )
 DROPPED_OPERATION: Final = LISTED_CONTEXT_OPERATION
 LABEL_ASSISTANT_ID: Final = "assistant-of-the-test-label"
-LABELLED_REVISION: Final = 3
-DROPPED_REVISION: Final = 4
+LABELLED_REVISION: Final = SHIPPED_REGISTRY.revision + 1
+DROPPED_REVISION: Final = SHIPPED_REGISTRY.revision + 2
 
 
+@cache
 def _labelled(base: Registry, revision: int, operations: tuple[OperationKey, ...]) -> Registry:
     entry = SystemAuthorityEntry(TEST_LABEL, (TEST_LABEL_MODULE,), operations)
     return replace(base, revision=revision, system_authorities=(*SHIPPED_REGISTRY.system_authorities, entry))

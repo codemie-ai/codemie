@@ -18,21 +18,21 @@ FROM (SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type A
 FROM acs_assignment AS a JOIN acs_subject AS s ON s.id = a.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN (SELECT DISTINCT rp.role_code AS role_code, rp.permission_code AS permission_code 
 FROM acs_role_permission AS rp) AS acs_rp ON acs_rp.role_code = a.role_code JOIN acs_permission AS pm ON pm.code = acs_rp.permission_code AND pm.retired_at IS NULL AND pm.code IN (SELECT op.permission_code 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'assistant.list' AND op.type = 'ASSISTANT') LEFT OUTER JOIN acs_project AS p ON p.project_key = a.project_key AND p.ended_at IS NULL 
-WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
+WHERE op.name IN ('assistant.list') AND op.type = 'ASSISTANT') LEFT OUTER JOIN acs_project AS p ON p.project_key = a.project_key AND p.ended_at IS NULL 
+WHERE a.project_key IS NULL OR p.project_key IS NOT NULL AND pm.class != 'PLATFORM' AND pm.class != 'CONVERSATION_ADMIN' UNION ALL SELECT pm.code AS permission_code, pm.class AS permission_class, pm.type AS any_type, pm.verb AS any_verb, pm.member_part AS member_part, ov.id AS source_id, NULL AS scope_key, ov.grantor_id AS grantor_id, ov.granted_at AS granted_at, ov.expires_at AS expires_at, ov.effect = 'DENY' AS deny, ov.reason_id AS reason_id 
 FROM acs_override AS ov JOIN acs_subject AS s ON s.id = ov.subject_id AND s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' JOIN acs_permission AS pm ON pm.code = ov.permission_code AND pm.retired_at IS NULL AND pm.code IN (SELECT op.permission_code 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'assistant.list' AND op.type = 'ASSISTANT') 
+WHERE op.name IN ('assistant.list') AND op.type = 'ASSISTANT') 
 WHERE ov.revoked_at IS NULL AND (ov.expires_at IS NULL OR ov.expires_at >= %(acs_decision_time)s)) AS acs_r)
  SELECT o.id AS object_id 
 FROM acs_grant AS g JOIN acs_object AS o ON o.type = g.object_type AND o.id = g.object_id AND o.type = 'ASSISTANT' JOIN acs_subject AS s ON s.id = %(acs_subject)s AND s.active AND %(acs_subject_type)s = 'USER' AND NOT s.external JOIN acs_project AS p ON p.project_key = o.project_key AND p.ended_at IS NULL 
-WHERE (EXISTS (SELECT 1 
+WHERE g.principal_kind = 'USER' AND g.principal_id = %(acs_subject)s AND g.grade = ANY (array((SELECT v.grade 
 FROM acs_grade_verb AS v 
-WHERE v.grade = g.grade AND ((SELECT op.verb AS operation_verb 
+WHERE (SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'assistant.list' AND op.type = 'ASSISTANT') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
+WHERE op.name IN ('assistant.list') AND op.type = 'ASSISTANT') = 'ANY' OR CAST(v.verb AS TEXT) = CAST((SELECT op.verb AS operation_verb 
 FROM acs_operation AS op JOIN acs_permission AS opm ON opm.code = op.permission_code 
-WHERE op.name = 'assistant.list' AND op.type = 'ASSISTANT') AS TEXT)))) AND g.principal_kind = 'USER' AND g.principal_id = %(acs_subject)s AND ((SELECT EXISTS (SELECT 1 
+WHERE op.name IN ('assistant.list') AND op.type = 'ASSISTANT') AS TEXT)))) AND ((SELECT EXISTS (SELECT 1 
 FROM acs_held_list_operation 
 WHERE acs_held_list_operation.scope_key IS NULL AND NOT acs_held_list_operation.denied) AS acs_list_operation_held) OR (EXISTS (SELECT 1 
 FROM acs_held_list_operation 

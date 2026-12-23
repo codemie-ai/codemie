@@ -17,13 +17,13 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import Executor, ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
 from codemie.configs.logger import logger
+from codemie.core.thread_context import ContextExecutor
 from codemie.enterprise.litellm import is_litellm_enabled
 from codemie.rest_api.routers.integration_gateway_alerts import make_alerts_router
 from codemie.rest_api.routers.integration_gateway_authz import make_authz_router
@@ -122,7 +122,7 @@ def _check_overlap(cfg: Config, caller_items: list[dict[str, Any]]) -> bool:
 
 
 def _register_kinds(
-    caller_items: list[dict[str, Any]], fast_executor: Executor
+    caller_items: list[dict[str, Any]], fast_executor: ContextExecutor
 ) -> tuple[CallerKinds, dict[str, str]] | None:
     """The registered kinds and the LLM token location they configure (empty: the router's defaults); a kind reads its
     fast-lane requests on `fast_executor`."""
@@ -163,7 +163,9 @@ def build_gateway_app(cfg: Config) -> FastAPI | None:  # noqa: PLR0911  # one ea
         _fail(SETTING_NAME, e)
         return None
     # Never shut down, like the releaser's pool: threads start on first use and are joined at interpreter exit.
-    fast_executor = ThreadPoolExecutor(max_workers=FAST_DB_WORKERS, thread_name_prefix=FAST_DB_THREAD_PREFIX)
+    fast_executor = ContextExecutor(
+        max_workers=FAST_DB_WORKERS, thread_name_prefix=FAST_DB_THREAD_PREFIX, keep_time=True
+    )
     registered = _register_kinds(caller_items, fast_executor)
     if registered is None:
         return None

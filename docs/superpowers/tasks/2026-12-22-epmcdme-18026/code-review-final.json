@@ -1,0 +1,174 @@
+{
+  "decision": "approve",
+  "rationale": "Story G1.32: 9 of 9 parts approved (EPMCDME-18017, EPMCDME-18018, EPMCDME-18019, EPMCDME-18020, EPMCDME-18021, EPMCDME-18023, EPMCDME-18024, EPMCDME-18025, EPMCDME-18026). 53 findings: 23 resolved, 2 decided, 28 won't fix, 0 open. The 41 minor findings, all closed, are left out.",
+  "confidence": "low",
+  "risk_flags": [
+    "data-contract",
+    "migration",
+    "public-api",
+    "security"
+  ],
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "pass in 9 of 9 parts"
+    },
+    {
+      "kind": "code-quality",
+      "status": "fail",
+      "notes": "fail in 1 of 9 parts: EPMCDME-18017"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "pass in 2 of 9 parts"
+    }
+  ],
+  "findings": [
+    {
+      "id": "EPMCDME-18017/CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/clients/postgres.py",
+      "line": 92,
+      "title": "Audit helpers appended to oversized postgres.py",
+      "problem": "code-quality.md Module Cohesion forbids appending a new concern (its own constants, pure functions and tests) to a file of about 500 lines or more when it is not that file's core responsibility. The audit setting names, begin statement, operation-setting statements, _operation_values, set_audit_operation and AuditSettingConflictError were added to postgres.py, which grew from 505 to 608 lines. The task's X1 and R1 place the installer in clients/postgres.py, and tests/architecture/test_acs_boundary.py allows set_config of acs.* only in that file, so the spec and the guide pull in opposite directions.",
+      "status": "wont-fix"
+    },
+    {
+      "id": "EPMCDME-18017/CR-002",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/clients/postgres.py",
+      "line": 178,
+      "title": "Conflicting operation value does not fail the commit",
+      "problem": "R14 and AC15 require that after a second, different reason the later statement and the commit of the transaction fail, whatever the caller does. set_audit_operation runs SELECT 1/0 then raises AuditSettingConflictError; a later statement fails and no row commits, but PostgreSQL turns COMMIT of an aborted transaction into a silent ROLLBACK, and test_second_different_reason_raises_the_typed_error_then_a_later_statement_fails_and_nothing_commits_even_when_the_caller_catches asserts commit_error is None. When the conflict happens inside a savepoint that the caller rolls back, the abort is cleared and the outer transaction can commit with the first value.",
+      "status": "decided"
+    },
+    {
+      "id": "EPMCDME-18018/CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_acs/test_background_time_part.py",
+      "line": 33,
+      "title": "New ACS test modules leave functions untyped",
+      "problem": "code-quality.md (Types And Imports) asks for explicit parameter and return types on public functions in new code, with no test exemption. The three new test modules tests/codemie_acs/test_worker_context.py, tests/codemie_acs/test_worker_threads.py and tests/codemie_acs/test_background_time_part.py define 69 of 72 fixtures and test functions with no return annotation and untyped fixture parameters (e.g. test_background_time_part.py:33 request_context(), :40 the xfail test). The sibling new module tests/architecture/test_thread_boundaries.py in the same change is annotated, and ruff selects no ANN rule, so no automated gate enforces the row.",
+      "status": "resolved"
+    },
+    {
+      "id": "EPMCDME-18018/CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie_acs/test_worker_threads.py",
+      "line": 159,
+      "title": "Map and helper starts lack the after-start switch",
+      "problem": "Spec AC3, story R10 and Jira AC (3) require a fixture showing that a worker started through a helper, a submit, a map, a Thread start and a run_in_executor call each has the caller's identity part as it was at the submit. test_a_worker_has_the_caller_context_as_it_was_at_the_start_call (test_worker_threads.py:138) switches the caller context after the start only for its STARTS set: submit, thread and run_in_executor. test_map_through_whole_context_each_runs_every_item_in_the_caller_context_on_two_threads (:159) and test_a_helper_worker_has_the_identity_part_and_reads_the_mode_in_each_of_its_transactions (:364) never change the caller context after the start call.",
+      "status": "resolved"
+    },
+    {
+      "id": "EPMCDME-18018/CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie_acs/test_worker_threads.py",
+      "line": 402,
+      "title": "Snapshot-to-helper case counts no mode reads",
+      "problem": "Spec criterion 6 says a worker of each of the four helpers reads the mode once in each of its transactions (two transactions, two reads, counted with mode_reads), and that this includes a bound Context.run snapshot handed to one of the four helpers. test_a_snapshot_given_to_a_helper_keeps_its_variables_and_drops_the_session_and_the_time_part (test_worker_threads.py:402) asserts time_at_start is None, the marker and the cleared session, but its worker runs no transaction and the test counts no mode_reads. The direct-helper (:364) and helper add_task (:376) tests do count two reads.",
+      "status": "resolved"
+    },
+    {
+      "id": "EPMCDME-18019/CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie_acs/repository/sql/330_acs_record_history.sql",
+      "line": 42,
+      "title": "Revoke-reason check skips re-revocation",
+      "problem": "R15, spec step 2, spec AC5 and story AC (5) say an UPDATE that sets revoked_at while acs.reason is empty raises. acs_record_history raises only when OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL, so an UPDATE that changes revoked_at on an override that is already revoked commits with no acs.reason and is recorded as override.changed. The same text is in the migration copy, and test_override_revoke_with_empty_reason_does_not_commit covers only the null-to-set path.",
+      "status": "decided"
+    },
+    {
+      "id": "EPMCDME-18019/CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/architecture/test_acs_event_types.py",
+      "line": 33,
+      "title": "New test functions lack type annotations",
+      "problem": "code-quality.md Types And Imports says to avoid untyped public functions in new code and prefer explicit parameter and return types. About 40 new module-level test functions in tests/architecture/test_acs_event_types.py, test_acs_trigger_control.py and tests/codemie_acs/test_history_row_key.py, test_history_tables.py, test_history_trigger.py, test_source_binding.py, test_write_event.py declare no return type and leave fixture and parametrize parameters untyped.",
+      "status": "resolved"
+    },
+    {
+      "id": "EPMCDME-18024/CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie_acs/service/history_digest.py",
+      "line": 96,
+      "title": "Failed digest chains are not logged by name",
+      "problem": "history_digest_job collects every chain's exception, raises only the first and logs none itself. The approved spec (spec.md:44) says an error ends the run and run_job logs it.",
+      "status": "resolved"
+    },
+    {
+      "id": "EPMCDME-18024/CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_acs/test_history_digest.py",
+      "line": 108,
+      "title": "Non-empty digest content is not pinned",
+      "problem": "Only the zero-row digest is compared with an independently computed value. Every non-empty check computes and recomputes with the same covered_lines code, so row order and line format are untested.",
+      "status": "resolved"
+    },
+    {
+      "id": "EPMCDME-18024/CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/codemie_acs/test_history_reject_triggers.py",
+      "line": 160,
+      "title": "Cloned trigger states on existing partitions unasserted",
+      "problem": "test_upgrade_and_downgrade_handle_existing_partitions asserts only the _reject_truncate state on partitions that existed at upgrade. The cloned _reject_update and _reject_delete states there are not asserted anywhere.",
+      "status": "resolved"
+    },
+    {
+      "id": "EPMCDME-18025/CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie_acs/service/registry/sync.py",
+      "line": 151,
+      "title": "DENY or mode switch after first read is lost",
+      "problem": "The mode and the source DENY ids are read once in the first transaction. _finish_retirement re-checks neither before setting retired_at. A DENY written on the retired permission, or a switch from legacy/shadow to activating, in between retires the permission with no copy, and no later sync copies it. The spec records this as an accepted open risk.",
+      "status": "wont-fix"
+    },
+    {
+      "id": "EPMCDME-18025/CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie_acs/test_registry_retirement.py",
+      "line": 294,
+      "title": "Active-only skip filter on successor is untested",
+      "problem": "No test seeds a revoked DENY, an expired DENY or a GRANT on the successor. The GRANT, revoked and expired seeds are only on the retired code, and the skip test seeds only active DENYs on the successor.",
+      "status": "resolved"
+    }
+  ],
+  "deferred": [
+    {
+      "id": "EPMCDME-18018/DF-001",
+      "severity": "major",
+      "file": "src/codemie_tools/data_management/code_executor/tool_call_channel.py",
+      "line": 451,
+      "title": "Script tool-call pool starts workers with no context",
+      "problem": "pool.submit runs _serve for script tool calls with no copy of the caller's ACS context, so a tool reaching an ACS form call fails closed with the 500 envelope; reachability of a form call unconfirmed.",
+      "preexisting": "Site untouched by this change; task R2/R9 bound this part to src/codemie, not src/codemie_tools."
+    }
+  ]
+}

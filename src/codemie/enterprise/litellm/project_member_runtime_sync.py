@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import threading
 from datetime import datetime, timezone
 from typing import Any
 
@@ -43,6 +42,7 @@ from codemie.service.budget.provider import BudgetProviderMemberState
 from codemie.service.budget.provider_registry import get_active_provider
 
 from codemie.core.event_loop import get_main_event_loop
+from codemie.core.thread_context import ContextThread
 from codemie.enterprise.litellm.project_member_sync_bridge import run_member_sync_bridged
 
 
@@ -417,10 +417,11 @@ def resync_project_member_allocations_sync(project_name: str, enforce_limit: boo
         except Exception as exc:
             thread_error.append(exc)
 
-    worker = threading.Thread(
+    worker = ContextThread(
         target=_run_in_thread,
         name="project-member-resync",
         daemon=False,
+        keep_time=False,
     )
     worker.start()
     worker.join(timeout=30)

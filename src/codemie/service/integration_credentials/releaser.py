@@ -37,14 +37,13 @@ unrelated `asyncio.to_thread` users. Logs carry setting ids, cause codes and err
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import functools
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Final
 
 from codemie.configs.logger import logger
+from codemie.core.thread_context import ContextExecutor
 from codemie.enterprise.loader import has_mcp_auth
 from codemie.rest_api.models.settings import Settings
 from codemie.service.encryption.encryption_factory import EncryptionFactory
@@ -119,12 +118,15 @@ class CodeMieReleaser:
         self._token_source = token_source or PortTokenSource()
         self._resolver = resolver or IntegrationResolver()
         # Threads start lazily; a stalled call holds one of these slots, never one of the default executor's.
-        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix=RELEASE_THREAD_PREFIX)
+        self._executor = ContextExecutor(
+            max_workers=max_workers, thread_name_prefix=RELEASE_THREAD_PREFIX, keep_time=True
+        )
 
     async def _off_loop[T](self, call: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         """`asyncio.to_thread` on the releaser's own pool: the caller's context variables travel with the call."""
-        bound = functools.partial(contextvars.copy_context().run, call, *args, **kwargs)
-        return await asyncio.get_running_loop().run_in_executor(self._executor, bound)
+        return await asyncio.get_running_loop().run_in_executor(
+            self._executor, functools.partial(call, *args, **kwargs)
+        )
 
     async def release(
         self, principal: Principal, handle: CredentialHandle, facts: CredentialFacts

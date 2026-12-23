@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import MappingProxyType
 from typing import Any, ClassVar, Final, Protocol
 
@@ -40,6 +41,7 @@ __all__ = [
     "ListHook",
     "ListText",
     "AuthorizeTarget",
+    "ContextVerdict",
     "ObjectDecision",
     "ObjectTarget",
     "ObjectVerdict",
@@ -118,19 +120,37 @@ class ProjectTarget:
 type AuthorizeTarget = ObjectTarget | OwnedTarget | ProjectTarget | None
 
 
+@dataclass(frozen=True, kw_only=True)
+class _Evidence:
+    project_key: str | None = None
+    xact_id: int | None = None
+    snapshot: str | None = None
+    decided_at: datetime | None = None
+
+
 @dataclass(frozen=True)
-class OwnedVerdict:
+class OwnedVerdict(_Evidence):
     found: bool
     has_path: bool
     allowed: bool
 
 
 @dataclass(frozen=True)
-class ObjectVerdict[T]:
+class ContextVerdict(_Evidence):
+    allowed: bool
+
+
+@dataclass(frozen=True)
+class _ObjectAnswer[T]:
     object: T | None
     found: bool
     verbs: frozenset[Verb]
     allowed: bool = False
+
+
+@dataclass(frozen=True)
+class ObjectVerdict[T](_ObjectAnswer[T], _Evidence):
+    pass
 
 
 @dataclass(frozen=True)
@@ -149,7 +169,7 @@ class Capabilities:
 
 
 @dataclass(frozen=True)
-class ObjectDecision[T](ObjectVerdict[T]):
+class ObjectDecision[T](_ObjectAnswer[T]):
     mode: AcsMode = field(kw_only=True)
     has_path: bool | None = field(default=None, kw_only=True)
 

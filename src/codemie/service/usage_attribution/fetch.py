@@ -41,11 +41,12 @@ import random
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
 from elastic_transport import ConnectionError as TransportConnectionError
+
+from codemie.core.thread_context import ContextExecutor
 
 logger = logging.getLogger(__name__)
 
@@ -247,7 +248,7 @@ class Fetcher:
         def run(item: tuple[Spec, dict]) -> None:
             self._run_one(item, overflow, errors, locks)
 
-        with ThreadPoolExecutor(max_workers=min(self.concurrency, max(1, len(batch)))) as pool:
+        with ContextExecutor(max_workers=min(self.concurrency, max(1, len(batch))), keep_time=True) as pool:
             list(pool.map(run, batch))
         return overflow, errors
 

@@ -511,8 +511,8 @@ class WorkflowExecutor:
         self.callbacks = [self.graph_callback]
         self.disable_cache = disable_cache
         # Capture the active OTel context from the HTTP handler thread so that stream() /
-        # stream_to_client(), which run in a background thread with no inherited contextvars,
-        # can attach it and make workflow.execute a child of the HTTP request span.
+        # stream_to_client(), which run in a background thread, can attach it and make
+        # workflow.execute a child of the HTTP request span.
         self._otel_context = get_otel_context_for_thread()
         self._compiled_graph = compiled_graph
         self._sync_checkpoint_durability = False
@@ -1184,19 +1184,18 @@ class WorkflowExecutor:
         # removes it. A nested run (sub-workflow child) is not counted.
         with execution_registry.run(self.execution_id):
             # Set user context for LLM budget tracking in this workflow execution thread
-            # This must be set here since background tasks don't inherit context from the request handler
             from codemie.rest_api.security.user_context import set_current_user
 
             # Bind the executing user into the request-scoped ContextVar for this background thread, so
             # per-user, membership-scoped credential resolution (per-user MCP mapping access checks) can
-            # run. Set UNCONDITIONALLY (even to None) to overwrite any stale user left on a reused pool
-            # thread; the matching reset in the finally below clears it after this execution. Fail closed:
-            # None means get_current_user() is None and resolution surfaces nothing.
+            # run. Set UNCONDITIONALLY (even to None) to overwrite the user of the calling context; the
+            # matching reset in the finally below clears it after this execution. Fail closed: None means
+            # get_current_user() is None and resolution surfaces nothing.
             set_current_user(self.user)
 
             # Same reasoning for the workflow being executed: the settings-handler chain resolves
             # integrations far from this plumbing, and reads the scope from here. Set unconditionally
-            # so a reused pool thread cannot carry a previous execution's workflow into this one.
+            # so the workflow of the calling context cannot reach this execution.
             from codemie.rest_api.security.workflow_context import set_current_workflow_id
 
             set_current_workflow_id(self.workflow_config.id if self.workflow_config else None)
@@ -1213,8 +1212,7 @@ class WorkflowExecutor:
 
             # propagated_span() attaches the OTel context captured in __init__ (HTTP handler thread)
             # so that workflow.execute and the ThoughtConsumer thread (which does DB writes) both
-            # become children of the HTTP request span even though this method runs in a background
-            # thread that does not inherit contextvars.
+            # become children of the HTTP request span.
             # Must be done BEFORE starting ThoughtConsumer so that ThoughtConsumer.__init__
             # captures the correct (HTTP) context when it calls get_otel_context_for_thread().
             try:
@@ -1238,9 +1236,8 @@ class WorkflowExecutor:
                     finally:
                         self._finalize_stream(outcome, stopped)
             finally:
-                # Reset the ContextVars so a reused pool thread never carries this execution's user
-                # or workflow into the next run (which may run for a different or no user, and
-                # outside a workflow entirely).
+                # Reset the ContextVars so code that runs after this execution in the same context never
+                # sees its user or workflow.
                 set_current_user(None)
                 set_current_workflow_id(None)
                 reset_origin(origin_token)

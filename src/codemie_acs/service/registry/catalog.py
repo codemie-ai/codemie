@@ -17,8 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Final
 
-from codemie_acs.service.registry.checks import any_code
-from codemie_acs.service.registry.entries import PermissionEntry, RolePermissionEntry
+from codemie_acs.service.registry.entries import PermissionEntry, RolePermissionEntry, any_code
 from codemie_acs.service.registry.roles import (
     ACCESS_AUDITOR,
     ADMIN_AND_MAINTAINER,

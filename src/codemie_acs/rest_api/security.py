@@ -20,13 +20,11 @@ from dataclasses import dataclass, field
 from typing import Annotated, NoReturn
 
 from fastapi import Depends, Request
-from fastapi.dependencies.models import Dependant
 from fastapi.responses import JSONResponse
-from fastapi.routing import APIRoute, APIWebSocketRoute
 
-from codemie.configs.logger import logger
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
+from codemie_acs.rest_api.streams import AcsForm, route_streams
 from codemie_acs.service import facade
 from codemie_acs.service.codes import refuse
 from codemie_acs.service.context import get_request_context, make_anonymous_context, set_request_context
@@ -34,12 +32,6 @@ from codemie_acs.service.decision import Governed, ListAccess, ObjectDecision, O
 from codemie_acs.service.errors import AcsError, raise_check_failed
 from codemie_acs.service.registry import is_anonymous_permission, registration_for
 from codemie_acs.service.registry.entries import TypeRuleEntry
-
-_STREAMS_ATTRIBUTE = "_acs_streams"
-
-
-class AcsForm:
-    stream: bool = False
 
 
 @dataclass(frozen=True)
@@ -134,28 +126,6 @@ async def anonymous_context(request: Request) -> None:  # NOSONAR(S7503)
             stream=route_streams(request.scope.get("route")),
         )
     )
-
-
-def _dependant_streams(dependant: Dependant) -> bool:
-    return any(
-        (isinstance(dependency.call, AcsForm) and dependency.call.stream) or _dependant_streams(dependency)
-        for dependency in dependant.dependencies
-    )
-
-
-def route_streams(route: APIRoute | APIWebSocketRoute | None) -> bool:
-    if route is None:
-        return False
-    try:
-        cached = getattr(route, _STREAMS_ATTRIBUTE, None)
-        if cached is not None:
-            return cached is True
-        streams = _dependant_streams(route.dependant)
-        setattr(route, _STREAMS_ATTRIBUTE, streams)
-        return streams
-    except Exception:
-        logger.error(f"acs_stream_scan_failed: route={getattr(route, 'path', None)}, domain=acs", exc_info=True)
-        return False
 
 
 def acs_error_handler(_request: Request, exc: AcsError) -> JSONResponse:

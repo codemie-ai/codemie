@@ -19,9 +19,9 @@ UPDATE behind `try_expire_fetch` is conditional, so only one of them moves a giv
 """
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 
 from codemie.configs import logger
+from codemie.core.thread_context import ContextExecutor
 from codemie.datasource.datasources_config import SHAREPOINT_CONFIG, STORAGE_CONFIG
 from codemie.rest_api.models.index import IndexInfo
 
@@ -60,7 +60,7 @@ async def run_sharepoint_fetch_sweep(interval_seconds: float = SWEEP_INTERVAL_SE
     """Run the sweep every `interval_seconds` until cancelled; a failed pass is logged and retried."""
     loop = asyncio.get_running_loop()
     # A worker of its own: the indexing jobs this supervises can fill the shared pools.
-    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sharepoint-fetch-sweep")
+    executor = ContextExecutor(max_workers=1, thread_name_prefix="sharepoint-fetch-sweep", keep_time=True)
     try:
         while True:
             await asyncio.sleep(interval_seconds)

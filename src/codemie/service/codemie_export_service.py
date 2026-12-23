@@ -18,11 +18,11 @@ import os
 import shutil
 import json
 import time
-import threading
 import base64
 from elasticsearch import helpers
 from codemie.rest_api.models.base import BaseModelWithElasticSupport
 from codemie.configs import config, logger
+from codemie.core.thread_context import ContextThread
 from typing import Dict, Any, Iterable, Union, List, Optional
 
 
@@ -209,7 +209,7 @@ class CodemieExportService(BaseModelWithElasticSupport):
         if '_codemie' in cls.tmp_state_dir:
             shutil.rmtree(cls.tmp_state_dir)
 
-        threading.Thread(target=cls._delete_file_after_delay, args=(tar_file_path, 60)).start()
+        ContextThread(target=lambda: cls._delete_file_after_delay(tar_file_path, 60), keep_time=False).start()
 
         return tar_file_path
 

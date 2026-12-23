@@ -54,7 +54,7 @@ from codemie_acs.service.registry.entries import OperationKey, SystemAuthorityEn
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
 from codemie_acs.service.system_context import system_context
 from codemie_acs.vocabulary import FieldAccess, ObjectType, Verb
-from tests.codemie_acs.capture import Logged, set_mode
+from tests.codemie_acs.capture import check_failure_records, set_mode
 from tests.codemie_acs.legacy_rows import save_assistant, save_conversation
 from tests.codemie_acs.login import load_user
 from tests.codemie_acs.owned_classes import (
@@ -66,7 +66,7 @@ from tests.codemie_acs.owned_classes import (
     save_project_host_record,
 )
 from tests.codemie_acs.parity_cases import DETAIL_CASES
-from tests.codemie_acs.seed import ALPHA, seed
+from tests.codemie_acs.seed import ALPHA
 
 SITE = "/v1/assistants/id/{assistant_id}"
 IMPLEMENTATIONS = [("legacy", LegacyAdapter)]
@@ -75,11 +75,6 @@ BEDROCK = (
     '{"bedrock_agent_id": "a", "bedrock_agent_alias_id": "b", "bedrock_agent_name": "n", '
     '"bedrock_agent_version": "1", "bedrock_aws_settings_id": "s"}'
 )
-
-
-@pytest.fixture
-def seeded(sync_engine):
-    return seed(sync_engine)
 
 
 def _login_user(seeded, key: str) -> User:
@@ -213,10 +208,6 @@ def _caller() -> User:
 
 def _context():
     return make_context(_caller(), "corr")
-
-
-def _check_failures(records: list[Logged]) -> list[Logged]:
-    return [record for record in records if record.message.startswith("acs_check_failed:")]
 
 
 def _gate_call():
@@ -353,7 +344,7 @@ def test_an_operation_with_no_entry_is_the_acs_500_with_one_log_line(register_ch
         run()
 
     assert (caught.value.code, caught.value.message) == (500, "Access check failed")
-    failures = _check_failures(captured_logs)
+    failures = check_failure_records(captured_logs)
     assert len(failures) == 1
     assert f"site={site}" in failures[0].message
 
@@ -366,7 +357,7 @@ def test_an_owned_record_model_with_no_record_lookup_is_the_acs_500_with_one_log
         authorize(_context(), OWNED_OPERATION, OwnedTarget(LookuplessRecord, RECORD_ID), refuse=False)
 
     assert (caught.value.code, caught.value.message) == (500, "Access check failed")
-    failures = _check_failures(captured_logs)
+    failures = check_failure_records(captured_logs)
     assert len(failures) == 1
     assert f"site=authorize {OWNED_OPERATION} at {__name__}:" in failures[0].message
     assert entry.calls == []
@@ -539,7 +530,8 @@ def test_a_system_label_is_refused_an_operation_only_another_label_lists(monkeyp
     with system_context(SHIPPED_REGISTRY.system_authorities[0].label) as other:
         unlisted = adapter.check_context(other, PLATFORM_OPERATION, None)
 
-    assert (listed, unlisted) == (True, False)
+    assert (listed.allowed, unlisted.allowed) == (True, False)
+    assert (listed.project_key, listed.xact_id, listed.snapshot, listed.decided_at) == (None, None, None, None)
 
 
 LEGACY_CREATOR = User(id="legacy-creator", username="creator", name="creator", project_names=["nowhere"])

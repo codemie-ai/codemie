@@ -42,8 +42,9 @@ SPEC_COLUMNS: dict[str, list[tuple[str, bool]]] = {
         ("type", True),
         ("verb", True),
         ("member_part", False),
+        ("writer", True),
     ],
-    "acs_type_rule": [("type", False), ("use_implies_view", False)],
+    "acs_type_rule": [("type", False), ("use_implies_view", False), ("writer", True)],
     "acs_operation": [
         ("id", False),
         ("name", False),
@@ -51,14 +52,16 @@ SPEC_COLUMNS: dict[str, list[tuple[str, bool]]] = {
         ("permission_code", False),
         ("verb", True),
         ("any_permission_code", True),
+        ("writer", True),
     ],
     "acs_role": [
         ("code", False),
         ("display_name", False),
         ("assign_permission_code", True),
         ("confined", False),
+        ("writer", True),
     ],
-    "acs_role_permission": [("role_code", False), ("permission_code", False), ("source", False)],
+    "acs_role_permission": [("role_code", False), ("permission_code", False), ("source", False), ("writer", True)],
     "acs_project_name": [("project_key", False), ("name", False)],
     "acs_assignment": [
         ("id", False),
@@ -67,6 +70,7 @@ SPEC_COLUMNS: dict[str, list[tuple[str, bool]]] = {
         ("project_key", True),
         ("grantor_id", False),
         ("granted_at", False),
+        ("writer", True),
     ],
     "acs_override_reason": [("id", False), ("reason", False)],
     "acs_override": [
@@ -79,6 +83,7 @@ SPEC_COLUMNS: dict[str, list[tuple[str, bool]]] = {
         ("reason_id", False),
         ("grantor_id", False),
         ("granted_at", False),
+        ("writer", True),
     ],
     "acs_sync_error": [
         ("id", False),
@@ -98,6 +103,9 @@ SPEC_COLUMNS: dict[str, list[tuple[str, bool]]] = {
         ("window_starts_at", False),
         ("window_ends_at", True),
         ("alarm_at", False),
+        ("writer_session_id", True),
+        ("missed_count", True),
+        ("metric_sent_at", True),
     ],
     "acs_registry_revision": [("revision", False), ("synced_at", False)],
 }

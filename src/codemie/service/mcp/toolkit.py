@@ -20,11 +20,10 @@ for integration with the CodeMie tool system.
 """
 
 import asyncio
-import contextvars
 import hashlib
 import json
 import re
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import suppress
 from typing import Any, override
 from urllib.parse import quote, urlsplit
@@ -45,6 +44,7 @@ from codemie.core.exceptions import RUN_STOP_EXCEPTIONS
 from codemie.core.constants import TOOL_TYPE, ToolType
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.core.json_schema_utils import json_schema_to_model
+from codemie.core.thread_context import ContextExecutor
 from codemie.service.artifact_publisher import ArtifactPublisherService
 from codemie.service.mcp.client import MCPConnectClient
 from codemie.service.mcp.models import (
@@ -273,11 +273,9 @@ class MCPTool(CodeMieTool):
             # Offload the coroutine to a separate thread to avoid deadlock.
             # asyncio.run() is safe to call from a thread with no running loop.
             # The worker thread gets a copy of the caller's context: it carries the user token and the recovered flag.
-            caller_context = contextvars.copy_context()
-            with ThreadPoolExecutor(max_workers=1) as executor:
+            with ContextExecutor(max_workers=1, keep_time=True) as executor:
                 future = executor.submit(
-                    caller_context.run,
-                    lambda: asyncio.run(self._aexecute_with_context(execution_context=execution_context, **kwargs)),
+                    lambda: asyncio.run(self._aexecute_with_context(execution_context=execution_context, **kwargs))
                 )
                 try:
                     return future.result(timeout=config.MCP_CLIENT_TIMEOUT)

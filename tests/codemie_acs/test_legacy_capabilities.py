@@ -44,9 +44,9 @@ from codemie_acs.service.decision import HeldPermissions
 from codemie_acs.service.registry.roles import ACCESS_AUDITOR, ADMIN, DEFAULT_MEMBER, IDP_SYNC, PROJECT_ADMIN
 from codemie_acs.service.registry.entries import RolePermissionEntry
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from tests.codemie_acs.acs_rows import add_assignment, add_subject
 from tests.codemie_acs.capture import mode_reads, set_mode, statements
+from tests.codemie_acs.conftest import seed_shipped_registry
 
 SITE = "/v1/acs/capabilities"
 CLIENT_ID = "6f1c8f0e-7d1c-4c1e-9b0a-3f2a5b6c7d8e"
@@ -332,7 +332,7 @@ def test_the_translated_codes_agree_with_what_the_product_checks_decide(settings
 
 @pytest.fixture
 def seeded(sync_engine, settings):
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     set_mode(sync_engine, AcsMode.LEGACY)
     return sync_engine
 

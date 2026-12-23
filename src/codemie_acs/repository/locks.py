@@ -14,18 +14,38 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from enum import IntEnum
 from typing import Final
 
 from sqlalchemy import Integer, cast, func, select
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 
 ACS_LOCK_NAMESPACE: Final = 0x0041_4353
+JOB_LOCK_TIMEOUT_MS: Final = 10_000
 
 
 class AcsLockKey(IntEnum):
     REGISTRY = 1
+    FENCE = 2
+    PARTITION = 3
+    GAP = 4
+    HISTORY_DIGEST = 5
 
 
 def xact_lock(connection: Connection, key: AcsLockKey) -> None:
     connection.execute(select(func.pg_advisory_xact_lock(cast(ACS_LOCK_NAMESPACE, Integer), cast(int(key), Integer))))
+
+
+def xact_lock_shared(connection: Connection, key: AcsLockKey) -> None:
+    connection.execute(
+        select(func.pg_advisory_xact_lock_shared(cast(ACS_LOCK_NAMESPACE, Integer), cast(int(key), Integer)))
+    )
+
+
+@contextmanager
+def job_transaction(engine: Engine) -> Iterator[Connection]:
+    with engine.begin() as connection:
+        connection.exec_driver_sql(f"SET LOCAL lock_timeout = {JOB_LOCK_TIMEOUT_MS}")
+        yield connection

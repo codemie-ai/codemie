@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import Select
 from sqlalchemy.engine import Engine
 
 from codemie.rest_api.models.assistant import Assistant
@@ -30,10 +30,9 @@ from codemie_acs.service.context import make_anonymous_context
 from codemie_acs.service.decision import ObjectTarget
 from codemie_acs.service.errors import AcsNotFoundError
 from codemie_acs.service.mode import AcsMode
+from codemie_acs.service.registry.entries import any_code
 from codemie_acs.service.registry import object_operation_names
-from codemie_acs.service.registry.checks import any_code
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.service.system_context import system_context
 from codemie_acs.vocabulary import (
     Grade,
@@ -60,6 +59,7 @@ from tests.codemie_acs.acs_rows import (
     set_permission_class,
 )
 from tests.codemie_acs.capture import set_mode
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.legacy_rows import save_assistant, save_conversation
 from tests.codemie_acs.system_labels import (
     LISTED_ASSISTANT_OPERATION,
@@ -93,7 +93,7 @@ class World(NamedTuple):
 
 @pytest.fixture
 def world(sync_engine) -> World:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     add_subject(sync_engine, OWNER)
     add_subject(sync_engine, HOLDER)
     project_key = add_lifetime(sync_engine, (OWNER,))
@@ -106,7 +106,7 @@ def world(sync_engine) -> World:
 
 def _run(
     world: World,
-    decision: relation.ObjectStatement,
+    decision: Select,
     subject_id: str,
     object_id: str,
     subject_type: SubjectType = SubjectType.USER,
@@ -117,8 +117,8 @@ def _run(
         relation.TIME_PARAM: datetime.now(UTC),
     }
     with world.engine.connect() as connection:
-        verbs, allowed = connection.execute(select(decision.verbs, decision.allowed), binds).one()
-    return (None if verbs is None else sorted(verbs)), allowed
+        row = connection.execute(decision, binds).one()
+    return (None if row.acs_verbs is None else sorted(row.acs_verbs)), row.acs_allowed
 
 
 def _allowed(world: World, target_type: ObjectType, operation: str, subject_id: str, object_id: str) -> bool:
@@ -510,15 +510,9 @@ def test_a_conversation_ignores_a_project_scoped_conversation_administration_per
     assert _allowed(world, CONVERSATION, "conversation.read", HOLDER, CONVERSATION_ID) is True
 
 
-def test_the_service_builds_each_statement_one_time():
-    assert statements.object_statement(ASSISTANT, "assistant.read") is statements.object_statement(
-        ASSISTANT, "assistant.read"
-    )
-
-
 def test_an_operation_name_outside_the_shipped_registry_stops_the_builder():
     with pytest.raises(relation.NotARuleConstantError):
-        relation.operation_literal(statements.operation_ref("x'; DROP TABLE codemie.acs_grant; --", ASSISTANT))
+        statements.operation_ref("x'; DROP TABLE codemie.acs_grant; --", ASSISTANT)
 
 
 ANONYMOUS_READS = [

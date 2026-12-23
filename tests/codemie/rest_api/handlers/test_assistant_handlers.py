@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import Future
 from time import time
 from unittest.mock import Mock, patch
 
@@ -24,6 +25,7 @@ import pytest
 from codemie.chains.base import GenerationResult, StreamedGenerationResult
 from codemie.core.errors import AgentErrorDetails, ErrorCode, ErrorDetailLevel, ToolErrorDetails
 from codemie.core.models import AssistantChatRequest
+from codemie.core.thread import ThreadedGenerator
 from codemie.rest_api.handlers.assistant_handlers import ChatHistoryData, StandardAssistantHandler
 from codemie.rest_api.utils.client_context import ClientSource, clear_client_source, set_client_source
 from codemie.rest_api.routers.utils import run_assistant_in_thread_pool
@@ -1383,9 +1385,8 @@ class TestGuardConversationNotFinished:
 
 
 class TestABackgroundRunCarriesTheRequestsOrigin:
-    """The worker builds its agent on a pool thread that copies no context, and the background task
-    runs in the outer request context where the router's origin block never applied - so the origin
-    reaches the worker only through the snapshot the handler takes."""
+    """The background task runs in the outer request context where the router's origin block never applied,
+    so the origin reaches the worker only through the snapshot the handler takes."""
 
     @pytest.fixture
     def handler(self):
@@ -1395,8 +1396,6 @@ class TestABackgroundRunCarriesTheRequestsOrigin:
         return StandardAssistantHandler(assistant, user, "request-uuid")
 
     def test_the_worker_is_run_inside_a_snapshot_of_the_publishing_context(self, handler):
-        from concurrent.futures import ThreadPoolExecutor
-
         background_tasks = Mock()
         with (
             patch("codemie.rest_api.handlers.assistant_handlers.BackgroundTasksService") as service,
@@ -1409,14 +1408,30 @@ class TestABackgroundRunCarriesTheRequestsOrigin:
                 AssistantChatRequest(text="Hello"), background_tasks, raw_request=Mock(), execution_start=time()
             )
 
-        submitted = background_tasks.add_task.call_args.args
-        assert submitted[0] is run_assistant_in_thread_pool
-        assert submitted[2] == handler._background_generate
-        run_in_snapshot = submitted[1]
-        # A bare pool thread sees nothing; run through the snapshot it sees what the request published.
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            assert pool.submit(current_origin).result() is None
-            assert pool.submit(run_in_snapshot, current_origin).result() is TrafficOrigin.CONVERSATION
+        start_worker, task, *_ = background_tasks.add_task.call_args.args
+        snapshot = background_tasks.add_task.call_args.kwargs["context"]
+        assert start_worker is run_assistant_in_thread_pool
+        assert task == handler._background_generate
+        assert start_worker(current_origin).result() is None
+        assert start_worker(current_origin, context=snapshot).result() is TrafficOrigin.CONVERSATION
+
+    def test_the_save_after_a_disconnect_runs_in_the_context_of_its_own_request(self, handler):
+        saved_by = Future()
+        generator_queue = ThreadedGenerator()
+        generator_queue.queue.put("chunk")
+        with (
+            patch.object(handler, "_start_stream"),
+            patch.object(handler, "_get_queue_poll_timeout_seconds", return_value=1),
+            patch.object(handler, "_read_streamed_chunk"),
+            patch.object(handler, "_drain_and_save_chat_history", lambda *_: saved_by.set_result(current_origin())),
+        ):
+            stream = handler._serve_data(Mock(), generator_queue, AssistantChatRequest(text="Hello"), time())
+            with spend_origin(TrafficOrigin.CONVERSATION):
+                next(stream)
+            with spend_origin(TrafficOrigin.WORKFLOW):
+                stream.close()
+
+            assert saved_by.result(timeout=5) is TrafficOrigin.CONVERSATION
 
 
 # ---------------------------------------------------------------------------

@@ -244,7 +244,7 @@ indent-style = "space"
 
 [tool.ruff.lint]
 # Enable rules, in addition to the defaults.
-select = ["E", "F", "B", "N", "C4", "G", "T20", "RSE", "SIM", "C", "W", "PERF", "ISC"]
+select = ["E", "F", "B", "N", "C4", "G", "T20", "RSE", "SIM", "C", "W", "PERF", "ISC", "TID251"]
 
 ignore = [
     "B008",
@@ -267,6 +267,12 @@ unfixable = ["B"]
 [tool.ruff.lint.isort]
 known-first-party = ["codemie", "codemie_tools", "codemie_acs", "codemie_integrations"]
 
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"concurrent.futures.ThreadPoolExecutor".msg = "Use ContextExecutor from codemie.core.thread_context: a raw pool drops the caller's context."
+"concurrent.futures.thread.ThreadPoolExecutor".msg = "Use ContextExecutor from codemie.core.thread_context: a raw pool drops the caller's context."
+"threading.Thread".msg = "Use ContextThread from codemie.core.thread_context: a raw thread drops the caller's context."
+"threading.Timer".msg = "Use ContextTimer from codemie.core.thread_context: a raw timer drops the caller's context."
+
 [tool.ruff.lint.mccabe]
 # Flag errors (`C901`) whenever the complexity level exceeds the value below.
 max-complexity = 16
@@ -279,9 +285,13 @@ max-complexity = 16
 "src/codemie/clients/provider/client/*" = ["ALL"]
 "src/codemie/service/codeminions/sandbox/substrate/ateapi/*" = ["ALL"]
 "src/codemie/clients/codeminions_contract/contract.py" = ["ALL"]
-"src/codemie_tools/*" = ["B007", "B010", "B020", "B905", "N802", "G201", "F401"]
+"src/codemie_tools/*" = ["B007", "B010", "B020", "B905", "N802", "G201", "F401", "TID251"]
+"src/codemie/core/thread_context.py" = ["TID251"]
+"src/codemie/configs/prometheus_config.py" = ["TID251"]
+"src/codemie_acs/service/decision_log_writer.py" = ["TID251"]
 
-"tests/*" = ["E501", "SIM117", "B905"]
+"tests/*" = ["E501", "SIM117", "B905", "TID251"]
+"scripts/*" = ["TID251"]
 "*template*" = ["E501"]
 "*prompt*" = ["E501"]
 "*_vars*" = ["E501"]

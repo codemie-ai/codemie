@@ -27,15 +27,13 @@ resolved request reads the database once.
 from __future__ import annotations
 
 import asyncio
-import contextvars
 from collections.abc import Mapping
-from concurrent.futures import Executor
 from dataclasses import dataclass, field
-from functools import partial
 from typing import TYPE_CHECKING
 
 from codemie.configs.logger import logger
 from codemie.core.tool_confirmation_policy import ToolCallPolicy
+from codemie.core.thread_context import ContextExecutor
 from codemie.repository.caller_snapshot import CallerRows
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import CodeMinionsSession, SessionPhase, SessionState
@@ -143,7 +141,7 @@ def snapshot_from_rows(rows: CallerRows) -> CallerSnapshot:
 
 
 async def caller_snapshot_by_actor(
-    actor_name: str, actor_uid: str, *, executor: Executor | None = None
+    actor_name: str, actor_uid: str, *, executor: ContextExecutor | None = None
 ) -> CallerSnapshot | None:
     """The gateway's caller, owner and phase settings of the actor ``actor_name`` with uid ``actor_uid`` in one
     database read off the event loop (``CodeMinionsSessionRepository.current_caller_snapshot``), never cached; ``None``
@@ -154,6 +152,5 @@ async def caller_snapshot_by_actor(
     if executor is None:
         rows = await asyncio.to_thread(read, actor_name, actor_uid)
     else:
-        bound = partial(contextvars.copy_context().run, read, actor_name, actor_uid)
-        rows = await asyncio.get_running_loop().run_in_executor(executor, bound)
+        rows = await asyncio.get_running_loop().run_in_executor(executor, read, actor_name, actor_uid)
     return None if rows is None else snapshot_from_rows(rows)

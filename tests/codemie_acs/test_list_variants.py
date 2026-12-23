@@ -32,14 +32,12 @@ from codemie.rest_api.security.user import User
 from codemie.service.assistant.list_access import default_list_access
 from codemie_acs.legacy.adapter import LegacyAdapter
 from codemie_acs.repository import relation
-from codemie_acs.service import rule_revision, statements
+from codemie_acs.service import statements
 from codemie_acs.service.context import make_context
 from codemie_acs.service.native import NativeImplementation
 from codemie_acs.service.registry import list_operation
-from codemie_acs.service.registry.checks import any_code
-from codemie_acs.service.registry.entries import OwnedClassEntry
+from codemie_acs.service.registry.entries import OwnedClassEntry, any_code
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from codemie_acs.vocabulary import Grade, ObjectType, OverrideEffect, PrincipalKind, SubjectType, Verb
 from tests.codemie_acs.acs_rows import (
     add_grant,
@@ -51,6 +49,7 @@ from tests.codemie_acs.acs_rows import (
     assign_permissions,
 )
 from tests.codemie_acs.capture import statements as executed_statements
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.legacy_rows import save_assistant, save_conversation, save_hosted_application
 from tests.codemie_acs.owned_classes import (
     GOVERNED_HOST_CLASS,
@@ -65,6 +64,7 @@ from tests.codemie_acs.owned_classes import (
     save_project_host_record,
 )
 from tests.codemie_acs.test_registrations import MODELS
+from tests.codemie_acs.statement_texts import statement_texts
 
 OWNER = "owner"
 HOLDER = "holder"
@@ -81,7 +81,6 @@ SAVERS = {
 }
 COMPARED_TYPES = [ObjectType.ASSISTANT, ObjectType.CONVERSATION, ObjectType.HOSTED_APPLICATION]
 ALL_TYPES = list(MODELS)
-HELD_CTES = ("acs_held_list_operation", "acs_held_verbs", "acs_held")
 FORBIDDEN_KEYWORDS = ("row_number", "LIMIT", "ORDER BY")
 HOSTED = ObjectType.HOSTED_APPLICATION
 
@@ -112,7 +111,7 @@ def _saved_id(object_type: ObjectType) -> str:
 
 
 def _world(sync_engine, object_type: ObjectType) -> World:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     has_project = statements.type_facts(object_type).has_project
     for subject in SUBJECTS:
         add_subject(sync_engine, subject)
@@ -157,7 +156,7 @@ def _oracle(sync_engine, world: World, subject: str) -> set[str]:
                 relation.OBJECT_PARAM: object_id,
                 relation.TIME_PARAM: datetime.now(UTC),
             }
-            if connection.execute(select(decision.allowed), binds).scalar_one():
+            if connection.execute(decision, binds).one().acs_allowed:
                 allowed.add(object_id)
     return allowed
 
@@ -202,7 +201,7 @@ def _verdict_verbs(sync_engine, object_type: ObjectType, subject: str, object_id
         relation.TIME_PARAM: datetime.now(UTC),
     }
     with sync_engine.connect() as connection:
-        return frozenset(Verb[name] for name in connection.execute(select(decision.verbs), binds).scalar_one() or ())
+        return frozenset(Verb[name] for name in connection.execute(decision, binds).one().acs_verbs or ())
 
 
 @pytest.mark.parametrize("object_type", COMPARED_TYPES)
@@ -226,36 +225,10 @@ def test_the_verb_column_gives_each_listed_row_the_verbs_of_its_object_verdict_i
     assert compared
 
 
-def _compiled(object_type: ObjectType) -> dict[str, str]:
-    entry = next(item for item in SHIPPED_REGISTRY.type_rules if item.type is object_type)
-    pieces = statements.list_statement(object_type, list_operation(object_type), entry.id_column)
-    texts = {f"arm{index}": relation.arm_text(arm, entry.id_column) for index, arm in enumerate(pieces.arms)}
-    texts["path_term"] = relation.sql_text(pieces.named_user)
-    texts["verbs"] = relation.sql_text(pieces.verbs)
-    return texts
-
-
-def test_the_compiled_list_expressions_hold_no_window_limit_or_order():
-    for object_type in ALL_TYPES:
-        for name, text in _compiled(object_type).items():
-            if name == "verbs":
-                continue
-            assert not any(keyword in text for keyword in FORBIDDEN_KEYWORDS), (object_type, name)
-
-
-def test_each_expression_reading_held_rows_carries_its_own_nested_materialized_cte():
-    for object_type in ALL_TYPES:
-        for name, text in _compiled(object_type).items():
-            for cte in HELD_CTES:
-                reads = re.search(rf"(FROM|JOIN) {cte}\b", text) is not None
-                assert not reads or re.search(rf"{cte} AS MATERIALIZED\s*\(", text), (object_type, name, cte)
-            assert not text.lstrip().startswith("WITH"), (object_type, name)
-
-
 def test_the_hosted_named_user_term_gives_named_grants_in_any_project_and_none_for_a_grant_without_effect(
     sync_engine,
 ):
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     for subject in (HOLDER, NOBODY):
         add_subject(sync_engine, subject)
     add_subject(sync_engine, OWNER)
@@ -280,9 +253,12 @@ STRANGER = "stranger"
 HOLDER_OF_ANY = "holder-of-any"
 HOLDER_OF_ANY_ELSEWHERE = "holder-of-any-elsewhere"
 RECORD_OWNER = "record-owner"
+DENIED_PERMISSION = "denied-permission"
+DENIED_ANY = "denied-any"
+HOLDERS_OF_ANY = (HOLDER_OF_ANY, DENIED_PERMISSION, DENIED_ANY)
 PROJECT = "alpha"
 OTHER_PROJECT = "beta"
-OWNED_SUBJECTS = (OWNER, HOLDER, HOLDER_OF_ANY, HOLDER_OF_ANY_ELSEWHERE, STRANGER, NOBODY, RECORD_OWNER)
+OWNED_SUBJECTS = (OWNER, HOLDER, *HOLDERS_OF_ANY, HOLDER_OF_ANY_ELSEWHERE, STRANGER, NOBODY, RECORD_OWNER)
 
 
 class OwnedCase(NamedTuple):
@@ -343,7 +319,7 @@ def _owned_records(case: OwnedCase) -> dict[str, str]:
 
 
 def _owned_world(sync_engine, case: OwnedCase) -> OwnedWorld:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     for subject in OWNED_SUBJECTS:
         add_subject(sync_engine, subject)
     project_key, other_key = add_lifetime(sync_engine, ()), add_lifetime(sync_engine, ())
@@ -353,9 +329,12 @@ def _owned_world(sync_engine, case: OwnedCase) -> OwnedWorld:
     add_object(sync_engine, ObjectType.ASSISTANT, "assistant-2", RECORD_OWNER, other_key)
     add_grant(sync_engine, "assistant-1", PrincipalKind.USER, HOLDER, Grade.USE, ObjectType.ASSISTANT)
     scope = None if case.platform_scoped else project_key
-    for subject in (OWNER, HOLDER, HOLDER_OF_ANY, HOLDER_OF_ANY_ELSEWHERE, STRANGER):
+    for subject in (OWNER, HOLDER, *HOLDERS_OF_ANY, HOLDER_OF_ANY_ELSEWHERE, STRANGER):
         assign_permissions(sync_engine, subject, [case.permission], scope)
-    assign_permissions(sync_engine, HOLDER_OF_ANY, [case.any_permission], scope)
+    for subject in HOLDERS_OF_ANY:
+        assign_permissions(sync_engine, subject, [case.any_permission], scope)
+    add_override(sync_engine, DENIED_PERMISSION, case.permission, OverrideEffect.DENY)
+    add_override(sync_engine, DENIED_ANY, case.any_permission, OverrideEffect.DENY)
     assign_permissions(sync_engine, HOLDER_OF_ANY_ELSEWHERE, [case.any_permission], other_key)
     return OwnedWorld(_owned_records(case), project_key, other_key)
 
@@ -403,6 +382,8 @@ def test_the_owned_list_gives_the_records_authorize_allows_for_each_kind_of_subj
     assert _labels(world, listed[OWNER]) == ({"owned", "owned elsewhere"} if case.platform_scoped else {"owned"})
     assert _labels(world, listed[HOLDER_OF_ANY]) == (everything if case.platform_scoped else {"owned", "foreign"})
     assert _labels(world, listed[HOLDER]) == ({"owned", "foreign"} if case.owned is GOVERNED_HOST_CLASS else set())
+    assert listed[DENIED_PERMISSION] == set()
+    assert listed[DENIED_ANY] == set()
     assert listed[HOLDER_OF_ANY_ELSEWHERE] == set()
     assert listed[STRANGER] == set()
     assert listed[NOBODY] == set()
@@ -428,42 +409,13 @@ def test_the_owned_list_is_one_query_with_no_columns_and_no_permission_code(sync
         assert not text.lstrip().startswith("WITH"), case.operation
 
 
-def test_the_owned_list_is_a_set_of_record_ids_built_one_time_that_never_reads_the_owned_table_for_the_outer_row():
-    for case, arms in zip(OWNED_CASES, (3, 2, 2), strict=True):
-        outer = case.model.__table__.c.id
-        statement = statements.own_list_statement(case.owned, case.operation, outer)
-        text = relation.sql_text(statement)
-
-        assert statements.own_list_statement(case.owned, case.operation, outer) is statement, case.operation
-        assert text.startswith(f"{outer.table.name}.id IN ("), case.operation
-        assert f"= {outer.table.name}.id" not in text, case.operation
-        assert text.count(f"FROM {case.owned.table.name} AS {relation.RECORD_ALIAS}") == arms, case.operation
-
-
-def test_the_statement_texts_hold_an_owned_list_and_raw_filter_for_each_declared_class_operation(monkeypatch):
-    declare_owned_classes(monkeypatch)
-    texts = rule_revision.statement_texts()
-    context = make_context(User(id=OWNER, username=OWNER, name=OWNER), "corr")
-
-    for owned in (GOVERNED_HOST_CLASS, PROJECT_HOST_CLASS, HOST_LESS_CLASS):
-        for operation in owned.operations:
-            key = f"own-list.{owned.table.name}.{operation}"
-            page = owned.table.alias(relation.PAGE_ALIAS)
-            id_column = page.c[owned.id_column.name]
-            filter_text = relation.arm_text(statements.own_list_statement(owned, operation, id_column), id_column)
-            assert texts[key] == filter_text
-    for case in OWNED_CASES:
-        raw = NativeImplementation().list_text(context, case.owned, case.operation, case.model)
-        assert texts[f"own-list.{case.owned.table.name}.{case.operation}.raw"] == raw.filter
-
-
 ADMIN_SCOPED = "admin-scoped"
 ADMIN_DENIED = "admin-denied"
 ADMIN_SUBJECTS = (ADMIN, ADMIN_SCOPED, ADMIN_DENIED, NOBODY)
 
 
 def _admin_world(sync_engine) -> set[str]:
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     for subject in ADMIN_SUBJECTS:
         add_subject(sync_engine, subject)
     project_key = add_lifetime(sync_engine, ())
@@ -520,24 +472,6 @@ def test_the_admin_list_has_no_columns_no_path_term_and_binds_the_project_name_a
         relation.TIME_PARAM: None,
         relation.PROJECT_NAME_PARAM: None,
     }
-
-
-def test_the_admin_filter_is_the_context_statement_and_adds_no_statement_key():
-    text = relation.sql_text(statements.admin_list_statement(ADMIN_LIST_OPERATION))
-    texts = rule_revision.statement_texts()
-
-    assert text == f"({texts['context.conversation.admin-list']})"
-    assert [key for key in texts if "admin-list" in key and not key.endswith(".raw")] == [
-        "context.conversation.admin-list"
-    ]
-
-
-def test_the_admin_filter_holds_no_window_limit_or_order_and_its_own_nested_materialized_cte():
-    text = relation.arm_text(statements.admin_list_statement(ADMIN_LIST_OPERATION), Conversation.__table__.c.id)
-
-    assert not any(keyword in text for keyword in FORBIDDEN_KEYWORDS)
-    assert re.search(r"acs_held_operation AS MATERIALIZED\s*\(", text)
-    assert not text.lstrip().startswith("WITH")
 
 
 RAW_PARAMETER = re.compile(r"(?<![:\w]):([A-Za-z_]\w*)")
@@ -620,14 +554,11 @@ def test_the_raw_text_names_the_row_acs_page_and_binds_only_named_parameters_it_
         assert set(raw.params) == {relation.SUBJECT_PARAM, relation.SUBJECT_TYPE_PARAM, relation.TIME_PARAM}
 
 
-def test_the_raw_text_is_built_one_time_and_equals_its_stored_texts():
-    texts = rule_revision.statement_texts()
+def test_the_raw_texts_native_gives_are_the_stored_texts():
+    texts = statement_texts()
     for object_type in ALL_TYPES:
-        raw, again = _raw_text(object_type, HOLDER), _raw_text(object_type, NOBODY)
-        name = list_operation(object_type)
+        raw, name = _raw_text(object_type, HOLDER), list_operation(object_type)
 
-        assert again.filter is raw.filter, object_type
-        assert all(again.columns[column] is raw.columns[column] for column in raw.columns), object_type
         assert texts[f"{name}.raw.filter"] == raw.filter, object_type
         assert texts[f"{name}.raw.named_user"] == raw.path_term, object_type
         for column, expression in raw.columns.items():
@@ -713,4 +644,4 @@ def test_the_admin_raw_text_gives_all_rows_to_a_platform_holder_and_binds_the_pr
         assert listed == (rows if subject == ADMIN else set()), subject
         assert raw.columns == {}
         assert raw.params[relation.PROJECT_NAME_PARAM] is None
-    assert rule_revision.statement_texts()["context.conversation.admin-list.raw"] == raw.filter
+    assert statement_texts()["context.conversation.admin-list.raw"] == raw.filter

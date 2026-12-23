@@ -24,6 +24,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from codemie.configs import config, logger
 from codemie.core.workflow_models import WorkflowConfig
+from codemie.core.thread_context import ContextThread
 
 
 class WorkflowPool:
@@ -38,7 +39,7 @@ class WorkflowPool:
     _pool_lock: threading.Lock = threading.Lock()
     _pools: dict[tuple[str, str], collections.deque] = {}
     _stop_event: threading.Event = threading.Event()
-    _watcher_thread: Optional[threading.Thread] = None
+    _watcher_thread: Optional[ContextThread] = None
 
     def __new__(cls) -> "WorkflowPool":
         if cls._instance is None:
@@ -50,8 +51,9 @@ class WorkflowPool:
             return
         self._initialized = True
         self._stop_event.clear()
-        self._watcher_thread = threading.Thread(
+        self._watcher_thread = ContextThread(
             target=self._run_warmup_loop,
+            keep_time=False,
             name="workflow-pool-warmup",
             daemon=True,
         )

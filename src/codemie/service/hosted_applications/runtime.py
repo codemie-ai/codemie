@@ -17,17 +17,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import os
 from contextlib import asynccontextmanager, suppress
 
-from pydantic.json import pydantic_encoder
 from sqlalchemy import func, select
 from sqlalchemy.exc import TimeoutError as PoolTimeout
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from codemie.clients.postgres import PostgresClient, _register_iam_token_event
-from codemie.configs import config as application_config
+from codemie.clients.postgres import PostgresClient
 from codemie.core.hosted_applications.errors import HostedApplicationError
 from codemie.core.hosted_applications.settings import HostedSettings
 from codemie.repository.hosted_applications.factory import open_hosted_storage
@@ -56,38 +52,18 @@ STORAGE_START_SECONDS = 10
 # platform's advisory leader lock (``async_leader_lock``, as the leaderboard and budget schedulers use). The lock
 # holds one connection of the core sync pool for at most HOSTED_APPS_STORAGE_SWEEP_BUDGET_SECONDS on the leader.
 HOSTED_STORAGE_SWEEP_LOCK_ID = 987654340
-# One engine per process (keyed by PID, like the core client): forked children never reuse a parent's pool.
-_ENGINES: dict[int, AsyncEngine] = {}
+HOSTED_ENGINE_NAME = "hosted_applications"
 
 
 def hosted_engine() -> AsyncEngine:
     """A capped pool for all hosted traffic, isolated from the core pool but on the same database and schema."""
-    pid = os.getpid()
-    engine = _ENGINES.get(pid)
-    if engine is None:
-        # Same URL, connect arguments, search_path, serializer and IAM hook as PostgresClient.get_async_engine.
-        engine = create_async_engine(
-            PostgresClient._get_connection_string(async_mode=True),
-            echo=False,
-            # Share-link tokens are bound parameters: a failed statement must never print them.
-            hide_parameters=True,
-            pool_pre_ping=True,
-            pool_size=DB_POOL_SIZE,
-            max_overflow=0,
-            pool_timeout=DB_POOL_TIMEOUT_SECONDS,
-            json_serializer=lambda v: json.dumps(v, default=pydantic_encoder),
-            connect_args={"server_settings": {"search_path": f"{application_config.DEFAULT_DB_SCHEMA},public"}},
-        )
-        if application_config.PG_IAM_AUTH_PROVIDER:
-            _register_iam_token_event(engine)
-        _ENGINES[pid] = engine
-    return engine
+    return PostgresClient.dedicated_async_engine(
+        HOSTED_ENGINE_NAME, DB_POOL_SIZE, DB_POOL_TIMEOUT_SECONDS, hide_parameters=True
+    )
 
 
 async def dispose_hosted_engine() -> None:
-    engine = _ENGINES.pop(os.getpid(), None)
-    if engine is not None:
-        await engine.dispose()
+    await PostgresClient.dispose_dedicated_async_engine(HOSTED_ENGINE_NAME)
 
 
 async def drain(step, *, maximum, seconds):

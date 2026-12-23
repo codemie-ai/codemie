@@ -14,14 +14,11 @@
 
 from __future__ import annotations
 
-from fastapi.routing import APIRoute, APIWebSocketRoute
-
-from codemie.rest_api.security.user import User
 from codemie_acs.rest_api.schemas import AcsMode
-from codemie_acs.rest_api.security import Authorized, Gate, Visible, anonymous_context, route_streams
+from codemie_acs.rest_api.security import Authorized, Gate, Visible, anonymous_context
 from codemie_acs.service.ability_reader import AbilityPageReader
 from codemie_acs.service.authorize import authorize
-from codemie_acs.service.context import AcsChannel, AcsContext, make_context, set_request_context
+from codemie_acs.service.context import AcsContext
 from codemie_acs.service.decision import (
     NO_HOOK,
     PAGE_ALIAS,
@@ -37,7 +34,7 @@ from codemie_acs.service.decision import (
     user_abilities,
 )
 from codemie_acs.service.facade import list_text, page_row_verbs, page_user_abilities, visible
-from codemie_acs.service.list_page import PageWindow, list_count, list_page, list_page_rows
+from codemie_acs.service.list_page import Page, PageWindow, read_page
 from codemie_acs.service.parameters import DuplicateParameterError, merge_parameters
 from codemie_acs.service.system_context import system_context
 
@@ -45,7 +42,6 @@ __all__ = [
     "NO_HOOK",
     "PAGE_ALIAS",
     "AbilityPageReader",
-    "AcsChannel",
     "AcsContext",
     "AcsMode",
     "AcsVerbs",
@@ -57,41 +53,20 @@ __all__ = [
     "ObjectDecision",
     "ObjectTarget",
     "OwnedTarget",
+    "Page",
     "PageReader",
     "PageRow",
     "PageWindow",
     "ProjectTarget",
     "Visible",
     "anonymous_context",
-    "attach_request_context",
     "authorize",
-    "list_count",
-    "list_page",
-    "list_page_rows",
     "list_text",
     "merge_parameters",
     "page_row_verbs",
     "page_user_abilities",
+    "read_page",
     "system_context",
     "user_abilities",
     "visible",
 ]
-
-
-def attach_request_context(
-    user: User,
-    correlation_id: str | None,
-    *,
-    caller: User | None = None,
-    channel: AcsChannel | None = None,
-    route: APIRoute | APIWebSocketRoute | None = None,
-) -> None:
-    set_request_context(
-        make_context(
-            user,
-            correlation_id,
-            caller=caller,
-            channel=channel,
-            stream=route_streams(route),
-        )
-    )

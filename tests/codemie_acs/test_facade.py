@@ -66,13 +66,11 @@ from codemie_acs.service.registry.type_rules import TYPE_RULES
 from codemie_acs.testing import AcsSeam, acs_seam
 from codemie_acs.vocabulary import ObjectType, PermissionClass, Verb
 from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
-from codemie_acs.service.registry.sync import sync
 from tests.codemie_acs.acs_rows import add_subject, assign_permissions
-from tests.codemie_acs.capture import Logged, mode_reads, set_mode, statements
+from tests.codemie_acs.capture import Logged, check_failure_records, mode_reads, set_mode, statements
+from tests.codemie_acs.conftest import seed_shipped_registry
 from tests.codemie_acs.legacy_rows import save_assistant, save_conversation
-from tests.codemie_acs.login import load_user
 from tests.codemie_acs.owned_classes import GOVERNED_HOST_OPERATION, declare_owned_classes
-from tests.codemie_acs.seed import seed
 from tests.codemie_acs.test_registrations import MODELS as MODELS_BY_TYPE
 
 SITE = "/v1/assistants/id/{assistant_id}"
@@ -94,22 +92,8 @@ def _is_templates_scope(request: Request) -> bool:
 LIST_FORM = security.Visible(Assistant, "assistant.list", unless=_is_templates_scope)
 
 
-def _check_failures(records: list[Logged]) -> list[Logged]:
-    return [r for r in records if r.message.startswith("acs_check_failed:")]
-
-
 def _errors(records: list[Logged]) -> list[Logged]:
     return [r for r in records if r.level >= logging.ERROR]
-
-
-@pytest.fixture
-def seeded(sync_engine):
-    return seed(sync_engine)
-
-
-@pytest.fixture
-def owner(seeded) -> User:
-    return load_user(seeded.users["O"])
 
 
 def _check(context, assistant_id: str):
@@ -127,7 +111,7 @@ def test_deleted_mode_row_fails(seeded, owner, sync_engine, captured_logs):
     with statements() as executed, pytest.raises(AcsError):
         _check(make_context(owner, "corr"), seeded.assistant_id("P"))
 
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert _assistant_reads(executed) == []
 
 
@@ -139,7 +123,7 @@ def test_unknown_mode_value_fails(seeded, owner, sync_engine, captured_logs):
     with statements() as executed, pytest.raises(AcsError):
         _check(make_context(owner, "corr"), seeded.assistant_id("P"))
 
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert _assistant_reads(executed) == []
 
 
@@ -226,7 +210,7 @@ def test_the_object_gate_refuses_an_operation_it_cannot_check(name, target_type,
 
     assert caught.value.code == 500
     assert caught.value.message == CHECK_FAILED["error"]["message"]
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert len(_errors(captured_logs)) == 1
     assert executed == []
 
@@ -319,9 +303,9 @@ def test_form_a_without_context_gives_500(seeded, owner, captured_logs):
 
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert _errors(captured_logs) == _check_failures(captured_logs)
-    assert len(_check_failures(captured_logs)) == 1
-    assert ROUTE in _check_failures(captured_logs)[0].message
+    assert _errors(captured_logs) == check_failure_records(captured_logs)
+    assert len(check_failure_records(captured_logs)) == 1
+    assert ROUTE in check_failure_records(captured_logs)[0].message
 
 
 def test_form_a_whose_named_id_parameter_is_not_in_the_path_gives_500(seeded, owner, captured_logs):
@@ -333,7 +317,7 @@ def test_form_a_whose_named_id_parameter_is_not_in_the_path_gives_500(seeded, ow
 
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert _assistant_reads(executed) == []
 
 
@@ -348,9 +332,9 @@ def test_form_of_an_unregistered_model_gives_500(seeded, owner, captured_logs):
 
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert _errors(captured_logs) == _check_failures(captured_logs)
-    assert len(_check_failures(captured_logs)) == 1
-    assert ROUTE in _check_failures(captured_logs)[0].message
+    assert _errors(captured_logs) == check_failure_records(captured_logs)
+    assert len(check_failure_records(captured_logs)) == 1
+    assert ROUTE in check_failure_records(captured_logs)[0].message
     assert executed == []
 
 
@@ -375,9 +359,9 @@ def _form_d_client(user: User, with_context: bool, form: security.Visible = LIST
 def _assert_one_list_failure(response, captured_logs) -> None:
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    assert _errors(captured_logs) == _check_failures(captured_logs)
-    assert len(_check_failures(captured_logs)) == 1
-    assert LIST_ROUTE in _check_failures(captured_logs)[0].message
+    assert _errors(captured_logs) == check_failure_records(captured_logs)
+    assert len(check_failure_records(captured_logs)) == 1
+    assert LIST_ROUTE in check_failure_records(captured_logs)[0].message
 
 
 def test_visible_gives_500_without_context(captured_logs):
@@ -392,7 +376,7 @@ def test_visible_for_an_operation_of_another_type_gives_500(captured_logs):
     with statements() as executed, pytest.raises(AcsError):
         _visible(make_context(READER, "corr"), operation="workflow.list")
 
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert executed == []
 
 
@@ -401,7 +385,7 @@ def test_visible_for_an_operation_of_the_type_that_is_not_its_list_gives_500(ope
     with statements() as executed, pytest.raises(AcsError):
         _visible(make_context(READER, "corr"), operation=operation)
 
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert executed == []
 
 
@@ -416,13 +400,13 @@ def test_visible_for_an_admin_operation_of_another_model_gives_500_before_the_mo
     with statements() as executed, pytest.raises(AcsError):
         facade.visible(make_context(READER, "corr"), operation, LIST_SITE, model=model)
 
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert executed == []
 
 
 def test_visible_for_the_admin_list_gives_all_rows_to_a_platform_holder_and_no_page_values(sync_engine, captured_logs):
     set_mode(sync_engine, AcsMode.ENFORCE)
-    sync(SHIPPED_REGISTRY)
+    seed_shipped_registry()
     add_subject(sync_engine, READER.id)
     assign_permissions(sync_engine, READER.id, ["conversation:admin-list"])
     saved = {str(save_conversation().id), str(save_conversation().id)}
@@ -435,8 +419,8 @@ def test_visible_for_the_admin_list_gives_all_rows_to_a_platform_holder_and_no_p
     assert listed == saved
     with pytest.raises(AcsError):
         facade.page_user_abilities(access, [PageRow(item=None)])
-    assert len(_check_failures(captured_logs)) == 1
-    assert LIST_SITE in _check_failures(captured_logs)[0].message
+    assert len(check_failure_records(captured_logs)) == 1
+    assert LIST_SITE in check_failure_records(captured_logs)[0].message
 
 
 def test_a_legacy_list_of_a_type_an_admin_list_or_an_owned_class_with_no_legacy_filter_gives_500_with_one_log_line(
@@ -452,7 +436,7 @@ def test_a_legacy_list_of_a_type_an_admin_list_or_an_owned_class_with_no_legacy_
         with pytest.raises(AcsError):
             facade.visible(make_context(READER, "corr"), operation, LIST_SITE, model=model)
 
-    failures = _check_failures(captured_logs)
+    failures = check_failure_records(captured_logs)
     assert len(failures) == 3
     assert all(LIST_SITE in failure.message for failure in failures)
 
@@ -485,7 +469,7 @@ def test_list_text_for_a_mismatched_pairing_gives_500_before_the_mode_read(model
     with statements() as executed, pytest.raises(AcsError):
         facade.list_text(make_context(READER, "corr"), operation, LIST_SITE, model=model)
 
-    assert len(_check_failures(captured_logs)) == 1
+    assert len(check_failure_records(captured_logs)) == 1
     assert executed == []
 
 
@@ -501,7 +485,7 @@ def test_list_text_with_no_legacy_filter_gives_500_with_one_log_line(sync_engine
         with pytest.raises(AcsError):
             facade.list_text(make_context(READER, "corr"), operation, LIST_SITE, model=model)
 
-    assert len(_check_failures(captured_logs)) == 3
+    assert len(check_failure_records(captured_logs)) == 3
 
 
 @pytest.mark.parametrize(
@@ -610,7 +594,7 @@ def _subject_app(context: AcsContext | None) -> FastAPI:
 def _assert_one_refusal(response, captured_logs, route: str, cause: str) -> None:
     assert response.status_code == 500
     assert response.json() == CHECK_FAILED
-    failures = _check_failures(captured_logs)
+    failures = check_failure_records(captured_logs)
     assert _errors(captured_logs) == failures
     assert len(failures) == 1
     assert route in failures[0].message
@@ -649,7 +633,7 @@ def test_list_text_refuses_a_subject_with_no_user_or_no_context(subject, capture
         facade.list_text(_subject_context(subject), "assistant.list", LIST_SITE, model=Assistant)
 
     assert (caught.value.code, caught.value.message) == (500, "Access check failed")
-    failures = _check_failures(captured_logs)
+    failures = check_failure_records(captured_logs)
     assert len(failures) == 1
     assert LIST_SITE in failures[0].message
     assert SUBJECT_CAUSES[subject] in failures[0].message
@@ -669,5 +653,5 @@ def test_an_acs_error_from_the_implementation_in_enforce_passes_through_with_one
     with pytest.raises(AcsError):
         _check(make_context(owner, "corr"), seeded.assistant_id("P"))
 
-    assert len(_check_failures(captured_logs)) == 1
-    assert "cause=inner failure" in _check_failures(captured_logs)[0].message
+    assert len(check_failure_records(captured_logs)) == 1
+    assert "cause=inner failure" in check_failure_records(captured_logs)[0].message

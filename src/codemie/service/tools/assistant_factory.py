@@ -12,14 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import contextvars
 import time
 from collections.abc import Callable
-from concurrent.futures import CancelledError, ThreadPoolExecutor
+from concurrent.futures import CancelledError
 from typing import Any, List, Optional
 
 from codemie.agents.callbacks.agent_streaming_callback import AgentStreamingCallback
-from codemie.clients.postgres import _current_session
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.core.thread import MessageQueue
@@ -28,6 +26,7 @@ from codemie.core.constants import UniqueThoughtParentIds
 from codemie.core.dependecies import scoped_llm_context
 from codemie.core.exception_formatting import describe_exception
 from codemie.core.exceptions import ServiceAccountBudgetError
+from codemie.core.thread_context import ContextExecutor
 from codemie.service.assistant.assistant_engine_builder import (
     SubagentBuildContext,
     SubagentHandle,
@@ -55,12 +54,6 @@ def _timed_call(name: str, kind: str, fn: Callable[[], Any]) -> tuple[Any, BaseE
         logger.debug(f"subagent={name} kind={kind} duration_ms={int((time.perf_counter() - start) * 1000)}")
 
 
-def _pooled_call(name: str, kind: str, fn: Callable[[], Any]) -> tuple[Any, BaseException | None]:
-    # Runs in a copied context: never share an ambient DB session (transactional_session) across threads.
-    _current_session.set(None)
-    return _timed_call(name, kind, fn)
-
-
 def run_builds(
     jobs: list[tuple[str, str, Callable[[], Any]]],
     is_fatal: Callable[[str, BaseException], bool] = lambda _kind, _e: False,
@@ -76,8 +69,8 @@ def run_builds(
 
     workers = min(config.SUBAGENT_BUILD_MAX_WORKERS, len(jobs))
     outcomes: list[tuple[Any, BaseException | None]] = []
-    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="subagent-build") as pool:
-        futures = [pool.submit(contextvars.copy_context().run, _pooled_call, *job) for job in jobs]
+    with ContextExecutor(max_workers=workers, thread_name_prefix="subagent-build", keep_time=True) as pool:
+        futures = [pool.submit(_timed_call, *job) for job in jobs]
         for i, future in enumerate(futures):
             outcome = future.result()
             outcomes.append(outcome)

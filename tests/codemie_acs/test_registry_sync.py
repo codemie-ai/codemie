@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from dataclasses import replace
 from typing import Any
 
@@ -23,6 +22,7 @@ import pytest
 from alembic import command
 from sqlalchemy import Engine, text
 
+from codemie_acs.repository.locks import AcsLockKey
 from codemie_acs.service.registry.entries import (
     OperationEntry,
     OperationKey,
@@ -36,10 +36,10 @@ from codemie_acs.service.registry.shipped import SHIPPED_REGISTRY
 from codemie_acs.service.registry.sync import sync
 from codemie_acs.service.registry.type_rules import TYPE_RULES
 from codemie_acs.vocabulary import ObjectType, OperationVerb, PermissionClass, Verb
+from tests.codemie_acs.history_rows import events, start_sync
 from tests.codemie_acs.migration_steps import migrate, migration_module
+from tests.codemie_acs.registry_locks import HOLD_REGISTRY_LOCK, LOCK_WAIT_SECONDS, waiting_exclusive_locks
 
-LOCK_WAIT_SECONDS = 10
-LOCK_POLL_SECONDS = 0.05
 REGISTRY_TABLE_QUERIES = {
     "acs_permission": "SELECT code, class::text, parent_code, display_name, bypasses_sharing, retired_at, "
     "successor_code, type::text, verb::text, xmin::text FROM acs_permission ORDER BY code",
@@ -72,7 +72,6 @@ SYSTEM_AUTHORITY_ROWS = text(
     "SELECT a.label, o.name, o.type::text FROM acs_system_authority a "
     "JOIN acs_operation o ON o.id = a.operation_id ORDER BY a.label, o.name"
 )
-SYSTEM_AUTHORITY_TABLE = text("SELECT to_regclass('acs_system_authority')::text")
 VIEW_ANY_TYPE_AND_VERB = text("SELECT type::text, verb::text FROM acs_permission WHERE code = 'assistant:view-any'")
 INSERT_PROJECTLESS_CONVERSATION = text("INSERT INTO acs_object (type, id) VALUES ('CONVERSATION', 'conversation-1')")
 MEMBER_PART_SCHEMA = text(
@@ -86,25 +85,9 @@ ANY_PERMISSION_LINKS = text(
     "SELECT name, any_permission_code FROM acs_operation WHERE any_permission_code IS NOT NULL ORDER BY name"
 )
 SHIPPED_ANY_LINKS = {
-    "background-task.read": "background-task:read-any",
-    "conversation-folder.manage": "conversation-folder:manage-any",
-    "feedback.read": "feedback:read-any",
-    "guardrail.read": "guardrail:manage-any",
-    "guardrail.manage": "guardrail:manage-any",
-    "personal-integration.delete": "personal-integration:delete-any",
-    "project.delete": "project:manage-any",
-    "project.transfer-ownership": "project:manage-any",
-    "project.manage-members": "project:manage-any",
-    "project.manage-model-overrides": "project:manage-any",
-    "role.assign-project-admin": "project:manage-any",
-    "trigger-setting.delete": "trigger-setting:manage-any",
-    "user-preference.manage": "user-preference:manage-any",
+    (entry.name, entry.any_permission_code) for entry in SHIPPED_REGISTRY.operations if entry.any_permission_code
 }
 MEMBER_PART_CODES = text("SELECT code FROM acs_permission WHERE member_part ORDER BY code")
-HOLD_REGISTRY_LOCK = text("SELECT pg_advisory_xact_lock(4277075, 1)")
-WAITING_REGISTRY_LOCKS = text(
-    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND classid = 4277075 AND objid = 1 AND NOT granted"
-)
 INSERT_PERMISSION = text(
     "INSERT INTO acs_permission (code, class, display_name, retired_at) VALUES (:code, 'OBJECT', :name, :retired_at)"
 )
@@ -217,11 +200,11 @@ def _seed_for_higher_revision(engine: Engine) -> None:
         engine,
         INSERT_PERMISSION,
         [
-            {"code": "p:view", "name": "View", "retired_at": RETIRED_AT},
+            {"code": "p:view", "name": "View", "retired_at": None},
             {"code": "p:view:name", "name": "View name", "retired_at": None},
             {"code": "p:edit", "name": "Edit", "retired_at": None},
             {"code": "p:keep", "name": "Keep", "retired_at": None},
-            {"code": "p:old", "name": "Old", "retired_at": None},
+            {"code": "p:old", "name": "Old", "retired_at": RETIRED_AT},
         ],
     )
     _execute(engine, INSERT_TYPE_RULE, [{"use_implies_view": False}])
@@ -250,6 +233,7 @@ def _seed_for_higher_revision(engine: Engine) -> None:
         [
             {"role": "viewer", "permission": "p:view", "source": "REGISTRY"},
             {"role": "viewer", "permission": "p:old", "source": "REGISTRY"},
+            {"role": "viewer", "permission": "p:keep", "source": "REGISTRY"},
             {"role": "viewer", "permission": "p:edit", "source": "TRANSLATED"},
             {"role": "editor", "permission": "p:edit", "source": "REGISTRY"},
             {"role": "editor", "permission": "p:view", "source": "TRANSLATED"},
@@ -261,15 +245,6 @@ def _seed_for_higher_revision(engine: Engine) -> None:
 
 def _sync_lines(records) -> list[str]:
     return [record.message for record in records if record.message.startswith("acs_registry_sync:")]
-
-
-def _waiting_registry_locks(engine: Engine, expected: int) -> int:
-    deadline = time.monotonic() + LOCK_WAIT_SECONDS
-    while True:
-        waiting = _rows(engine, WAITING_REGISTRY_LOCKS)[0][0]
-        if waiting >= expected or time.monotonic() >= deadline:
-            return waiting
-        time.sleep(LOCK_POLL_SECONDS)
 
 
 def test_two_syncs_at_the_same_time_wait_for_the_registry_lock_and_write_once(sync_engine, captured_logs):
@@ -286,7 +261,7 @@ def test_two_syncs_at_the_same_time_wait_for_the_registry_lock_and_write_once(sy
         holder.execute(HOLD_REGISTRY_LOCK)
         for thread in syncs:
             thread.start()
-        waiting = _waiting_registry_locks(sync_engine, 2)
+        waiting = waiting_exclusive_locks(sync_engine, AcsLockKey.REGISTRY, 2)
     for thread in syncs:
         thread.join(LOCK_WAIT_SECONDS)
 
@@ -362,12 +337,13 @@ def test_higher_revision_applies_the_differences(sync_engine):
         ("gone", "p:view", "REGISTRY"),
         ("viewer", "p:edit", "TRANSLATED"),
         ("viewer", "p:new", "REGISTRY"),
+        ("viewer", "p:old", "REGISTRY"),
         ("viewer", "p:view", "REGISTRY"),
     ]
     assert _rows(sync_engine, REVISION) == [(2,)]
     permissions_before = {row[0]: row for row in before["acs_permission"]}
     permissions_after = {row[0]: row for row in after["acs_permission"]}
-    assert permissions_after["p:view"][5] == permissions_before["p:view"][5] is not None
+    assert permissions_after["p:old"][5] == permissions_before["p:old"][5] is not None
     assert permissions_after["p:keep"] == permissions_before["p:keep"]
     operations_before = {(row[1], row[2]): row for row in before["acs_operation"]}
     operations_after = {(row[1], row[2]): row for row in after["acs_operation"]}
@@ -401,37 +377,9 @@ def test_permission_type_and_verb_are_written_and_updated(sync_engine):
     ]
 
 
-def test_a_downgrade_past_the_type_and_verb_columns_clears_the_revision_so_the_next_sync_writes_them(sync_engine):
-    migration = migration_module("acs_permission_type_and_verb")
-    latest = migration_module("acs_system_authority")
-    sync(SHIPPED_REGISTRY)
-
-    migrate(command.downgrade, migration.down_revision)
-    revision_after_downgrade = _rows(sync_engine, REVISION)
-    migrate(command.upgrade, latest.revision)
-    sync(SHIPPED_REGISTRY)
-
-    assert revision_after_downgrade == []
-    assert _rows(sync_engine, VIEW_ANY_TYPE_AND_VERB) == [("ASSISTANT", "VIEW")]
-
-
 def test_only_the_project_access_any_permission_carries_the_member_marker_after_a_sync(sync_engine):
     sync(SHIPPED_REGISTRY)
 
-    assert _rows(sync_engine, MEMBER_PART_CODES) == [("project:access-any",)]
-
-
-def test_a_downgrade_past_the_member_marker_clears_the_revision_so_the_next_sync_restores_it(sync_engine):
-    migration = migration_module("acs_permission_member_part_and_projectless_conversation")
-    latest = migration_module("acs_system_authority")
-    sync(SHIPPED_REGISTRY)
-
-    migrate(command.downgrade, migration.down_revision)
-    revision_after_downgrade = _rows(sync_engine, REVISION)
-    migrate(command.upgrade, latest.revision)
-    sync(SHIPPED_REGISTRY)
-
-    assert revision_after_downgrade == []
     assert _rows(sync_engine, MEMBER_PART_CODES) == [("project:access-any",)]
 
 
@@ -451,24 +399,40 @@ def test_a_downgrade_with_a_projectless_conversation_stops_and_changes_nothing(s
     assert _rows(sync_engine, REVISION) == [(SHIPPED_REGISTRY.revision,)]
 
 
-def test_the_operations_with_an_any_permission_link_hold_exactly_the_shipped_links_after_a_sync(sync_engine):
-    sync(SHIPPED_REGISTRY)
-
-    assert dict(_rows(sync_engine, ANY_PERMISSION_LINKS)) == SHIPPED_ANY_LINKS
-
-
-def test_a_downgrade_past_the_any_permission_column_clears_the_revision_so_the_next_sync_writes_the_links(sync_engine):
-    migration = migration_module("acs_operation_any_permission_code")
-    latest = migration_module("acs_system_authority")
-    sync(SHIPPED_REGISTRY)
+@pytest.mark.parametrize(
+    ("migration_name", "registry", "query", "restored"),
+    [
+        ("acs_permission_type_and_verb", SHIPPED_REGISTRY, VIEW_ANY_TYPE_AND_VERB, {("ASSISTANT", "VIEW")}),
+        (
+            "acs_permission_member_part_and_projectless_conversation",
+            SHIPPED_REGISTRY,
+            MEMBER_PART_CODES,
+            {("project:access-any",)},
+        ),
+        ("acs_operation_any_permission_code", SHIPPED_REGISTRY, ANY_PERMISSION_LINKS, SHIPPED_ANY_LINKS),
+        (
+            "acs_system_authority",
+            AUTHORITY_REGISTRY,
+            SYSTEM_AUTHORITY_ROWS,
+            {(TEST_LABEL, "export", None), (TEST_LABEL, "read", "ASSISTANT")},
+        ),
+    ],
+    ids=["type-and-verb", "member-marker", "any-permission-link", "system-authority"],
+)
+def test_a_downgrade_clears_the_revision_so_the_next_sync_writes_the_data_again(
+    migration_name, registry, query, restored, sync_engine
+):
+    migration = migration_module(migration_name)
+    latest = migration_module("acs_history")
+    sync(registry)
 
     migrate(command.downgrade, migration.down_revision)
     revision_after_downgrade = _rows(sync_engine, REVISION)
     migrate(command.upgrade, latest.revision)
-    sync(SHIPPED_REGISTRY)
+    sync(registry)
 
     assert revision_after_downgrade == []
-    assert dict(_rows(sync_engine, ANY_PERMISSION_LINKS)) == SHIPPED_ANY_LINKS
+    assert set(_rows(sync_engine, query)) == restored
 
 
 def test_type_rule_absent_from_registry_is_kept(sync_engine):
@@ -495,7 +459,9 @@ def test_held_role_with_no_registry_permissions_loses_its_registry_rows(sync_eng
     )
     _seed_revision(sync_engine, 1)
 
-    sync(Registry(revision=2, permissions=(VIEW,), roles=(RoleEntry("viewer", "Viewer"),), resources=("p",)))
+    edit = PermissionEntry("p:edit", PermissionClass.OBJECT, "Edit")
+
+    sync(Registry(revision=2, permissions=(VIEW, edit), roles=(RoleEntry("viewer", "Viewer"),), resources=("p",)))
 
     assert _rows(sync_engine, ROLE_PERMISSION_ROWS) == [("viewer", "p:edit", "TRANSLATED")]
     assert _rows(sync_engine, REVISION) == [(2,)]
@@ -562,21 +528,43 @@ def test_a_higher_revision_deletes_a_dropped_operation_and_then_the_links_of_a_d
     assert _rows(sync_engine, REVISION) == [(4,)]
 
 
-def test_a_downgrade_past_the_system_authority_table_drops_it_and_clears_the_revision_so_the_next_sync_writes_it(
-    sync_engine,
-):
-    migration = migration_module("acs_system_authority")
+SYNCED_TABLES = (
+    "acs_permission",
+    "acs_type_rule",
+    "acs_operation",
+    "acs_system_authority",
+    "acs_role",
+    "acs_role_permission",
+)
+WRITERS_OF = {table: text(f"SELECT DISTINCT writer::text FROM {table}") for table in SYNCED_TABLES}
+
+
+def _synced_rows(engine: Engine) -> dict[str, list[tuple]]:
+    snapshot = _snapshot(engine)
+    return {table: snapshot[table] for table in SYNCED_TABLES}
+
+
+def test_a_sync_sets_its_writer_and_writes_events_and_an_equal_higher_revision_updates_no_row(sync_engine):
+    _execute(sync_engine, INSERT_PERMISSION, [{"code": "p:view", "name": "Outdated", "retired_at": None}])
+    start_sync(sync_engine)
+
     sync(AUTHORITY_REGISTRY)
 
-    migrate(command.downgrade, migration.down_revision)
-    table_after_downgrade = _rows(sync_engine, SYSTEM_AUTHORITY_TABLE)
-    revision_after_downgrade = _rows(sync_engine, REVISION)
-    migrate(command.upgrade, migration.revision)
-    sync(AUTHORITY_REGISTRY)
+    synced = _synced_rows(sync_engine)
+    written = events(sync_engine)
+    assert {table: _rows(sync_engine, statement) for table, statement in WRITERS_OF.items()} == {
+        table: [("REGISTRY_SYNC",)] for table in SYNCED_TABLES
+    }
+    [changed] = [event for event in written if event.event_type == "permission.changed"]
+    assert (changed.row_key, changed.new_image["writer"], changed.new_image["display_name"]) == (
+        "p:view",
+        "REGISTRY_SYNC",
+        "View",
+    )
+    assert (changed.actor_id, changed.subject_id, changed.channel) == ("registry-sync", "registry-sync", "system")
 
-    assert table_after_downgrade == [(None,)]
-    assert revision_after_downgrade == []
-    assert _rows(sync_engine, SYSTEM_AUTHORITY_ROWS) == [
-        (TEST_LABEL, "export", None),
-        (TEST_LABEL, "read", "ASSISTANT"),
-    ]
+    sync(replace(AUTHORITY_REGISTRY, revision=AUTHORITY_REGISTRY.revision + 1))
+
+    assert _synced_rows(sync_engine) == synced
+    assert events(sync_engine) == written
+    assert _rows(sync_engine, REVISION) == [(AUTHORITY_REGISTRY.revision + 1,)]

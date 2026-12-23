@@ -14,8 +14,8 @@
 
 """Architecture guard: the ACS package stays behind its boundary.
 
-Code under ``src/codemie`` may reach ``codemie_acs`` only through ``codemie_acs.api`` and
-``codemie_acs.bootstrap``. ACS persistence models are imported only by the ACS service and
+Code under ``src/codemie`` may reach ``codemie_acs`` only through ``codemie_acs.api``,
+``codemie_acs.context_api`` and ``codemie_acs.bootstrap``. ACS persistence models are imported only by the ACS service and
 repository layers. ACS routers live in ``codemie_acs.rest_api``, which talks only to itself and the
 service facade, and non-legacy ACS modules depend on a short list of shared ``codemie`` modules.
 Outside the ACS package and its migrations, no module holds ``acs_``/``acs.`` names or sets
@@ -35,11 +35,11 @@ import pytest
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 HOST_PACKAGE = "codemie"
 ACS_PACKAGE = "codemie_acs"
-ACS_ENTRY_MODULES = ("codemie_acs.api", "codemie_acs.bootstrap")
 ACS_MODELS = "codemie_acs.models"
 ACS_DATA_OWNERS = ("codemie_acs.service", "codemie_acs.repository")
 ACS_LEGACY = "codemie_acs.legacy"
-ACS_API = "codemie_acs.api"
+ACS_APIS = ("codemie_acs.api", "codemie_acs.context_api")
+ACS_ENTRY_MODULES = (*ACS_APIS, "codemie_acs.bootstrap")
 ACS_REPOSITORY = "codemie_acs.repository"
 ACS_SERVICE = "codemie_acs.service"
 ACS_HTTP_LAYER = "codemie_acs.rest_api"
@@ -158,7 +158,9 @@ def _package_2_breach(module: str, target: str) -> bool:
 def _import_violations(rel_path: str, module: str, target: str, line: int) -> list[Violation]:
     found: list[Violation] = []
     if _under(module, HOST_PACKAGE) and _under(target, ACS_PACKAGE) and not _under(target, *ACS_ENTRY_MODULES):
-        found.append(Violation(rel_path, line, "package-1", f"imports {target}; use codemie_acs.api or bootstrap"))
+        found.append(
+            Violation(rel_path, line, "package-1", f"imports {target}; use codemie_acs.api, context_api or bootstrap")
+        )
     if _under(target, ACS_MODELS) and not _under(module, *ACS_DATA_OWNERS):
         found.append(Violation(rel_path, line, "acs-data", f"imports {target}; only ACS service and repository may"))
     if _package_2_breach(module, target):
@@ -169,7 +171,7 @@ def _import_violations(rel_path: str, module: str, target: str, line: int) -> li
         found.append(
             Violation(rel_path, line, "acs-router", f"imports {target}; rest_api uses only itself and service")
         )
-    if _under(module, ACS_API) and _under(target, ACS_LEGACY, ACS_REPOSITORY):
+    if _under(module, *ACS_APIS) and _under(target, ACS_LEGACY, ACS_REPOSITORY):
         found.append(Violation(rel_path, line, "acs-api", f"imports {target}; api takes from service only"))
     if _under(module, ACS_SERVICE) and _under(target, ACS_LEGACY):
         found.append(
@@ -355,6 +357,7 @@ def test_violation_names_module_line_and_rule() -> None:
         ("codemie_acs/service/facade.py", "from codemie_acs.legacy import adapter\n", "acs-service-legacy"),
         ("codemie_acs/api.py", "from codemie_acs.legacy.adapter import LegacyAdapter\n", "acs-api"),
         ("codemie_acs/api.py", "from codemie_acs.repository.relation import PAGE_ALIAS\n", "acs-api"),
+        ("codemie_acs/context_api.py", "from codemie_acs.repository.mode import read_mode_row\n", "acs-api"),
         (SERVICE_MODULE, "from fastapi import APIRouter\n", "acs-router-location"),
         (REPOSITORY_MODULE, "from fastapi.routing import APIRouter as R\n", "acs-router-location"),
         ("codemie_acs/legacy/a.py", "import fastapi\nrouter = fastapi.APIRouter()\n", "acs-router-location"),
@@ -382,6 +385,7 @@ def test_forbidden(rel_path: str, source: str, rule: str) -> None:
     "rel_path,source",
     [
         (ASSISTANT_MODULE, "from codemie_acs.api import grant\nimport codemie_acs.bootstrap\n"),
+        (ASSISTANT_MODULE, "from codemie_acs.context_api import attach_request_context\n"),
         (ASSISTANT_MODULE, "from codemie_acs import api, bootstrap\n"),
         (ASSISTANT_MODULE, 'importlib.import_module(".api", "codemie_acs")\n'),
         (SERVICE_MODULE, "q = \"SELECT set_config('search_path', :p, true)\"\n"),

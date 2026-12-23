@@ -215,7 +215,7 @@ class TestMCPToolkitServiceGetToolkit(unittest.TestCase):
         - Create a test function that calls get_toolkit while already in an asyncio loop
         - Run the test function in an asyncio loop
         - Verify that the returned value matches what get_toolkit_async would return
-        - Verify that the ThreadPoolExecutor was used to avoid deadlock
+        - Verify that the ContextExecutor was used to avoid deadlock
         """
         # Create a mock toolkit that will be returned
         mock_toolkit = MagicMock(spec=MCPToolkit)
@@ -231,8 +231,8 @@ class TestMCPToolkitServiceGetToolkit(unittest.TestCase):
                     # Make it return a mock to simulate being in a running loop
                     mock_get_running_loop.return_value = MagicMock()  # Return a mock loop object
 
-                    # Patch ThreadPoolExecutor to verify it gets called
-                    with patch('codemie.service.mcp.toolkit_service.ThreadPoolExecutor') as mock_executor_class:
+                    # Patch ContextExecutor to verify it gets called
+                    with patch('codemie.service.mcp.toolkit_service.ContextExecutor') as mock_executor_class:
                         mock_executor = MagicMock()
                         mock_executor_class.return_value.__enter__.return_value = mock_executor
                         mock_future = MagicMock()
@@ -248,8 +248,8 @@ class TestMCPToolkitServiceGetToolkit(unittest.TestCase):
                             use_cache=True,
                         )
 
-                        # Verify the ThreadPoolExecutor was used correctly
-                        mock_executor_class.assert_called_once_with(max_workers=1)
+                        # Verify the ContextExecutor was used correctly
+                        mock_executor_class.assert_called_once_with(max_workers=1, keep_time=True)
                         mock_executor.submit.assert_called_once()
 
                         # Verify we got the expected result

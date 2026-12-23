@@ -23,12 +23,12 @@ from __future__ import annotations
 import os
 import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from typing import Any, ClassVar, NamedTuple
 
 from codemie.configs import config
 from codemie.configs.logger import logger
+from codemie.core.thread_context import ContextExecutor
 from codemie.service.headroom.compressors.base import CompressOutcome, HeadroomCompressionError
 from codemie.service.headroom.models import ResolvedHeadroomConfig
 from codemie.service.headroom.compressors.strategies import sdk_compress_kwargs
@@ -60,7 +60,7 @@ class _SDKRuntime:
 
     sdk: _SDK | None
     unavailable: bool
-    executor: ThreadPoolExecutor
+    executor: ContextExecutor
     _load_lock: threading.Lock
 
     def __new__(cls) -> _SDKRuntime:
@@ -79,7 +79,7 @@ class _SDKRuntime:
         # The SDK call is synchronous and cannot be interrupted, so it runs in a worker to honor
         # HEADROOM_TIMEOUT_SECONDS. A timed-out call keeps its worker until the SDK returns; the pool bound caps
         # how many can pile up.
-        self.executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="headroom-sdk")
+        self.executor = ContextExecutor(max_workers=4, thread_name_prefix="headroom-sdk", keep_time=False)
 
     def load(self) -> _SDK:
         """Import the SDK once per process; after a failed import the compressor stays disabled."""
