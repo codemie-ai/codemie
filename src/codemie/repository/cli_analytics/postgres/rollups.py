@@ -2325,11 +2325,56 @@ _CREATE_KEYS = (
     "ON COMMIT DELETE ROWS"
 )
 _LOAD_KEYS = f"INSERT INTO {_KEYS} SELECT * FROM unnest($1::date[], $2::text[], $3::int[], $4::int8[])"
+# The start day of each session, read without a row lock (see `_recompute`); NULL for a row with no start yet, so a
+# session that has a row is told apart from one whose row is gone.
+_START_DAYS = """
+SELECT session_id, (started_at AT TIME ZONE 'UTC')::date AS day
+FROM session_dims WHERE session_id = ANY($1::text[])"""
+
+
+async def _start_days(
+    conn: asyncpg.Connection, session_ids: list[str], statement_timeout: float | None = None
+) -> dict[str, date | None]:
+    """The start day of each of the sessions that has a row in `session_dims` now (None: the row has no start). The
+    caller bounds the read with `asyncio.timeout` and passes the same limit as `statement_timeout`: without it asyncpg
+    would apply the pool's command timeout."""
+    if not session_ids:
+        return {}
+    rows = await conn.fetch(_START_DAYS, session_ids, timeout=statement_timeout)
+    return {r["session_id"]: r["day"] for r in rows}
+
+
+def _key_days(keys: list[asyncpg.Record]) -> dict[str, set[date]]:
+    """Every day a session has a claimed key on (a session may have keys on several days)."""
+    days: dict[str, set[date]] = {}
+    for k in keys:
+        if k["session_id"]:
+            days.setdefault(k["session_id"], set()).add(k["day"])
+    return days
+
+
+def _days_left(
+    previous_days: Mapping[str, date | None], current: Mapping[str, date | None], key_days: Mapping[str, set[date]]
+) -> set[date]:
+    """The days the sessions of `previous_days` left: the day a session had before the rewrite when it is not the day
+    it has now; every key day of a session that had none and whose row is gone (not in `current`). A session whose row
+    is there with no start had no start day before or after, and leaves none."""
+    left: set[date] = set()
+    for session_id, before in previous_days.items():
+        now = current.get(session_id)
+        if before is not None:
+            if before != now:
+                left.add(before)
+        elif session_id not in current:
+            left |= key_days.get(session_id, set())
+    return left
+
+
+_MAX_UNTOUCHED = 10_000  # sessions kept for the next mark after a failed one
+
 # Every claimed row is locked first, in (day, session_id) order: the order in which ingest
 # upserts them, so the two cannot deadlock. A row an open ingest has marked again is locked
 # once that ingest commits, and the next two statements see its new version.
-_MAX_UNTOUCHED = 10_000  # sessions kept for the next mark after a failed one
-
 _LOCK_CLAIMED_KEYS = f"""
 SELECT 1 FROM rollup_dirty d JOIN {_KEYS} k USING (day, session_id)
 ORDER BY d.day, d.session_id FOR UPDATE OF d"""
@@ -2629,6 +2674,10 @@ class RollupRefresher:
         self._clock = clock
         self._lock_timeout = f"SET LOCAL lock_timeout = {int(lock_timeout_ms)}"
         self._untouched: set[str] = set()  # sessions whose start day a failed mark left uncounted
+        self._untouched_days: set[date] = set()  # start days a failed mark left uncounted (a session left them)
+        # What the last mark of this batch wrote: cleared from the two sets above only once the batch commits
+        # (`_commit_marks`), as a later statement of the batch can still roll the mark back.
+        self._marked: tuple[set[str], set[date]] | None = None
         self._classify = classify
         self._rates: RatesFor | None = None
         self._rates_version: Callable[[], str] | None = None
@@ -2690,31 +2739,90 @@ class RollupRefresher:
         return len(keys)
 
     async def _touch_user_rollup_days(
-        self, conn: asyncpg.Connection, keys: list[asyncpg.Record], timeout: float
+        self,
+        conn: asyncpg.Connection,
+        keys: list[asyncpg.Record],
+        time_budget: float,
+        previous_days: Mapping[str, date | None] | None = None,
     ) -> None:
         """Count this recompute on the start day of every session of `keys` (`user_rollup_day_state.touched`), so the
         user rollup rebuilds the day: its own signature reads `session_dims` only and misses facts that leave the
         session row as it was. In a savepoint: the rollup is an optimisation of the reads, so a failure here (a lock
-        wait behind the job's write of the day) must not abort the recompute; the sessions are counted with the next."""
+        wait behind the job's write of the day) must not abort the recompute; the sessions are counted with the next.
+        `previous_days` maps a session of `keys` to its start day before the rewrite: a session whose start moved, or
+        whose row is gone, also counts its previous day (the key day when it had none), as `session_dims` no longer
+        shows it."""
         sessions = sorted({k["session_id"] for k in keys if k["session_id"]} | self._untouched)
-        if not sessions:
+        if not sessions and not self._untouched_days:
             return
         try:
-            async with asyncio.timeout(timeout), conn.transaction():
-                await touch_user_rollup_days(conn, sessions)
-            self._untouched = set()
+            async with asyncio.timeout(time_budget), conn.transaction():
+                extra: set[date] = set(self._untouched_days)
+                if previous_days is not None:
+                    current = await _start_days(conn, sorted(previous_days), statement_timeout=time_budget)
+                    extra |= _days_left(previous_days, current, _key_days(keys))
+                await touch_user_rollup_days(conn, sessions, sorted(extra), statement_timeout=time_budget)
+            self._marked = (set(sessions), set(extra))  # cleared once the batch commits
         except Exception as exc:  # noqa: BLE001 - nothing here may fail the rollup; the error is logged
+            self._marked = None
             self._untouched = set(sessions[:_MAX_UNTOUCHED])
+            # The days the sessions had before the rewrite cannot be read again, so they are kept (a day marked for
+            # nothing only costs a rebuild); a session without one leaves its key day.
+            self._keep_days(keys, previous_days)
             logger.warning(f"cli_analytics: user rollup days not marked for {len(sessions)} session(s): {exc!r}")
+
+    def _keep_days(self, keys: list[asyncpg.Record], previous_days: Mapping[str, date | None] | None) -> None:
+        """Keep for the next mark the days a failed mark left uncounted: the previous start days when they were read,
+        and every key day of a session without one (`previous_days` is None when the read failed: every session of
+        `keys`)."""
+        key_days = _key_days(keys)
+        left: set[date] = set()
+        for session_id in key_days if previous_days is None else previous_days:
+            before = None if previous_days is None else previous_days[session_id]
+            left |= {before} if before is not None else key_days.get(session_id, set())
+        # The newest: an older day is not marked, and stays as it was until its next touch.
+        kept = sorted(self._untouched_days | left)
+        self._untouched_days = set(kept[-_MAX_UNTOUCHED:])
+
+    def _commit_marks(self) -> None:
+        """The batch committed: what its mark wrote is no longer owed, whatever a failed earlier mark had kept. The
+        transaction `_recompute` opens is the outermost one: no caller wraps it (`refresh_batch` runs on the job's own
+        connection; `test_a_batch_recomputes_every_family_then_releases_its_keys_in_one_transaction` counts them)."""
+        if self._marked is not None:
+            sessions, days = self._marked
+            self._untouched -= sessions
+            self._untouched_days -= days
+            self._marked = None
 
     async def _recompute(self, conn: asyncpg.Connection, keys: list[asyncpg.Record]) -> None:
         timeout = _REFRESH_CLIENT_TIMEOUT_S
+        self._marked = None
         async with conn.transaction():
             await conn.execute(_REFRESH_STATEMENT_TIMEOUT, timeout=timeout)
             await conn.execute(self._lock_timeout, timeout=timeout)
             await conn.execute(_CREATE_KEYS, timeout=timeout)
             await conn.execute(_CREATE_REQUESTS, timeout=timeout)
             await conn.execute(_CREATE_USAGE_OLD, timeout=timeout)
+            key_sessions = sorted({k["session_id"] for k in keys if k["session_id"]})
+            # No row lock: `started_at` is written only by this recompute (its `session_dims` upsert), and recomputes
+            # run one at a time under the `rollup-refresher` advisory lock, so the day read here is the one the rewrite
+            # leaves.
+            # In a savepoint: the read only feeds the day mark, so a failure of it (a statement timeout) must not abort
+            # the recompute of the claimed keys. The days the sessions had are then unknown: the current start days are
+            # still marked, and the day a moved session left stays as it was until its next touch.
+            found: dict[str, date | None] | None
+            try:
+                async with asyncio.timeout(timeout), conn.transaction():
+                    found = await _start_days(conn, key_sessions, statement_timeout=timeout)
+            except Exception as exc:  # noqa: BLE001 - the recompute goes on without the previous days
+                logger.warning(
+                    f"cli_analytics: previous start days of {len(key_sessions)} session(s) not read: {exc!r}"
+                )
+                self._keep_days(keys, None)  # their key days are marked with this batch's mark, or the next
+                found = None
+            # Only the sessions that had a row: one that never had any (session attributes only) has no day to leave,
+            # and would otherwise read as a row that is gone, marking its key days on every recompute.
+            previous_days = None if found is None else {s: found[s] for s in key_sessions if s in found}
             await conn.execute(
                 _LOAD_KEYS,
                 [k["day"] for k in keys],
@@ -2732,9 +2840,11 @@ class RollupRefresher:
             # Also last: the activity facts read the day rows the statements above wrote, for every session of the keys.
             await derive_session_activity(conn, [k["session_id"] for k in keys], timeout)
             await self._write_sort_keys(conn, keys, derived_names, timeout)
-            await self._touch_user_rollup_days(conn, keys, timeout)  # late: its row locks are held to the commit
+            # late: its row locks are held to the commit
+            await self._touch_user_rollup_days(conn, keys, timeout, previous_days)
             for statement in (_LOCK_CLAIMED_KEYS, _RELEASE_KEYS, _RESTAMP_KEYS):
                 await conn.execute(statement, timeout=timeout)
+        self._commit_marks()
 
     async def _write_sort_keys(
         self, conn: asyncpg.Connection, keys: list[asyncpg.Record], names: dict[str, list[str]], timeout: float

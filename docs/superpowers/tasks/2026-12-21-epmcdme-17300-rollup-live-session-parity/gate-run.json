@@ -1,0 +1,139 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17300_rollup-live-parity-v2",
+  "head": "f541f3ac8be4cb28f46df5326cc242251ffe2a1f",
+  "runner": "custom",
+  "started_at": "2026-12-21T16:20:00Z",
+  "completed_at": "2026-12-21T16:40:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint-imports",
+      "source": "guide",
+      "status": "PASS",
+      "command": "python -m importlinter (import-linter 2.18, PYTHONPATH=src) --config .importlinter",
+      "exit_code": 0,
+      "notes": "3 contracts kept, 0 broken; make unavailable so run directly"
+    },
+    {
+      "id": "ruff",
+      "source": "guide",
+      "status": "PASS",
+      "command": "ruff 0.5.7 check + ruff format --check on the 20 changed .py files",
+      "exit_code": 0,
+      "notes": "make/poetry unavailable; check-only (make ruff would rewrite sources); All checks passed, 20 files already formatted"
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make build",
+      "notes": "no poetry or make on this Windows host; poetry build not run, unverified"
+    },
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "command": "python scripts/license_headers/check_license_headers.py --check --quiet",
+      "exit_code": 0,
+      "notes": "Makefile recipe run directly: 4693 files, 0 missing headers"
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "command": "docker run ghcr.io/gitleaks/gitleaks:v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace",
+      "exit_code": 0,
+      "notes": "no leaks found, scanned 110 MB (verbatim make gitleaks recipe)"
+    },
+    {
+      "id": "tests",
+      "source": "guide",
+      "status": "PASS",
+      "command": "pytest (container codemie-codemie-1, /tmp/t1) on the 10 changed test files in one run, TEST_LOCAL_PG_URL=fresh scratch db t3scratch (copy of t2scratch template, all codemie_analytics data truncated, default control row restored)",
+      "exit_code": 0,
+      "notes": "325 passed, 0 failed, 0 skipped. make test (full tests/) not run: no poetry/make, tests/ not mounted in container; subset only. test_live_dashboard_aggregates.py (pre-existing failure on merge base) not among the changed files and not run."
+    },
+    {
+      "id": "postgresql-tests",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "HOSTED_TEST_DATABASE_URL=<isolated database> make test-pg PG_TESTS=<files>",
+      "notes": "no make and HOSTED_TEST_DATABASE_URL unset; the container run above used a scratch PG via TEST_LOCAL_PG_URL, not this gate, so test-pg is unverified"
+    },
+    {
+      "id": "acs-tests",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make test-acs",
+      "notes": "Skip if: change touches nothing under src/codemie_acs, tests/codemie_acs or migrations"
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make coverage",
+      "notes": "Skip if: coverage not requested"
+    },
+    {
+      "id": "static-analysis",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make sonar-local",
+      "notes": "Skip if: Sonar config and credentials unavailable"
+    },
+    {
+      "id": "full-verification",
+      "source": "guide",
+      "status": "N/A",
+      "command": "make verify",
+      "notes": "parts run separately above"
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-harness",
+      "notes": "needs the running app",
+      "deferred_to": "feature-verification"
+    },
+    {
+      "id": "ruff-changed",
+      "source": "hook",
+      "status": "PASS",
+      "command": "python scripts/check_ruff_changed.py --base origin/main (RUFF_BIN=ruff 0.5.7)",
+      "exit_code": 0,
+      "notes": "no new strict issue (10 changed Python files vs merge base 4dcf38c801b2)"
+    },
+    {
+      "id": "sonar-local-prepush",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "make sonar-local (pre-push hook)",
+      "notes": "needs Sonar config/credentials and make; only the local pre-push hook runs it; CI would run it. Owed, only CI/pre-push can settle."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "command": "bash scripts/git-hooks/commit_msg.sh",
+      "notes": "commit-message check, nothing to run"
+    },
+    {
+      "id": "gitleaks-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "scripts/git-hooks/validate_secrets.sh",
+      "notes": "nothing staged; full-tree gitleaks passed"
+    },
+    {
+      "id": "ci-pre-ci-guard",
+      "source": "ci",
+      "status": "N/A",
+      "command": "wait-ci-init (ci-pipeline, compliance-report)",
+      "notes": "GitLab MR guard from an external template; cannot run locally"
+    }
+  ],
+  "failures": {}
+}

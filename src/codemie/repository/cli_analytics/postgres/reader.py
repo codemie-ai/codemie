@@ -591,11 +591,26 @@ _SESSION_ADMITTED_IN_WINDOW = (
 )
 
 
-def _started_in_window(alias: str) -> str:
+# The start day's cohort: the bound is truncated to whole milliseconds, so a half-open `< end + 1 ms` takes the session
+# that started in the last millisecond of the day, which `BETWEEN start AND end` would leave in no day.
+_STARTED_IN_DAY = (
+    "started_at >= $start_dt::timestamptz AND started_at < $end_dt::timestamptz + interval '1 millisecond'"
+)
+
+
+def _started_in_window(alias: str, start_day: bool = False) -> str:
+    if start_day:
+        return "(" + _STARTED_IN_DAY.replace("started_at", f"{alias}.started_at") + ")"
     return f"{alias}.started_at BETWEEN $start_dt::timestamptz AND $end_dt::timestamptz"
 
 
-def _admitted_arms(alias: str, columns: str, scope: str | None = None) -> tuple[str, ...]:
+def _active_on_or_after_start(alias: str) -> str:
+    """A prompt, tool call, cost/usage or line-count row of the session on or after its own start day (the user rollup's
+    day build admits a resumed session by that, whatever the window)."""
+    return _activity_exists(alias, (f"({alias}.started_at AT TIME ZONE 'UTC')::date", None), True)
+
+
+def _admitted_arms(alias: str, columns: str, scope: str | None = None, start_day: bool = False) -> tuple[str, ...]:
     """`_SESSION_ADMITTED_IN_WINDOW` as six SELECTs of `session_dims {alias}`, each served by its own index (a
     single OR of them would not be). A session is in exactly one arm. The stored facts of `session_activity`
     (`has_activity`, `last_activity_day`, `resumed`) stand for the rollup-table probes; a session whose facts are
@@ -616,20 +631,28 @@ def _admitted_arms(alias: str, columns: str, scope: str | None = None) -> tuple[
       window's first (started before it) or last (started after it): the raw records decide first.
     - started, resumed: started in the window but continued past its start day, so starting in the window is no
       longer enough on its own: `_active_in_window` decides, as for a session started outside.
+    `start_day` is the user rollup's day build (`materialize_sel(cohort="started")`): the row of a start day holds the
+    session whatever the window it was built under, and every window the rollup answers runs to now, so the two
+    started arms that need `_active_in_window` (the resumed ones) instead need activity on or after the session's OWN
+    start day (`_active_on_or_after_start`); a session that started on D with activity only on D+1 is then in D's row,
+    as it is live in a window that holds both days; and a session that started in the last millisecond of the day (the
+    bounds are whole milliseconds) is in the day's cohort. No other arm changes, nor does any live statement (none
+    sets it).
     The arms that read a `resumed` session, derived or not, run `_active_in_window` with per-row probes (`fenced`) on
     their candidates only. The first arm stays first: `_sel_ctes`'s `split` walks it as `sel_main`.
     `columns` is the select list, `scope` an extra condition on `alias` (the viewer scope of the ids-only form)."""
     a = alias
     base = f"FROM session_dims {a} WHERE {a}.started_at IS NOT NULL" + (f" AND {scope}" if scope else "")
     base += f" AND {_is_listed(a)}"
-    started = _started_in_window(a)
+    started = _started_in_window(a, start_day)
     outside = f"NOT ({started}) AND {a}.has_activity"
     on_edge_day = (
         f"(({a}.started_at >= {_START_DAY_BEGIN} AND {a}.started_at < $start_dt::timestamptz)"
         f" OR ({a}.started_at > $end_dt::timestamptz AND {a}.started_at < {_AFTER_END_DAY}))"
     )
+    resumed_active = _active_on_or_after_start(a) if start_day else _active_in_window(a, True, resumed_bypass=True)
     underived_started = (
-        f"(({_live_resumed(a, True)} AND {_active_in_window(a, True, resumed_bypass=True)})"
+        f"(({_live_resumed(a, True)} AND {resumed_active})"
         f" OR (NOT {_live_resumed(a, True)} AND {_activity_from_window_start(a)}))"
     )
     return (
@@ -642,8 +665,7 @@ def _admitted_arms(alias: str, columns: str, scope: str | None = None) -> tuple[
         f" AND {_active_in_window(a, True)}",
         f"SELECT {columns} {base} AND {outside} AND NOT {a}.resumed AND {on_edge_day}"
         f" AND {_active_in_window(a, True, True)}",
-        f"SELECT {columns} {base} AND {started} AND {a}.has_activity AND {a}.resumed"
-        f" AND {_active_in_window(a, True, resumed_bypass=True)}",
+        f"SELECT {columns} {base} AND {started} AND {a}.has_activity AND {a}.resumed AND {resumed_active}",
     )
 
 
@@ -1189,17 +1211,21 @@ class PostgresCliAnalyticsReader:
         stored flag columns, ANALYZEd), so every later statement of this request that asks for the same selection
         reads the table instead of evaluating the admission arms again. A statement whose filter differs from `f`
         (other ids, other filters) keeps building its own CTE; a developers filter that is a subset of `f`'s is
-        applied to the table. Only on a bounded reader (one connection, so the table is visible to every statement);
+        applied to the table. `cohort="started"` keeps the sessions that started in the window, bounded at both ends
+        (`started_at` in [start_dt, end_dt + 1 ms): `end_dt` is expected to be the window's last whole millisecond, so
+        the bound is the next instant, as the day build's window ends); `cohort="before"` those admitted because they
+        were active in it. Only on a bounded reader (one connection, so the table is visible to every statement);
         `bounded()` drops it before the connection goes back to the pool."""
         if self._sel_temp is not None or not isinstance(self._engine, _ConnectionPair):
             return
         name = f"request_sel_{uuid.uuid4().hex}"
-        cte = self._sessions_cte(f, with_developer=True, extra_columns=FLAG_COLUMNS)
+        cte = self._sessions_cte(f, with_developer=True, extra_columns=FLAG_COLUMNS, start_day=cohort == "started")
         # The user rollup splits the window's sessions by where they started: `started` keeps those that started in the
-        # window (what a start-day row holds), `before` those admitted because they were active in it.
+        # window, both ends (what a start-day row holds; a session admitted from the day after the window's end is
+        # not one), `before` those admitted because they were active in it.
         where = {
             None: "",
-            "started": " WHERE started_at >= $start_dt::timestamptz",
+            "started": f" WHERE {_STARTED_IN_DAY}",
             "before": " WHERE started_at < $start_dt::timestamptz",
         }[cohort]
         text, args = positional(f"CREATE TEMP TABLE {name} AS WITH {cte} SELECT * FROM sel{where}", window_params(f))
@@ -1371,8 +1397,9 @@ class PostgresCliAnalyticsReader:
         return f"""
         sel AS (SELECT {", ".join(columns)} FROM pg_temp.{table}{where})"""
 
+    # Keyword flags select the CTE's columns and arms: there is no natural parameter object.
     @staticmethod
-    def _sessions_cte(
+    def _sessions_cte(  # noqa: PLR0913
         f: LocalAnalyticsFilter,
         lean: bool = False,
         searchable: bool = False,
@@ -1384,6 +1411,7 @@ class PostgresCliAnalyticsReader:
         extra_columns: tuple[str, ...] = (),
         repository_search: bool = False,
         page_repositories: bool = False,
+        start_day: bool = False,
     ) -> str:
         """Every session's dimensions (dimensions plus the session's email).
 
@@ -1410,6 +1438,7 @@ class PostgresCliAnalyticsReader:
         it; `f.developers` without it raises ValueError. `repository_search` (with `with_developer`) keeps only the
         sessions whose repository matches `$search` (ILIKE), so the search narrows the universe every statement reads;
         `page_repositories` keeps those of `$page_repositories` (and, with `$page_unattributed`, those with none).
+        `start_day` is the user rollup's day build only (see `_admitted_arms`).
         """
         if f.developers and not with_developer:
             raise ValueError("the developers filter needs with_developer=True")
@@ -1447,8 +1476,8 @@ class PostgresCliAnalyticsReader:
         if with_developer:
             narrowing = _developer_narrowing(f, repository_search, page_repositories)
             by_developer = ("\n            WHERE " + _AND.join(narrowing)) if narrowing else ""
-            return _sel_ctes(_admitted_arms("d", columns), where, developer_where=by_developer)
-        return _sel_ctes(_admitted_arms("d", columns), where, split=split_arms)
+            return _sel_ctes(_admitted_arms("d", columns, start_day=start_day), where, developer_where=by_developer)
+        return _sel_ctes(_admitted_arms("d", columns, start_day=start_day), where, split=split_arms)
 
     @staticmethod
     def _activity_cte() -> str:

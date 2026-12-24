@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from pathlib import Path
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import asyncpg
 import pytest
@@ -113,7 +114,7 @@ async def test_refresh_works_the_queue_down_in_batches():
     total = await RollupRefresher(Engine(conn), batch_size=100).refresh()  # type: ignore[arg-type]
 
     assert total == 250
-    assert conn.transactions == 6  # per batch: the transaction and the savepoint of the user rollup's day mark
+    assert conn.transactions == 9  # per batch: the transaction, the savepoint of the start-day read and the day mark
 
 
 @pytest.mark.asyncio
@@ -142,7 +143,7 @@ async def test_a_batch_recomputes_every_family_then_releases_its_keys_in_one_tra
 
     assert await RollupRefresher(Engine(conn), batch_size=100).refresh_batch(conn) == 5  # type: ignore[arg-type]
 
-    assert conn.transactions == 2  # the batch's, and the savepoint of the user rollup's day mark
+    assert conn.transactions == 3  # the batch's, and the savepoints of the start-day read and the day mark
     assert conn.executed[0].startswith("SET LOCAL statement_timeout")
     assert conn.executed[-3:] == [rollups._LOCK_CLAIMED_KEYS, rollups._RELEASE_KEYS, rollups._RESTAMP_KEYS]
     assert "r.version = k.version" in rollups._RELEASE_KEYS  # only keys not marked again meanwhile
@@ -192,7 +193,7 @@ async def test_a_failing_sort_key_derivation_neither_fails_the_batch_nor_leaves_
     assert conn.executed[-3:] == [rollups._LOCK_CLAIMED_KEYS, rollups._RELEASE_KEYS, rollups._RESTAMP_KEYS]
     # ... the derivation ran in a savepoint of its own (as the user rollup's day mark does), and the sessions it could
     # not rewrite lost their stamp
-    assert conn.transactions == 3
+    assert conn.transactions == 4  # the batch's, the start-day read's, the derivation's and the day mark's
     unstamp = [(sql, args) for sql, args in zip(conn.executed, conn.executed_args) if "rates_version = NULL" in sql]
     assert len(unstamp) == 1 and unstamp[0][1][0] == ["s0", "s1", "s2"]
     message = warning.call_args.args[0]
@@ -1774,8 +1775,8 @@ async def test_a_failing_day_mark_does_not_fail_the_batch_and_its_sessions_are_m
 
     conn.refuse, conn.queued = False, 1  # the next batch holds s0 again; s1 is carried over from the failed mark
     assert await refresher.refresh_batch(conn) == 1  # type: ignore[arg-type]
-    marks = [args for sql, args in zip(conn.executed, conn.executed_args) if sql == dirty.TOUCH_USER_ROLLUP_DAYS]
-    assert marks == [(["s0", "s1"],)]
+    marks = [args[0] for sql, args in zip(conn.executed, conn.executed_args) if sql == dirty.TOUCH_USER_ROLLUP_DAYS]
+    assert marks == [["s0", "s1"]]
     assert refresher._untouched == set()
 
 
@@ -2008,3 +2009,287 @@ async def test_a_unit_that_raises_still_marks_the_days_of_the_units_committed_be
 
     touch.assert_awaited_once()
     assert touch.await_args.args[1] == ["a1"]  # a1 left the queue when its unit committed
+
+
+class _StartDays(QueueConnection):
+    """A connection that answers the start-day reads from `days` (the session rows as the rewrite left them)."""
+
+    def __init__(
+        self, days: dict[str, date | None], *, refuse: bool = False, after: dict[str, date | None] | None = None
+    ) -> None:
+        super().__init__(queued=0, batch_size=100)
+        self.days, self.refuse, self.after = days, refuse, after
+        self.order: list[str] = []  # the start-day read and every statement executed, in order
+        self.reads = 0
+
+    async def fetch(self, sql, limit, timeout=None):
+        if sql == rollups._START_DAYS:
+            self.timeouts[sql] = timeout
+            self.order.append("start_days")
+            # `after`: the rows as the rewrite left them, for every read after the first (the read before it)
+            rows = self.days if self.reads == 0 or self.after is None else self.after
+            self.reads += 1
+            return [{"session_id": s, "day": d} for s, d in rows.items() if s in limit]
+        return await super().fetch(sql, limit, timeout)
+
+    async def execute(self, sql, *args, timeout=None):
+        self.order.append(sql)
+        if sql == dirty.TOUCH_USER_ROLLUP_DAYS and self.refuse:
+            raise RuntimeError("lock not available")
+        return await super().execute(sql, *args, timeout=timeout)
+
+
+def _keys(*sessions: str, day: date = date(2026, 9, 1)) -> list[dict[str, object]]:
+    return [{"day": day, "session_id": s, "kinds": 15, "version": 1} for s in sessions]
+
+
+def _extra_days_marked(conn: QueueConnection) -> list[list[date]]:
+    return [args[1] for sql, args in zip(conn.executed, conn.executed_args) if sql == dirty.TOUCH_USER_ROLLUP_DAYS]
+
+
+@pytest.mark.asyncio
+async def test_the_marks_of_a_batch_that_rolls_back_stay_owed_until_a_batch_commits():
+    conn = _StartDays({"s0": None}, after={})  # s0 had a row with no start, and the rewrite removed it
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+    refresher._untouched, refresher._untouched_days = {"s9"}, {date(2026, 8, 20)}  # kept by an earlier failed mark
+    execute = conn.execute
+
+    async def failing_restamp(sql, *args, timeout=None):
+        if sql == rollups._RESTAMP_KEYS:
+            raise RuntimeError("the batch rolls back")
+        return await execute(sql, *args, timeout=timeout)
+
+    conn.execute = failing_restamp  # type: ignore[method-assign]
+    with pytest.raises(RuntimeError):
+        await refresher._recompute(conn, _keys("s0"))  # type: ignore[arg-type]
+
+    # the mark ran, inside the transaction that rolled back: the owed day and the key day of s0 (its row is gone)
+    assert _extra_days_marked(conn) == [[date(2026, 8, 20), date(2026, 9, 1)]]
+    assert refresher._untouched == {"s9"} and refresher._untouched_days == {date(2026, 8, 20)}  # and is still owed
+
+    conn.execute = execute  # type: ignore[method-assign]
+    await refresher._recompute(conn, _keys("s0"))  # type: ignore[arg-type]
+
+    assert refresher._untouched == set() and refresher._untouched_days == set()  # the commit settles it
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_previous_start_days_does_not_fail_the_recompute():
+    conn = _StartDays({})
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    async def failing(_conn, _ids, statement_timeout=None):
+        raise TimeoutError("statement timeout")
+
+    with patch.object(rollups, "_start_days", failing), patch.object(rollups.logger, "warning") as warning:
+        await refresher._recompute(conn, _keys("s0"))  # type: ignore[arg-type]
+
+    assert "not read" in warning.call_args_list[0].args[0]
+    # the key day of the session is kept and marked, as the day it may have left is unknown
+    assert _extra_days_marked(conn) == [[date(2026, 9, 1)]]
+    assert conn.executed[-3:] == [rollups._LOCK_CLAIMED_KEYS, rollups._RELEASE_KEYS, rollups._RESTAMP_KEYS]
+
+
+_PACKAGE_SRC = Path(rollups.__file__).parents[3]  # src/codemie: no module of the application writes it either
+
+
+def test_only_the_recompute_writes_started_at_of_session_dims():
+    # The recompute reads the previous start day without a row lock: that is only sound while nothing else moves a
+    # session's `started_at` (it runs under the `rollup-refresher` advisory lock). Pin the rule on the SQL objects of the
+    # ingest binding and on every module of the application: no other statement sets it.
+    from codemie.repository.cli_analytics.postgres import session_binding
+
+    assert "started_at" not in session_binding._BINDING_COLUMNS
+    for statement in (session_binding._BIND_SQL, session_binding._TOUCH_BOUND_SQL):
+        assert "started_at" not in statement
+    setter = re.compile(r"UPDATE\s+session_dims\b[^;]{0,600}?\bSET\b[^;]{0,600}?\bstarted_at\s*=", re.S | re.I)
+    insert = re.compile(r"INSERT\s+INTO\s+session_dims\b[^;]{0,300}?\bstarted_at\b", re.S | re.I)
+    own = {rollups.__file__}
+    writers = [
+        str(path.relative_to(_PACKAGE_SRC))
+        for path in sorted(_PACKAGE_SRC.rglob("*.py"))
+        if str(path) not in own
+        and "migrations" not in path.parts  # a revision rewrites history once, before the recompute runs on it
+        and (setter.search(text := path.read_text(encoding="utf-8")) or insert.search(text))
+    ]
+    assert (
+        not writers
+    ), f"{writers} write session_dims.started_at: the recompute's no-lock read of it is no longer sound"
+    # rollups.py itself, as it runs: of its SQL constants, only statements `_recompute` runs (`RECOMPUTE`) may set it.
+    statements = [
+        (name, sql)
+        for name, value in vars(rollups).items()
+        for sql in (value if isinstance(value, list | tuple) else [value])
+        if isinstance(sql, str)
+    ]
+    own_writers = [name for name, sql in statements if setter.search(sql) or insert.search(sql)]
+    assert own_writers, "rollups.py writes started_at nowhere: the pattern no longer matches the recompute's upsert"
+    stray = [
+        name for name, sql in statements if (setter.search(sql) or insert.search(sql)) and sql not in rollups.RECOMPUTE
+    ]
+    assert not stray, f"rollups.py {stray} write session_dims.started_at outside the recompute's statements"
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_session_with_keys_on_several_days_marks_every_one_of_them():
+    conn = _StartDays({})  # the rewrite left the session out of `session_dims`
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+    keys = [*_keys("s0", day=date(2026, 9, 1)), *_keys("s0", day=date(2026, 9, 3))]
+
+    await refresher._touch_user_rollup_days(conn, keys, 5.0, {"s0": None})  # type: ignore[arg-type]
+
+    assert _extra_days_marked(conn) == [[date(2026, 9, 1), date(2026, 9, 3)]]
+    # the mark runs under the refresh's raised statement_timeout: it takes the budget, not the pool's command timeout
+    assert conn.timeouts[dirty.TOUCH_USER_ROLLUP_DAYS] == 5.0
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_row_is_gone_marks_its_previous_start_day_or_else_the_key_day():
+    conn = _StartDays({})  # the rewrite left neither session in `session_dims`
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    await refresher._touch_user_rollup_days(  # type: ignore[arg-type]
+        conn, _keys("s0", "s1"), 5.0, {"s0": date(2026, 8, 30), "s1": None}
+    )
+
+    assert _extra_days_marked(conn) == [[date(2026, 8, 30), date(2026, 9, 1)]]  # s0's own day, s1's key day
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_keeps_its_start_day_or_had_none_marks_no_extra_day():
+    conn = _StartDays({"s0": date(2026, 8, 30), "s1": date(2026, 9, 2)})
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    await refresher._touch_user_rollup_days(  # type: ignore[arg-type]
+        conn, _keys("s0", "s1"), 5.0, {"s0": date(2026, 8, 30), "s1": None}
+    )
+
+    assert _extra_days_marked(conn) == [[]]
+
+
+@pytest.mark.asyncio
+async def test_a_recompute_that_moves_a_session_s_start_marks_the_day_it_left():
+    # The success path: the row is still there, with another start day than before the rewrite.
+    conn = _StartDays({"s0": date(2026, 8, 30)}, after={"s0": date(2026, 9, 2)})
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    await refresher._recompute(conn, _keys("s0"))  # type: ignore[arg-type]
+
+    assert _extra_days_marked(conn) == [[date(2026, 8, 30)]]
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_never_had_a_row_marks_no_key_day():
+    # Session attributes only: no `session_dims` row before the rewrite or after it. It had no start day to leave.
+    conn = _StartDays({})
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    await refresher._recompute(conn, _keys("s0"))  # type: ignore[arg-type]
+
+    assert _extra_days_marked(conn) == [[]]
+
+
+@pytest.mark.asyncio
+async def test_the_start_day_reads_pass_the_refresh_timeout_to_the_statement():
+    conn = _StartDays({"s0": date(2026, 9, 2)})
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    await refresher._recompute(conn, _keys("s0"))  # type: ignore[arg-type]
+
+    assert conn.timeouts[rollups._START_DAYS] is not None  # not the pool's command timeout
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_row_has_no_start_marks_no_key_day():
+    # Its row is there, with no start before or after the rewrite: it had no start day to leave, unlike a session whose
+    # row is gone, so its key days are not marked on every recompute.
+    conn = _StartDays({"s1": None})
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    await refresher._touch_user_rollup_days(conn, _keys("s1"), 5.0, {"s1": None})  # type: ignore[arg-type]
+
+    assert _extra_days_marked(conn) == [[]]
+
+
+def test_the_start_day_read_tells_a_row_with_no_start_from_a_row_that_is_gone():
+    assert "started_at IS NOT NULL" not in rollups._START_DAYS  # a row with no start is read, with a NULL day
+
+
+@pytest.mark.asyncio
+async def test_the_previous_start_days_are_read_before_the_rewrite():
+    # Read after the rewrite, the day a session left would be the day it has now, and would not be marked.
+    conn = _StartDays({"s0": date(2026, 9, 2)})
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    await refresher._recompute(conn, _keys("s0"))  # type: ignore[arg-type]
+
+    first_rewrite = min(conn.order.index(s) for s in rollups.RECOMPUTE if s in conn.order)
+    assert conn.order.index("start_days") < first_rewrite
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mark_keeps_the_previous_start_days_for_the_next_one():
+    conn = _StartDays({"s0": date(2026, 9, 2), "s9": date(2026, 9, 3)}, refuse=True)  # s0 moved from 08-30
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    with patch.object(rollups.logger, "warning"):
+        await refresher._touch_user_rollup_days(conn, _keys("s0"), 5.0, {"s0": date(2026, 8, 30)})  # type: ignore[arg-type]
+    conn.refuse = False
+    await refresher._touch_user_rollup_days(conn, _keys("s9"), 5.0, {"s9": date(2026, 9, 3)})  # type: ignore[arg-type]
+
+    assert _extra_days_marked(conn) == [[date(2026, 8, 30)]]  # the day s0 left, marked with the next batch
+    assert refresher._untouched_days == {date(2026, 8, 30)}  # still owed: it is settled when the batch commits
+    refresher._commit_marks()
+    assert refresher._untouched_days == set()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mark_keeps_the_key_day_of_a_session_with_no_previous_start_day():
+    # The fallback the spec allows after a failure (Req 3, AC8): with no previous start day read, the day the session
+    # may have left is unknown, so its key day is kept for the next mark.
+    conn = _StartDays({}, refuse=True)
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+
+    with patch.object(rollups.logger, "warning"):
+        await refresher._touch_user_rollup_days(conn, _keys("s0"), 5.0, {"s0": None})  # type: ignore[arg-type]
+
+    assert refresher._untouched_days == {date(2026, 9, 1)}
+    assert refresher._untouched == {"s0"}
+
+
+@pytest.mark.asyncio
+async def test_a_failed_mark_over_the_cap_keeps_the_newest_previous_days():
+    conn = _StartDays({}, refuse=True)
+    refresher = RollupRefresher(Engine(conn), batch_size=100)  # type: ignore[arg-type]
+    previous = {f"s{n}": date(2026, 8, 20 + n) for n in range(5)}
+
+    with patch.object(rollups.logger, "warning"), patch.object(rollups, "_MAX_UNTOUCHED", 2):
+        await refresher._touch_user_rollup_days(conn, _keys(*previous), 5.0, previous)  # type: ignore[arg-type]
+
+    assert refresher._untouched_days == {date(2026, 8, 23), date(2026, 8, 24)}
+
+
+@pytest.mark.asyncio
+async def test_the_previous_start_days_are_read_without_a_row_lock():
+    conn = _StartDays({})
+    conn.queued = 2
+
+    await RollupRefresher(Engine(conn), batch_size=100).refresh_batch(conn)  # type: ignore[arg-type]
+
+    assert rollups._START_DAYS in conn.timeouts  # the read before the rewrite
+    assert "FOR UPDATE" not in rollups._START_DAYS  # ingest's touch of a bound session must not wait for a recompute
+
+
+@pytest.mark.asyncio
+async def test_the_day_mark_counts_the_extra_days_as_start_days_in_order_without_a_database():
+    # The live tests run the statement; here, that the extra days are its second parameter, taken as start days with
+    # the sessions' current ones, de-duplicated and sorted (two transactions then lock the day rows the same way).
+    sql = dirty.TOUCH_USER_ROLLUP_DAYS
+    assert "session_id = ANY($1::text[])" in sql and "SELECT unnest($2::date[])" in sql and "UNION" in sql
+    assert sql.index("ORDER BY x.day") < sql.index("ON CONFLICT (start_day) DO UPDATE SET touched")
+    conn = MagicMock()
+    conn.execute = AsyncMock()
+
+    await dirty.touch_user_rollup_days(conn, ["s1", "s0", "s1"], [date(2026, 9, 3), date(2026, 9, 1), date(2026, 9, 3)])
+
+    assert conn.execute.await_args.args == (sql, ["s0", "s1"], [date(2026, 9, 1), date(2026, 9, 3)])

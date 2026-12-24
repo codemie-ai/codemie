@@ -323,7 +323,9 @@ def rollup_key(f: LocalAnalyticsFilter, endpoint: str = "users-rollup", *extra: 
 def rollup_max_age_s() -> float:
     """How long ago the job may last have confirmed today's row before a request stops trusting it: a rebuild is held
     for MIN_REBUILD_S and takes a while."""
-    return max(300.0, 3.0 * config.CLI_ANALYTICS_USER_ROLLUP_MIN_REBUILD_S + 120.0)
+    from codemie.repository.cli_analytics.postgres.settings import user_rollup_max_age_s
+
+    return user_rollup_max_age_s(config.CLI_ANALYTICS_USER_ROLLUP_MIN_REBUILD_S)
 
 
 def reset_dashboard_cache() -> None:

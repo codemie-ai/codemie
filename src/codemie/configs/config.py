@@ -447,6 +447,12 @@ class Config(BaseSettings):
     CLI_ANALYTICS_USER_ROLLUP_RUN_S: float = Field(default=25.0, gt=0)
     # A day whose sessions changed is rebuilt at most this often (a past day, ten times as rarely).
     CLI_ANALYTICS_USER_ROLLUP_MIN_REBUILD_S: int = Field(default=120, ge=0)
+    # Seconds between the checks that the rollup of the last 30 days equals the live statements (a mismatch seen on two
+    # consecutive runs is warned about and counted; the check writes nothing). Default 4 hours. 0 turns the check off.
+    CLI_ANALYTICS_USER_ROLLUP_PARITY_S: int = Field(default=14400, ge=0)
+    # Seconds one parity check may hold the one job slot, the wait for it included. Under the 30 s other jobs wait for
+    # the slot, as the rollup job's run (CLI_ANALYTICS_USER_ROLLUP_RUN_S) is; held below half the freshness max age.
+    CLI_ANALYTICS_USER_ROLLUP_PARITY_TIMEOUT_S: float = Field(default=25.0, gt=0)
     # Seconds between refreshes of the rollup answer for the last 7 and 30 days in memory (only while the rollup is in
     # use); 0 turns the warm-up off.
     CLI_ANALYTICS_USER_ROLLUP_WARM_S: int = Field(default=60, ge=0)

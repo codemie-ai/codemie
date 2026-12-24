@@ -20,6 +20,8 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from datetime import UTC, datetime, timedelta
+
 from apscheduler.triggers.interval import IntervalTrigger
 
 from codemie.configs.customer_config import CustomerConfig
@@ -64,6 +66,22 @@ def test_each_job_runs_at_its_interval_one_at_a_time_and_late_rather_than_skippe
         # APScheduler drops a run whose start is more than 1 s late by default.
         assert calls[job_id].get("misfire_grace_time", "default") is None
     scheduler.start.assert_called_once()
+
+
+def test_a_job_that_names_its_first_run_starts_then_and_the_others_one_interval_after_the_start():
+    scheduler = MagicMock(running=False)
+    soon = ScheduledJob("soon", 14400, AsyncMock(), first_run_s=600)
+    later = ScheduledJob("later", 3600, AsyncMock())
+    before = datetime.now(UTC)
+
+    CliAnalyticsJobsScheduler(scheduler, _runtime(soon, later)).start()
+
+    calls = {c.kwargs["id"]: c.kwargs for c in scheduler.add_job.call_args_list}
+    first = calls["soon"]["next_run_time"]
+    assert before + timedelta(seconds=600) <= first <= datetime.now(UTC) + timedelta(seconds=600)
+    assert calls["soon"]["trigger"].interval.total_seconds() == 14400  # then every interval
+    # `next_run_time=None` would pause the job: a job without a first run does not pass the argument at all.
+    assert "next_run_time" not in calls["later"]
 
 
 @pytest.mark.asyncio
@@ -160,6 +178,8 @@ async def test_a_storage_with_a_runtime_is_started_and_scheduled() -> None:
     assert [c.kwargs["id"] for c in added] == ["refresh", "cli_analytics_user_rollup_warm"]
     # The refresher gets the delivery-framework classifier before anything can run it.
     runtime.set_classifier.assert_called_once_with(classify_delivery_framework)
+    # The repository never imports the service: the parity job's reporter is handed in here.
+    runtime.set_parity_reporter.assert_called_once_with(cli_analytics_jobs.report_user_rollup_parity)
     # The rates version reaches the runtime and the reader as one shared callable.
     (version_source,) = runtime.set_rates.call_args.args
     storage.reader.set_rates.assert_called_once_with(version_source)
@@ -170,6 +190,16 @@ async def test_a_storage_with_a_runtime_is_started_and_scheduled() -> None:
     assert isinstance(rates.__self__, SideModelRates) and rates.__func__ is SideModelRates.rates
     assert catch_up.__self__ is rates.__self__ and catch_up.__func__ is SideModelRates.catch_up
     assert [c[0] for c in order.mock_calls] == ["set_classifier", "set_rates", "add_job", "add_job", "runtime_start"]
+
+
+@pytest.mark.asyncio
+async def test_the_parity_reporter_sends_one_count_metric_named_by_the_label():
+    with patch.object(cli_analytics_jobs.BaseMonitoringService, "send_count_metric") as send:
+        cli_analytics_jobs.report_user_rollup_parity("rollup_mismatch", ("sessions", "cost"))
+
+    send.assert_called_once()
+    assert send.call_args.kwargs["name"] == "cli_analytics_user_rollup_parity"
+    assert send.call_args.kwargs["attributes"] == {"label": "rollup_mismatch", "keys": "sessions,cost"}
 
 
 @pytest.mark.asyncio

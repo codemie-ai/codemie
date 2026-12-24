@@ -18,7 +18,8 @@ who may read it, and which days the job rebuilds (EPMCDME-17051). No database.""
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from unittest.mock import AsyncMock, MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -32,8 +33,10 @@ from codemie.repository.cli_analytics.ports import (
     G_USER_PERSONAL,
     G_USER_ROUTE,
 )
+from codemie.repository.cli_analytics.postgres import reader as reader_module
 from codemie.repository.cli_analytics.postgres import user_rollup as ur
-from codemie.repository.cli_analytics.scope import ViewerScope
+from codemie.repository.cli_analytics.postgres.reader import PostgresCliAnalyticsReader
+from codemie.repository.cli_analytics.scope import ViewerScope, sql_project_origin, sql_subscription_type
 
 NOW = datetime(2026, 11, 11, 12, 0, 30, tzinfo=timezone.utc)
 MIDNIGHT = datetime(2026, 10, 12, tzinfo=timezone.utc)
@@ -845,7 +848,10 @@ async def test_write_day_replaces_every_table_of_the_day_and_records_its_shape()
     deleted = [sql for sql, _ in conn.executed if sql.startswith("DELETE")]
     assert {sql.split()[2] for sql in deleted} == set(ur._DAY_TABLES)
     upsert = next(args for sql, args in conn.executed if sql == ur._UPSERT_STATE)
-    assert ur.ROLLUP_SHAPE == ur.SHAPE_TOOLS >= ur.SHAPE_RANKING >= ur.SHAPE_EFFICIENCY and ur.ROLLUP_SHAPE in upsert
+    assert (
+        ur.ROLLUP_SHAPE == ur.SHAPE_PARITY >= ur.SHAPE_TOOLS >= ur.SHAPE_RANKING >= ur.SHAPE_EFFICIENCY
+        and ur.ROLLUP_SHAPE in upsert
+    )
 
 
 def _migration_tables():
@@ -1194,9 +1200,12 @@ async def serve(conn, overview=False, models=False):
         (2, True, False),
         (3, False, False),
         (3, True, False),
-        (4, False, True),
-        (4, True, True),
-        (5, True, True),
+        (4, False, False),
+        (4, True, False),
+        (8, True, False),
+        (9, False, True),
+        (9, True, True),
+        (10, True, True),
     ],
     ids=[
         "old-users",
@@ -1204,14 +1213,17 @@ async def serve(conn, overview=False, models=False):
         "cost-overview",
         "spend-only-model-rows-users-3",
         "spend-only-overview",
-        "full-users",
-        "full-overview",
+        "full-users-shape-4",
+        "full-overview-shape-4",
+        "shape-8",
+        "parity-users",
+        "parity-overview",
         "newer",
     ],
 )
 async def test_a_reader_needs_only_the_shape_that_holds_what_it_reads(shape, overview, served):
-    # Below shape 4 a day's stored money leaves the Personal-paid sessions out (EPMCDME-17260), so every reader needs
-    # shape 4: /users and /cost for the model rows, the Overview for its rows; a day of a newer shape holds as much.
+    # Below shape 4 a day's stored money leaves the Personal-paid sessions out (EPMCDME-17260); below shape 9 a day was
+    # not built by the live session rules (EPMCDME-17300), so every reader needs shape 9; a newer shape holds as much.
     result = await serve(ServeConn(day_states(shape)), overview=overview)
 
     assert (result is not None) is served
@@ -1232,7 +1244,7 @@ async def test_the_overview_of_the_live_gap_sessions_is_added_to_the_rollup_rows
     monkeypatch.setattr(ur, "gather_overview", fake_overview)
     monkeypatch.setattr(ur, "_on_held", _noop)
 
-    cohort = await serve(ServeConn(day_states(ur.SHAPE_OVERVIEW), resumed=["s1", "s2"]), overview=True)
+    cohort = await serve(ServeConn(day_states(ur.ROLLUP_SHAPE), resumed=["s1", "s2"]), overview=True)
 
     assert seen["session_ids"] == ["s1", "s2"]  # only the sessions that started earlier and are active in the window
     assert cohort.users["live@x"].session_count == 2 and cohort.overview.sessions == 2  # counted with the rollup's
@@ -1251,7 +1263,7 @@ async def test_the_overview_statements_do_not_run_for_the_live_gap_sessions_of_u
     monkeypatch.setattr(ur, "gather_overview", fake_overview)
     monkeypatch.setattr(ur, "_on_held", _noop)
 
-    cohort = await serve(ServeConn(day_states(ur.SHAPE_COST), resumed=["s1"]))
+    cohort = await serve(ServeConn(day_states(ur.ROLLUP_SHAPE), resumed=["s1"]))
 
     assert cohort.users["live@x"].session_count == 1 and cohort.overview.turns == 0
 
@@ -1264,6 +1276,26 @@ async def test_a_day_of_a_newer_shape_is_neither_rebuilt_nor_left_unconfirmed(mo
     _, built = await run_refresh(monkeypatch, conn)
 
     assert built == []  # a newer pod's days are not built down to this pod's shape
+
+
+@pytest.mark.asyncio
+async def test_a_day_stored_at_shape_eight_is_rebuilt_for_the_session_parity_shape(monkeypatch):
+    assert ur.SHAPE_PARITY == 9 and ur.ROLLUP_SHAPE == 9
+    conn = FakeConn({d: signature() for d in DAYS}, {d: state(d, shape=8) for d in DAYS})
+
+    _, built = await run_refresh(monkeypatch, conn)
+
+    assert sorted(built) == sorted(DAYS)
+
+
+@pytest.mark.asyncio
+async def test_a_day_at_the_parity_shape_or_higher_is_kept(monkeypatch):
+    for shape in (9, 10):
+        conn = FakeConn({d: signature() for d in DAYS}, {d: state(d, shape=shape) for d in DAYS})
+
+        _, built = await run_refresh(monkeypatch, conn)
+
+        assert built == []
 
 
 def _ranking_agg() -> "ur.RankingAgg":
@@ -1395,7 +1427,7 @@ async def test_every_rollup_reader_refuses_the_live_merge_where_it_is_not_allowe
     monkeypatch.setattr(ur, "gather_cohort", fake_cohort)
     monkeypatch.setattr(ur, "gather_overview", fake_overview)
     monkeypatch.setattr(ur, "_on_held", _noop)
-    shape = ur.SHAPE_OVERVIEW if kwargs.get("overview") else ur.SHAPE_COST
+    shape = ur.ROLLUP_SHAPE
 
     token = request_stats.live_merge_allowed.set(False)
     try:
@@ -1510,7 +1542,7 @@ async def test_write_day_stores_the_tools_invocations_and_models_of_every_class_
 
 def test_a_day_build_replaces_the_tools_tables_too_and_the_job_builds_shape_eight():
     assert {"user_day_tools_rollup", "user_day_tools_models"} <= set(ur._DAY_TABLES)
-    assert ur.SHAPE_TOOLS == 8 and ur.ROLLUP_SHAPE == 8
+    assert ur.SHAPE_TOOLS == 8 and ur.ROLLUP_SHAPE >= 8
 
 
 def test_the_tools_inserts_follow_the_columns_of_the_migration():
@@ -1606,7 +1638,7 @@ def test_the_window_statements_sum_the_days_by_name_for_the_classes_asked_for():
 @pytest.mark.asyncio
 async def test_the_tools_read_sums_the_rows_of_the_window_into_the_cohort():
     conn = ToolsServeConn(
-        day_states(ur.SHAPE_TOOLS),
+        day_states(ur.ROLLUP_SHAPE),
         tools=[
             {"kind": "tool", "name": "Read", "calls": 5, "successes": 4},
             {"kind": "skill", "name": "brainstorming", "calls": 3, "successes": 0},
@@ -1622,8 +1654,8 @@ async def test_the_tools_read_sums_the_rows_of_the_window_into_the_cohort():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("shape", "served"), [(6, False), (7, False), (8, True), (9, True)])
-async def test_a_day_below_shape_eight_refuses_a_tools_read(shape, served):
+@pytest.mark.parametrize(("shape", "served"), [(6, False), (7, False), (8, False), (9, True)])
+async def test_a_day_below_the_parity_shape_refuses_a_tools_read(shape, served):
     result = await serve_tools_cohort(ToolsServeConn(day_states(shape)))
 
     assert (result is not None) is served
@@ -1640,7 +1672,7 @@ async def test_the_tools_of_the_resumed_sessions_are_merged_live_into_the_rollup
     monkeypatch.setattr(ur, "gather_tools", fake_tools)
     monkeypatch.setattr(ur, "_on_held", _noop)
     conn = ToolsServeConn(
-        day_states(ur.SHAPE_TOOLS),
+        day_states(ur.ROLLUP_SHAPE),
         resumed=["s1", "s2"],
         tools=[{"kind": "tool", "name": "Read", "calls": 5, "successes": 4}],
         models=[{"model": "model-a", "sessions": 2, "total_tokens": 900}],
@@ -1663,7 +1695,7 @@ async def test_a_tools_read_where_the_live_merge_is_not_allowed_leaves_the_light
         raise AssertionError("the live statements ran in the light lane")
 
     monkeypatch.setattr(ur, "gather_tools", fake_tools)
-    conn = ToolsServeConn(day_states(ur.SHAPE_TOOLS), resumed=["s1"])
+    conn = ToolsServeConn(day_states(ur.ROLLUP_SHAPE), resumed=["s1"])
     token = request_stats.live_merge_allowed.set(False)
     try:
         with pytest.raises(LiveMergeNeeded):
@@ -1732,7 +1764,206 @@ def test_assemble_tools_gives_the_models_in_a_fixed_order():
 @pytest.mark.asyncio
 async def test_a_tools_read_with_more_resumed_sessions_than_the_limit_is_refused(monkeypatch):
     monkeypatch.setattr(ur, "MAX_RESUMED", 1)
-    conn = ToolsServeConn(day_states(ur.SHAPE_TOOLS), resumed=["s1", "s2"])
+    conn = ToolsServeConn(day_states(ur.ROLLUP_SHAPE), resumed=["s1", "s2"])
 
     assert await serve_tools_cohort(conn) is None  # too many to add live: the live statements answer
     assert conn.read == []  # refused before the day tables were read
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"overview": True},
+        {"ranking": True},
+        {"efficiency": True},
+        {"tools": True},
+    ],
+)
+def test_every_reader_asks_for_the_session_parity_shape(kwargs):
+    flags = {"overview": False, "ranking": False, "efficiency": False, **kwargs}
+    assert ur._min_shape(**flags) >= ur.SHAPE_PARITY == 9
+
+
+@pytest.mark.asyncio
+async def test_a_day_stored_at_shape_eight_is_not_served_until_rebuilt():
+    conn = ServeConn(day_states(8))
+    assert await serve(conn) is None
+
+
+# The build guards, without a database: the live tests in `test_live_user_rollup.py` run them on real data, but skip
+# unless TEST_LOCAL_PG_URL is set, so a guard removed or reordered must also fail here (EPMCDME-17300).
+
+
+@pytest.mark.asyncio
+async def test_build_day_runs_its_three_guards_on_every_class_pair_in_order():
+    conn = MagicMock()
+    conn.fetchval = AsyncMock(return_value=0)
+    conn.fetch = AsyncMock(
+        return_value=[
+            {"sub_class": "codemie", "origin_class": "profile"},
+            {"sub_class": "corporate", "origin_class": "profile"},
+        ]
+    )
+    conn.execute = AsyncMock()
+    calls: list[tuple] = []
+
+    async def materialize(self, f, cohort=None):
+        calls.append(("materialize", cohort, tuple(f.subscription_types)))
+        self._sel_temp = ("request_sel_t", None, None)
+
+    seen_sets: list[int] = []
+    pairs: list[tuple[str, str]] = []
+    remembers: list[bool] = []
+
+    def guard(name):
+        async def record(*args, **kwargs):
+            calls.append((name,))
+            if name == "pair":
+                pairs.append(args[3])
+            if name == "seen":
+                seen_sets.append(id(args[3]))
+                remembers.append(kwargs["remember"])
+
+        return record
+
+    reader = PostgresCliAnalyticsReader(MagicMock())
+    reader.set_rates(lambda: "v1")
+    with (
+        patch.object(PostgresCliAnalyticsReader, "materialize_sel", materialize),
+        patch.object(ur, "_drop_sessions_outside_day", guard("outside")),
+        patch.object(ur, "_keep_sessions_of_pair", guard("pair")),
+        patch.object(ur, "_drop_sessions_seen", guard("seen")),
+        patch.object(ur, "gather_cohort", AsyncMock(return_value=SimpleNamespace(users={}))),
+        patch.object(ur, "write_day", AsyncMock()),
+    ):
+        await ur.build_day(reader, conn, date(2026, 10, 12), lambda m: m, "v1", ur._NO_SESSIONS)
+
+    assert calls == [
+        ("materialize", "started", ("codemie",)),
+        ("outside",),
+        ("pair",),
+        ("seen",),
+        ("materialize", "started", ("corporate",)),
+        ("outside",),
+        ("pair",),
+        ("seen",),
+    ]
+    assert pairs == [("codemie", "profile"), ("corporate", "profile")]  # each pair's own class
+    assert len(set(seen_sets)) == 1  # one set of seen sessions shared across the day's pairs
+    assert remembers == [True, False]  # no pair follows the last one, so its sessions are not read back
+
+
+@pytest.mark.asyncio
+async def test_the_seen_guard_drops_what_an_earlier_pair_holds_and_remembers_this_pairs_sessions():
+    scoped = SimpleNamespace(_sel_temp=("request_sel_t", None, None))
+    conn = MagicMock()
+    conn.fetch = AsyncMock(side_effect=[[{"session_id": "a"}], [{"session_id": "b"}]])
+    seen = {"a"}
+
+    with patch.object(ur.logger, "warning") as warning:
+        await ur._drop_sessions_seen(scoped, conn, date(2026, 10, 12), seen)  # type: ignore[arg-type]
+
+    delete = conn.fetch.await_args_list[0].args
+    assert delete[0].startswith("DELETE FROM request_sel_t") and delete[1] == ["a"]
+    assert seen == {"a", "b"}  # this pair's sessions, for the next pair
+    assert "repeated session" in warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_the_seen_guard_of_the_last_pair_drops_repeats_but_reads_back_nothing():
+    scoped = SimpleNamespace(_sel_temp=("request_sel_t", None, None))
+    conn = MagicMock()
+    conn.fetch = AsyncMock(return_value=[])
+    seen = {"a"}
+
+    await ur._drop_sessions_seen(scoped, conn, date(2026, 10, 12), seen, remember=False)  # type: ignore[arg-type]
+
+    assert [c.args[0].split()[0] for c in conn.fetch.await_args_list] == ["DELETE"]  # no SELECT of its sessions
+    assert seen == {"a"}
+
+
+@pytest.mark.asyncio
+async def test_the_out_of_day_guard_deletes_sessions_outside_the_day_and_warns():
+    scoped = SimpleNamespace(_sel_temp=("request_sel_t", None, None))
+    conn = MagicMock()
+    conn.fetchval = AsyncMock(return_value=1)
+
+    with patch.object(ur.logger, "warning") as warning:
+        await ur._drop_sessions_outside_day(scoped, conn, date(2026, 10, 12))  # type: ignore[arg-type]
+
+    sql, start, end = conn.fetchval.await_args.args
+    assert "DELETE FROM request_sel_t WHERE started_at < $1 OR started_at >= $2" in sql
+    assert (start, end) == (MIDNIGHT, MIDNIGHT + timedelta(days=1))
+    assert "outside start day" in warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_the_pair_guard_deletes_sessions_whose_class_now_is_another_pair_and_warns():
+    scoped = SimpleNamespace(_sel_temp=("request_sel_t", None, None))
+    conn = MagicMock()
+    conn.fetch = AsyncMock(return_value=[{"session_id": "moved"}])
+
+    with patch.object(ur.logger, "warning") as warning:
+        await ur._keep_sessions_of_pair(scoped, conn, date(2026, 10, 12), ("codemie", "profile"))  # type: ignore[arg-type]
+
+    sql, *pair = conn.fetch.await_args.args
+    assert sql.lstrip().startswith("DELETE FROM request_sel_t s USING session_dims d") and pair == [
+        "codemie",
+        "profile",
+    ]
+    flat = " ".join(sql.split())
+    assert "WHERE d.session_id = s.session_id" in flat
+    classes = " ".join(
+        f"ROW({sql_subscription_type('d.subscription_type')}, {sql_project_origin('d.project_origin')})".split()
+    )
+    assert f"{classes} IS DISTINCT FROM ROW($1::text, $2::text)" in flat  # both classes, in this order
+    assert flat.endswith("RETURNING s.session_id")
+    assert "reclassified" in warning.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_the_started_cohort_selects_the_start_day_arms_bounded_at_both_ends():
+    # Without a database: the day build's `cohort="started"` builds the start-day form of the admission arms and keeps
+    # the sessions that started inside the window (up to `end_dt` + 1 ms); an unfiltered selection is the live one.
+    async def created(cohort):
+        conn = MagicMock()
+        conn.execute = AsyncMock()
+        scoped = PostgresCliAnalyticsReader(reader_module._ConnectionPair(None, [conn]))
+        await scoped.materialize_sel(window(MIDNIGHT, MIDNIGHT + timedelta(days=1, milliseconds=-1)), cohort=cohort)
+        return next(c.args[0] for c in conn.execute.await_args_list if c.args[0].startswith("CREATE TEMP TABLE"))
+
+    started, live = await created("started"), await created(None)
+
+    # The bound itself, not the helper's output: activity on or after the session's own start day, with no last day.
+    own_day = "ax.day >= (d.started_at AT TIME ZONE 'UTC')::date"
+    assert own_day in started and own_day not in live
+    # in both started arms that read a resumed session (the underived one and the derived resumed one), not only one
+    assert started.count(own_day) == 2 * reader_module._active_on_or_after_start("d").count(own_day)
+    assert own_day + " AND ax.day <=" not in started
+    cohort = started.split("FROM sel WHERE ", 1)[1]  # the cohort's own condition, after the selection
+    assert cohort.startswith("started_at >= ") and "started_at < " in cohort and "+ interval '1 millisecond'" in cohort
+    assert live.rstrip().endswith("FROM sel")  # the live selection keeps every session it admits
+
+
+def _day_state(day: date, **changes) -> dict:
+    state = {"start_day": day, "touched": 3, "built_touched": 3}
+    state.update({name: Decimal(1) for name in ur._SIGNATURE_FIELDS})
+    state.update(changes)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_pending_days_lists_a_touched_day_and_a_day_whose_sessions_changed():
+    built, touched, changed = date(2026, 10, 10), date(2026, 10, 11), date(2026, 10, 12)
+    signature = {name: Decimal(1) for name in ur._SIGNATURE_FIELDS}
+    conn = MagicMock()
+    conn.fetch = AsyncMock(return_value=[_day_state(built), _day_state(touched, touched=4), _day_state(changed)])
+
+    async def signatures(_conn, first, last):
+        return {built: signature, touched: signature, changed: {**signature, "last_sum": Decimal(2)}}
+
+    with patch.object(ur, "day_signatures", signatures):
+        pending = await ur.pending_days(conn, built, changed)
+
+    assert pending == [touched, changed]  # the built day is current

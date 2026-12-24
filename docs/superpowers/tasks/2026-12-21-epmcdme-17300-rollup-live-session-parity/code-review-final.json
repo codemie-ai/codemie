@@ -1,0 +1,497 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the check round: CR-001..009 resolved, high confidence, live Sessions/Efficiency unchanged."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all after seeing every finding: CR-001..009 fix-now."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the check round: CR-001..009 resolved, high confidence, live Sessions/Efficiency unchanged."
+    }
+  ],
+  "reviewed_head": "4210c269439052c1a675ac31ba3e7bbce7003fc6",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 5 prior blocking findings are resolved on kind-appropriate proof: CR-001..003 by source and new tests, CR-004 and CR-005 by the user's mapped decisions, which the source implements. The 4 advisory findings are also resolved. The start_day flag is set only by materialize_sel's started cohort, so live Sessions and Efficiency are unchanged. Live-Postgres tests were not run; Stage 7 owns that.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "migration",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/cli_analytics/postgres/rollups.py",
+      "line": 2692,
+      "title": "No test for removed-session start-day fallback",
+      "problem": "The key_days fallback and the `was != now` guard in _touch_user_rollup_days are exercised by no test: the new tests only move started_at forward and use an unchanged-start control, and no mutation deletes the session_dims row. The live-Postgres tests also skip without TEST_LOCAL_PG_URL.",
+      "impact": "Dropping or inverting the fallback would leave a removed session counted in its old day row until the day is touched for another reason, and every existing test would still pass.",
+      "recommendation": "Add a live or FakeConn test where the RECOMPUTE statements delete the session_dims row, asserting the key day's touched count rises by 1, and that a session with no prior start day marks nothing extra.",
+      "status": "resolved",
+      "check_notes": "test_rollups.py adds tests for the gone-row fallback (previous day, else key day) and for no extra day when the start day is unchanged",
+      "fix": {
+        "change": "tests for the removed-session key-day fallback and the no-extra-day cases",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_rollups.py::test_a_session_whose_row_is_gone_marks_its_previous_start_day_or_else_the_key_day"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/cli_analytics/postgres/rollups.py",
+      "line": 2698,
+      "title": "Failed day-mark loses previous start days",
+      "problem": "When the savepoint in _touch_user_rollup_days fails (lock wait or timeout), only session ids are kept in self._untouched; the `extra` previous start days are dropped. The retry in _recompute also captures previous_days only for the current key_sessions, so carried-over sessions have no previous-day capture.",
+      "impact": "The day a session moved from is never marked and its rollup row keeps the session, so it is counted in two start-day rows, which is the defect this ticket removes. Trigger: a lock wait or timeout on the mark while a session's start moved.",
+      "recommendation": "Keep the previous start days across a failure (for example self._untouched_days |= extra) and pass them to touch_user_rollup_days on the next call; capture previous days for carried-over sessions too.",
+      "status": "resolved",
+      "check_notes": "rollups.py keeps _untouched_days on failure and merges them into the next mark; test covers a failed then a successful mark",
+      "fix": {
+        "change": "failed day mark keeps the previous start days (_untouched_days) and passes them to the next mark",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_rollups.py::test_a_failed_mark_keeps_the_previous_start_days_for_the_next_one"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/cli_analytics/postgres/rollups.py",
+      "line": 2711,
+      "title": "Previous start day read before claim lock",
+      "problem": "previous_days is read via _start_days before _LOAD_KEYS and the RECOMPUTE statements, without a row lock. If ingest moves session_dims.started_at between that read and the rewrite, the recorded previous day is stale. Reachability against concurrent ingest was not confirmed.",
+      "impact": "The real moved-from day is not marked and stays stale; reachability unconfirmed, capped at major.",
+      "recommendation": "Read previous days under a row lock (SELECT ... FOR UPDATE) or after _LOCK_CLAIMED_KEYS.",
+      "status": "resolved",
+      "check_notes": "_start_days(lock=True) reads _START_DAYS_LOCKED, ORDER BY session_id FOR UPDATE, before the rewrite; test asserts the locked read",
+      "fix": {
+        "change": "previous start days read with SELECT ... ORDER BY session_id FOR UPDATE before the rewrite",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_rollups.py::test_the_previous_start_days_are_read_under_a_row_lock_in_session_order"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/repository/cli_analytics/postgres/user_rollup.py",
+      "line": 129,
+      "title": "Shape-8 days served although docs say not served",
+      "problem": "Req 4 says readers ask for the minimum shape through _min_shape, but _min_shape and the SHAPE_* reader minimums are unchanged (comment: no reader asks for it). A day stored at shape 8 is therefore served until the job rebuilds it, while the cli-analytics-storage guide and the module docstring say a day below shape 9 is not served. The parity code even labels this state rollup_shape_mixed.",
+      "impact": "During the post-deploy backfill the rollup can still serve double-counted days, and the docs describe behaviour the code does not have.",
+      "recommendation": "Decide intent: have readers require shape 9 via _min_shape (as Req 4 states), or correct the guide and docstring and record that shape-8 days are served during the rebuild.",
+      "status": "decided",
+      "check_notes": "Decision mapped: readers require shape 9. _min_shape now returns max(needed, SHAPE_PARITY=9); tests and docs updated to match",
+      "fix": {
+        "change": "_min_shape never returns below SHAPE_PARITY; tests and live test of shape-4 days updated",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_user_rollup.py::test_every_reader_asks_for_the_session_parity_shape"
+      },
+      "decision": {
+        "outcome": "readers require shape 9 via _min_shape; guide and docstring kept",
+        "rationale": "User decision: Req 4 states readers ask for the minimum shape through _min_shape, so shape-8 days are not served until rebuilt."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "tests/codemie/repository/cli_analytics/postgres/test_live_user_rollup_parity.py",
+      "title": "Known divergence pinned only by strict xfail",
+      "problem": "A session started on D with activity only on D+1 is missing from the rollup but counted live; test_a_session_started_on_a_day_with_activity_only_on_the_next_day_is_counted_alike is a strict xfail. The Invariants text claims the rollup equals the live rule.",
+      "impact": "The scheduled parity job will report rollup_mismatch persistently for such sessions in production, so it cannot tell this known gap from a new regression; the strict xfail turns into a hard failure when someone fixes it.",
+      "recommendation": "Decide whether to fix the undercount here, or exclude and document the case in the parity check and guide and track it in a separate ticket.",
+      "status": "decided",
+      "check_notes": "Decision mapped: fix in this change. Only materialize_sel(cohort=started) sets start_day. Arms 2 and 6 swap _active_in_window for activity on or after the session's own start day. The strict xfail is removed. Live paths default start_day=False, so Sessions and Efficiency are unchanged",
+      "fix": {
+        "change": "_admitted_arms(start_day=True): started+resumed arms (and the underived resumed branch) admit by activity on or after the session's own start day, used only by materialize_sel(cohort=started)",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_live_user_rollup_parity.py::test_a_session_started_on_a_day_with_activity_only_on_the_next_day_is_counted_alike"
+      },
+      "decision": {
+        "outcome": "fix the D/D+1 undercount in this change",
+        "rationale": "User decision: a session started on D with activity only on D+1 must be counted by the rollup as live counts it, knowingly overriding the spec non-goal on _admitted_arms; strict xfail turned into a passing test."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cli_analytics/postgres/runtime.py",
+      "line": 202,
+      "title": "Parity run nests job connections",
+      "problem": "check_user_rollup_parity holds a job-lane connection while rollup_overview acquires its own under job_scope. Whether job_scope reuses the held slot was not confirmed.",
+      "impact": "Reachability unconfirmed. With a single job slot each run would wait and time out, and the timeout is only logged at info, so the check would never report.",
+      "recommendation": "Run rollup_overview before acquiring conn, or confirm that job_scope reuses the held slot.",
+      "status": "resolved",
+      "check_notes": "engine.py: _holds_jobs_slot makes a nested job acquire take no second slot; the comment in runtime.py records this",
+      "fix": {
+        "change": "confirmed nested job acquire takes no second slot (_holds_jobs_slot); comment added",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cli_analytics/postgres/runtime.py",
+      "line": 207,
+      "title": "Non-timeout parity errors escape",
+      "problem": "Only TimeoutError is caught around compare_last_30_days; a DB error or a rate_of KeyError propagates to the scheduler wrapper.",
+      "impact": "The scheduler wrapper probably logs it; the trigger is an unexpected DB or rates error, and the run simply retries at the next interval.",
+      "recommendation": "Add `except Exception: logger.exception(...); return` so a read-only check never raises.",
+      "status": "resolved",
+      "check_notes": "runtime.py catches Exception around the comparison, logs it and returns; test added",
+      "fix": {
+        "change": "check_user_rollup_parity catches any Exception, logs and returns",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_runtime.py::test_any_error_of_the_comparison_ends_the_run_and_is_logged"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cli_analytics/postgres/user_rollup.py",
+      "line": 901,
+      "title": "One-millisecond gap at end of day cohort",
+      "problem": "_day_filter ends at start + 1 day - 1 ms and the started cohort is BETWEEN inclusive, so a session starting in the last millisecond (23:59:59.999000 to .999999) falls in neither day cohort.",
+      "impact": "Narrow trigger: a start within the last millisecond of a UTC day; the rollup would undercount that session against live.",
+      "recommendation": "Use a half-open upper bound in the started cohort, or end_dt = start + 1 day - 1 microsecond.",
+      "status": "resolved",
+      "check_notes": "The started cohort uses a half-open bound, < end + 1 ms (_STARTED_IN_DAY); test added",
+      "fix": {
+        "change": "start-day cohort uses started_at >= start AND < end + 1 ms (_STARTED_IN_DAY, start_day arms and cohort)",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_live_user_rollup_parity.py::test_a_session_started_in_the_last_millisecond_of_a_day_is_in_that_days_row"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/cli_analytics/postgres/user_rollup_parity.py",
+      "title": "Today's partial day can show as steady mismatch",
+      "problem": "compare_last_30_days reads the rollup, which can be up to max_age_s stale for today, then reads the live statements separately without a common snapshot or tolerance.",
+      "impact": "With continuous ingest, today's turns, tool calls and cost can differ on each run, so the two-run rule may not filter them out; reachability unconfirmed.",
+      "recommendation": "Read both sides from one snapshot or the same now, or compare only complete days.",
+      "status": "resolved",
+      "check_notes": "user_rollup_parity.py compares both sides without today's part; test added",
+      "fix": {
+        "change": "parity compares the 30-day window less today alone on both sides",
+        "test": "tests/codemie/repository/cli_analytics/postgres/test_user_rollup_parity.py::test_what_today_gained_since_the_rollup_row_was_read_is_not_a_mismatch"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Req 1: started cohort bounded at both ends",
+      "status": "pass",
+      "notes": "BETWEEN start AND end; test covers it"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 2: build_day drops sessions outside its day and warns",
+      "status": "pass",
+      "notes": "_drop_sessions_outside_day; test present"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 3: recompute marks current and previous start day",
+      "status": "pass",
+      "notes": "extra_days via touch_user_rollup_days; sort-keys test"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 3: removed activity rows mark the key day; no schema or signature change",
+      "status": "pass",
+      "notes": "key-day fallback present"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 3: backfill rewriting a membership input touches days",
+      "status": "pass",
+      "notes": "no backfill changed"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 4: ROLLUP_SHAPE 8 to 9; readers ask for min shape via _min_shape",
+      "status": "partial",
+      "notes": "_min_shape unchanged; shape-8 days still served; docs say not served"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: scheduled parity job, interval of hours, timeout below max age",
+      "status": "pass",
+      "notes": "default 14400s, 60s timeout"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: eligible window, rollup read through serve function",
+      "status": "pass",
+      "notes": "eligible check and rollup_overview"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: skip when rollup refused or ineligible",
+      "status": "pass",
+      "notes": "ParityResult skipped"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: report only persistent mismatch on two runs; shape-mixed label",
+      "status": "pass",
+      "notes": "ParityTracker"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: warning and metric, rebuilds nothing, failures swallowed",
+      "status": "pass",
+      "notes": "reporter exceptions caught; timeouts swallowed"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: days 31-90 not watched",
+      "status": "pass",
+      "notes": "WINDOW_DAYS = 30"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: drift-session regression test",
+      "status": "pass",
+      "notes": "13 sessions, rollup equals live"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: parity after each mutation type",
+      "status": "pass",
+      "notes": "_MUTATIONS matrix"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: D / D+1-only activity test settles undercount; raised as finding",
+      "status": "pass",
+      "notes": "strict xfail records it; see CR-005"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: enumerating test for admission-rule columns",
+      "status": "pass",
+      "notes": "test_every_column_the_live_admission_rule_reads_is_in_the_matrix"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: cohort, build_day guard and monitor tests",
+      "status": "pass",
+      "notes": "present in four test files"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: 8 control + 4 drift sessions give 13, equal to live",
+      "status": "pass",
+      "notes": "live-Postgres run is Stage 7"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: started cohort never returns started_at after end_dt",
+      "status": "pass",
+      "notes": "bound plus test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: build_day writes each session into at most one day row",
+      "status": "pass",
+      "notes": "guard and warning"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: start day and previous start day match live after mutations",
+      "status": "pass",
+      "notes": "mutation matrix"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: shape below 9 rebuilt once; 9+ kept",
+      "status": "pass",
+      "notes": "rebuild tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: monitor warns and emits metric on persistent mismatch",
+      "status": "pass",
+      "notes": "runtime and parity tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: live Sessions and Efficiency unchanged",
+      "status": "pass",
+      "notes": "only the started cohort clause changed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: no old-day row holds a moved session; at most two days marked",
+      "status": "pass",
+      "notes": "cohort bound and previous-day touch"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 8 subjects in the range match the documented EPMCDME-####: Description format"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new parity concern placed in its own module with license header; remaining src edits are small and in the modules owning the concern; no Optional[] or untyped additions seen in the added lines"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "checked against .ai-run/guides/development/security-patterns.md; no auth, secret, logging-of-credentials or untrusted-input issues seen in added src lines; no f-string SQL found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two decision_needed items remain: Req 4 is partial (readers do not require shape 9, so shape-8 days are served against the docs) and the known D/D+1 undercount ships as a strict xfail. Three patch findings concern previous-start-day marking and its missing test. 4 advisory (in the total) and 6 dismissed as noise; no deferred items.",
+    "confidence": "low",
+    "risk_flags": [
+      "migration",
+      "data-contract"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Rollup cohort selection and build (reader, user_rollup)",
+        "level": "critical",
+        "why": "Changes which sessions a stored day row holds, a schema-shaped rebuild of all stored days (shape 8 to 9); wrong output reaches Overview, Cost and Users money figures",
+        "files": 8
+      },
+      {
+        "name": "Rollup invalidation (dirty marks, refresher recompute)",
+        "level": "critical",
+        "why": "Touch-day set widened or narrowed; a missed day leaves a stale money row",
+        "files": 0
+      },
+      {
+        "name": "Parity monitor job",
+        "level": "medium",
+        "why": "New scheduled job on the single job lane; extends behaviour, changes no data",
+        "files": 0
+      }
+    ],
+    "critical_hits": [
+      "Rollup cohort selection and build (reader, user_rollup)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      ".ai-run/guides/integration/cli-analytics-storage.md",
+      "src/codemie/configs/config.py",
+      "src/codemie/service/analytics/cli_analytics_jobs.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_live_request_sel.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_live_session_sort_keys.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_live_user_rollup.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_live_user_rollup_parity.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_rollups.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_runtime.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_user_rollup.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_user_rollup_parity.py",
+      "tests/codemie/service/analytics/test_cli_analytics_jobs.py"
+    ],
+    "outside_plan": [
+      "src/codemie/repository/cli_analytics/postgres/dirty.py",
+      "src/codemie/repository/cli_analytics/postgres/reader.py",
+      "src/codemie/repository/cli_analytics/postgres/rollups.py",
+      "src/codemie/repository/cli_analytics/postgres/runtime.py",
+      "src/codemie/repository/cli_analytics/postgres/settings.py",
+      "src/codemie/repository/cli_analytics/postgres/user_rollup.py",
+      "src/codemie/repository/cli_analytics/postgres/user_rollup_parity.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_live_rollup_priced_evidence.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_rollups.py",
+      "tests/codemie/repository/cli_analytics/postgres/test_runtime.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Rollup cohort selection and build (reader, user_rollup) touched"
+  }
+}

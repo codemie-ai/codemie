@@ -27,6 +27,7 @@ import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -54,6 +55,7 @@ from codemie.service.analytics.dashboard_cache import (
     rollup_recently_used,
 )
 from codemie.service.analytics.time_parser import TimeParser
+from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
 from codemie.service.analytics.handlers.coding_agent_pricing import catalog_rate_fingerprint, model_rates_for
 from codemie.service.analytics.delivery_framework import classify_delivery_framework
 
@@ -119,6 +121,13 @@ class CliAnalyticsJobsScheduler:
 
     def start(self) -> None:
         for job in [*self._runtime.jobs(), *self._extra_jobs]:
+            # A job that must not wait a whole interval after a start names its first run; `next_run_time=None` would
+            # pause the job, so it is passed only when set.
+            first_run = (
+                {}
+                if job.first_run_s is None
+                else {"next_run_time": datetime.now(UTC) + timedelta(seconds=job.first_run_s)}
+            )
             self._scheduler.add_job(
                 _guarded(job),
                 trigger=IntervalTrigger(seconds=job.interval_seconds),
@@ -130,6 +139,7 @@ class CliAnalyticsJobsScheduler:
                 # Run late rather than never: by default APScheduler drops a run that starts
                 # more than 1 s late, e.g. when the event loop was busy at that moment.
                 misfire_grace_time=None,
+                **first_run,
             )
             logger.info(f"cli_analytics: scheduled {job.job_id} every {job.interval_seconds}s")
         if not self._scheduler.running:
@@ -272,6 +282,13 @@ def catalog_rates_version() -> str:
     return rates_version(catalog_rate_fingerprint())
 
 
+def report_user_rollup_parity(label: str, keys: tuple[str, ...]) -> None:
+    """Count one reported difference between the user rollup and the live statements (see the parity job)."""
+    BaseMonitoringService.send_count_metric(
+        name="cli_analytics_user_rollup_parity", attributes={"label": label, "keys": ",".join(keys)}
+    )
+
+
 async def start_cli_analytics_runtime() -> CliAnalyticsJobsScheduler | None:
     """Prepare the configured storage and schedule its background jobs, if it has any.
 
@@ -298,6 +315,7 @@ async def start_cli_analytics_runtime() -> CliAnalyticsJobsScheduler | None:
     current_rates_version = RatesVersionProvider(catalog_rate_fingerprint).current
     side_rates = SideModelRates()  # a model added to LiteLLM since the catalog was loaded (EPMCDME-18941)
     runtime.set_rates(current_rates_version, rates=side_rates.rates, catch_up=side_rates.catch_up)
+    runtime.set_parity_reporter(report_user_rollup_parity)
     storage.reader.set_rates(current_rates_version)
     extra = []
     if config.CLI_ANALYTICS_USER_ROLLUP_ENABLED and config.CLI_ANALYTICS_USER_ROLLUP_WARM_S > 0:

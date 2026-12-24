@@ -80,6 +80,8 @@ Tests of an Alembic migration or of PostgreSQL-only SQL skip themselves unless `
 
 **Required when**: A change adds or edits an Alembic migration, or SQL whose behaviour differs between sqlite and PostgreSQL. A skipped PostgreSQL test is unverified, not passed.
 
+**CLI analytics live tests**: the `test_live_*.py` files under `tests/codemie/repository/cli_analytics/` (and the live tests in `test_user_rollup_parity.py`) skip themselves unless `TEST_LOCAL_PG_URL` names a PostgreSQL database migrated to the CLI analytics head, not `HOSTED_TEST_DATABASE_URL`. Run them with `TEST_LOCAL_PG_URL=<isolated database> poetry run pytest <files> -n 0`. They are required when a change touches the CLI analytics SQL (`src/codemie/repository/cli_analytics/postgres/`): a skipped one is unverified, not passed.
+
 ### ACS Tests
 
 **Run**: `make test-acs`

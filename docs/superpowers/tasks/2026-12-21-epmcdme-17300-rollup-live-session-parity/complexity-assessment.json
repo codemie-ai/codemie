@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Make CLI Analytics user-rollup session counts equal live counts by preventing double-counting across start-day rows, widening rollup invalidation to admission-rule inputs, and adding parity detection plus regression tests (EPMCDME-17300).",
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches reader (materialize_sel cohort, _admitted_arms), user_rollup (build_day, signature, refresh), dirty/rollups touch marks, runtime/scheduler for a new parity monitor, and the port contract; the monitor is a new abstraction. All within one repo and one adapter subsystem." },
+    { "dimension": "requirements_clarity", "reason": "Ticket gives RCA and suggested fixes, but design decisions are open: bound the started cohort vs a home-day rule vs a duplicate guard, two rules for which period a session belongs to (related EPMCDME-17307/18308), signature extension scope, and unverified production data." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing shape/signature/touched rebuild mechanism, which covers invalidation but not the after-end admission path. The ticket enumerates mutation-type edge cases (sub-agent flag, resumed, started_at move, activity add/remove, backfill) and no existing parameterized test template covers them (auto-bump). Forcing a rebuild of all stored days has operational risk; a runtime parity monitor has no precedent." },
+    { "dimension": "file_change_estimate", "reason": "About 6-8 source files modified (reader.py, user_rollup.py, dirty.py, rollups.py, runtime.py, ports.py, jobs), 1-3 new (parity module, possible migration), plus several rollup test files." },
+    { "dimension": "affected_layers", "reason": "Repository/persistence (possible state-table schema/migration), service/scheduler, and infrastructure (new scheduled job, shape bump forcing rebuild)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: enumerated edge/mutation cases in the acceptance criteria with no existing defensive test template",
+    "Possible schema change to user_rollup_day_state (signature column) counted toward Affected Layers"
+  ],
+  "split_recommendation": null
+}

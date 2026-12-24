@@ -259,6 +259,8 @@ class ScheduledJob:
     job_id: str
     interval_seconds: int
     run: Callable[[], Awaitable[None]]
+    # Seconds from the scheduler's start to the first run; None: the first run comes one interval after the start.
+    first_run_s: float | None = None
 
 
 @runtime_checkable
@@ -274,6 +276,11 @@ class CliAnalyticsRuntime(Protocol):
     def set_classifier(self, classify: Callable[[list[str]], str] | None) -> None:
         """Hand in the delivery-framework classifier (skill names -> label) the adapter's background work
         uses. It belongs to the service layer, so an adapter never imports it. Called before `start`."""
+        ...
+
+    def set_parity_reporter(self, reporter: Callable[[str, tuple[str, ...]], None] | None) -> None:
+        """Hand in the callable that counts an event of the rollup-vs-live parity check (a label and the figures or
+        reason it concerns). It belongs to the service layer's monitoring, so an adapter never imports it."""
         ...
 
     def set_rates(
@@ -538,8 +545,8 @@ class CliAnalyticsReader(Protocol):
     async def materialize_sel(self, f: LocalAnalyticsFilter, cohort: str | None = None) -> None:
         """On a bounded reader: evaluate the window's `sel` once into a temp table of the held connection, which the
         later statements of the request for the same selection read. Dropped when the bounded block ends. `cohort`
-        keeps only the sessions that started in the window (`started`) or before it (`before`); the user rollup reads
-        them apart."""
+        keeps only the sessions that started in the window, both ends (`started`), or before it (`before`); the
+        user rollup reads them apart."""
         ...
 
     async def materialize_files(self, f: LocalAnalyticsFilter) -> None:

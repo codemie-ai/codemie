@@ -385,6 +385,12 @@ def dashboard_concurrency_limit(configured: int, sizes: LaneSizes) -> int:
     return min(configured, lanes) if configured > 0 else lanes
 
 
+def user_rollup_max_age_s(min_rebuild_s: float) -> float:
+    """How long ago the job may last have confirmed today's row of the user rollup before a read stops trusting it: a
+    rebuild is held for `min_rebuild_s` and takes a while. The request path and the parity job both ask for it."""
+    return max(300.0, 3.0 * min_rebuild_s + 120.0)
+
+
 @dataclass(frozen=True)
 class AnalyticsPgSettings:
     # The DSNs may carry a password, so they never appear in repr() or logs.
@@ -411,6 +417,8 @@ class AnalyticsPgSettings:
     user_rollup_interval_s: int = 30  # seconds between the job's runs
     user_rollup_days: int = 90  # start days kept current, counted back from today; longer windows use the live path
     user_rollup_run_s: float = 25.0  # seconds one run may spend rebuilding days
+    user_rollup_parity_s: int = 14400  # seconds between the rollup-vs-live checks of the last 30 days; 0: no check
+    user_rollup_parity_timeout_s: float = 25.0  # one check, slot wait included; a longer run is cut off and counted
     user_rollup_min_rebuild_s: int = 120  # a changed day is rebuilt at most this often (past days: ten times)
     ingest_reserve: int = 2  # pool connections only ingest may take
     heavy_slots: int | None = None  # None: the default of `lane_sizes`
@@ -477,6 +485,8 @@ class AnalyticsPgSettings:
             user_rollup_days=min(cfg.CLI_ANALYTICS_USER_ROLLUP_DAYS, cfg.CLI_ANALYTICS_RAW_RETENTION_DAYS),
             user_rollup_run_s=cfg.CLI_ANALYTICS_USER_ROLLUP_RUN_S,
             user_rollup_min_rebuild_s=cfg.CLI_ANALYTICS_USER_ROLLUP_MIN_REBUILD_S,
+            user_rollup_parity_s=cfg.CLI_ANALYTICS_USER_ROLLUP_PARITY_S,
+            user_rollup_parity_timeout_s=cfg.CLI_ANALYTICS_USER_ROLLUP_PARITY_TIMEOUT_S,
             ingest_reserve=cfg.CLI_ANALYTICS_PG_INGEST_RESERVE,
             heavy_slots=cfg.CLI_ANALYTICS_PG_HEAVY_SLOTS,
             light_slots=cfg.CLI_ANALYTICS_PG_LIGHT_SLOTS,

@@ -269,11 +269,10 @@ async def test_the_whole_window_is_partial_and_only_the_zero_rate_row_differs_fr
 
 
 @pytest.mark.asyncio
-async def test_existing_shape_4_days_are_served_without_a_rebuild_and_a_developer_filter_stays_live(live_world):
+async def test_existing_shape_4_days_are_not_served_before_a_rebuild_and_a_developer_filter_stays_live(live_world):
     engine, reader, s, days = live_world
     async with engine.acquire() as conn:
-        # The current builder also writes newer aggregates. Exercise compatibility with the legacy
-        # shape-4 state that Users, Cost and Overview still support.
+        # A legacy shape-4 state: below the session parity shape (EPMCDME-17300), so no reader serves it.
         result = await conn.execute(
             "UPDATE user_rollup_day_state SET shape = 4 WHERE start_day = ANY($1::date[])", days
         )
@@ -283,7 +282,7 @@ async def test_existing_shape_4_days_are_served_without_a_rebuild_and_a_develope
     served = _Served(reader)
     with patch.object(config, "CLI_ANALYTICS_USER_ROLLUP_ENABLED", True):
         await _surfaces(LocalAnalyticsHandler(reader), f)
-    assert served.answers == [True, True, True]  # served from the stored rows as they are
+    assert served.answers == [False, False, False]  # the live statements answer until the job has rebuilt the days
 
     only = _filter(days, s.pairs["zero"])
     only.users = [s.email("zero")]  # a filtered request is not the rollup's: the live statements answer, unchanged

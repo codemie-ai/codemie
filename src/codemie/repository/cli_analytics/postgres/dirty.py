@@ -34,24 +34,33 @@ from codemie.repository.cli_analytics.vocabulary import ROLLUP_METRICS, SKILL_DI
 
 # The user rollup's per-day dirty mark (`user_rollup_day_state.touched`), for the sessions whose stored facts changed:
 # the refresher's recompute and the price meta sweep (rollups.py) both count a session through it.
-# One more recompute on the start day of each of the sessions (`$1`): the user rollup (`user_rollup`) rebuilds a day
-# whose `touched` differs from the `built_touched` its build recorded. A day without a state row gets one the rollup
-# job reads as never built (no rates version). In day order, so two transactions take the row locks the same way.
+# One more recompute on the start day of each of the sessions (`$1`) and on each of the days `$2` (the previous start
+# days of sessions whose start moved, which `session_dims` no longer shows): the user rollup (`user_rollup`) rebuilds
+# a day whose `touched` differs from the `built_touched` its build recorded. A day without a state row gets one the
+# rollup job reads as never built (no rates version). In day order, so two transactions take the row locks the same way.
 TOUCH_USER_ROLLUP_DAYS = """
 INSERT INTO user_rollup_day_state (start_day, sessions, active, last_sum, cost_sum, ident_sum, class_sum,
                                    rates_version, touched)
 SELECT x.day, 0, 0, 0, 0, 0, 0, '', 1
-FROM (SELECT DISTINCT (started_at AT TIME ZONE 'UTC')::date AS day
-      FROM session_dims WHERE session_id = ANY($1::text[]) AND started_at IS NOT NULL) x
+FROM (SELECT (started_at AT TIME ZONE 'UTC')::date AS day
+      FROM session_dims WHERE session_id = ANY($1::text[]) AND started_at IS NOT NULL
+      UNION
+      SELECT unnest($2::date[])) x
 ORDER BY x.day
 ON CONFLICT (start_day) DO UPDATE SET touched = user_rollup_day_state.touched + 1"""
 
 
-async def touch_user_rollup_days(conn: Any, session_ids: Sequence[str]) -> None:
-    """Count a change on the start day of every session of `session_ids`, so the user rollup rebuilds the day. Not
-    bounded here: the caller wraps the call in `asyncio.timeout`, inside its savepoint."""
-    if session_ids:
-        await conn.execute(TOUCH_USER_ROLLUP_DAYS, sorted(set(session_ids)))
+async def touch_user_rollup_days(
+    conn: Any, session_ids: Sequence[str], extra_days: Sequence[date] = (), statement_timeout: float | None = None
+) -> None:
+    """Count a change on the start day of every session of `session_ids`, and on `extra_days`, so the user rollup
+    rebuilds the day. Not bounded here: the caller wraps the call in `asyncio.timeout`, inside its savepoint. A caller
+    under a raised `SET LOCAL statement_timeout` passes its limit as `statement_timeout`: without it asyncpg would
+    apply the pool's command timeout."""
+    if session_ids or extra_days:
+        await conn.execute(
+            TOUCH_USER_ROLLUP_DAYS, sorted(set(session_ids)), sorted(set(extra_days)), timeout=statement_timeout
+        )
 
 
 class RollupFamily(IntFlag):

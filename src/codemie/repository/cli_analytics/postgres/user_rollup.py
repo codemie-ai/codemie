@@ -34,6 +34,13 @@ money need neither the session selection nor a pricing pass of the window (`serv
 Who may read it: a request whose rows do not depend on who asks (`eligible`), whose window is whole days ending now,
 whose days are all built under today's rates and recently. Anything else returns None and the caller takes the live
 statements.
+
+Invariants: a session change marks its current start day and, when its start moved, the day it moved from (`dirty.py`),
+so both are rebuilt. A day stored below `ROLLUP_SHAPE` (9: built by the live session rules) is not served and the job
+rebuilds it newest first, which covers the days 31 to 90 of the window too. The parity check (`user_rollup_parity`)
+compares the last 30 days with the live statements every `CLI_ANALYTICS_USER_ROLLUP_PARITY_S` seconds (default 4 h, 0
+disables; off while the rollup is disabled). It is log and metric only, writes nothing, and reports a figure only when
+it differs on two consecutive runs.
 """
 
 from __future__ import annotations
@@ -117,13 +124,19 @@ FULL_SCAN_SECONDS = 600
 # (the raw names of its unpriced models and whether any of its usage was priced; EPMCDME-17152 reports it per row),
 # which the ranking readers ask for: a day built before has no pricing to answer with, so the live statements answer
 # for it until the job has rebuilt it. 8 = also the Tools & Models rows (`user_day_tools_rollup`,
-# `user_day_tools_models`), which the Tools & Models reader asks for.
+# `user_day_tools_models`), which the Tools & Models reader asks for. 9 = the day is built by the same session rules as
+# the live statements (EPMCDME-17300: a session counts on its start day only, and the day it moved from is rebuilt), so
+# the days built before are rebuilt, newest first; every reader asks for it (`_min_shape`), so the live statements
+# answer for a day of a lower shape until the job has rebuilt it.
 SHAPE_COST = 4
 SHAPE_OVERVIEW = 4
 SHAPE_RANKING = 7
 SHAPE_EFFICIENCY = 6
 SHAPE_TOOLS = 8
-ROLLUP_SHAPE = max(SHAPE_RANKING, SHAPE_EFFICIENCY, SHAPE_TOOLS)  # the shape the job builds
+SHAPE_PARITY = 9
+# A changed past day is rebuilt at most every this many times `min_rebuild_s` (today's row: every `min_rebuild_s`).
+PAST_DAY_HOLD_FACTOR = 10
+ROLLUP_SHAPE = max(SHAPE_RANKING, SHAPE_EFFICIENCY, SHAPE_TOOLS, SHAPE_PARITY)  # the shape the job builds
 
 
 # The planner's cost of a random page while the sessions that started before the window are read live. They are at
@@ -715,6 +728,18 @@ ORDER BY 1, 2"""
 _NO_SESSIONS = {name: Decimal(0) for name in _SIGNATURE_FIELDS}
 
 
+def catalog_rate_of(rates: Callable[[Iterable[str]], Mapping[str, ModelRates]]) -> Callable[[str], ModelRates]:
+    """The rate of one model from the catalog alone. The days of the user rollup are stamped with the catalog's version,
+    so a rate fetched beside it (`ModelRates.fetched`) must not price them: the build and the parity check that compares
+    with it both take their rates from here."""
+
+    def rate_of(model: str) -> ModelRates:
+        resolved = rates([model])[model]
+        return ModelRates(model) if resolved.fetched else resolved
+
+    return rate_of
+
+
 def _day_start(day: date) -> datetime:
     return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
 
@@ -894,6 +919,72 @@ def _day_filter(day: date, sub_class: str, origin_class: str) -> LocalAnalyticsF
     )
 
 
+async def _drop_sessions_outside_day(scoped: PostgresCliAnalyticsReader, conn: Any, day: date) -> None:
+    """Second line of defence behind the `started` cohort: a session that did not start in `day` must never be written
+    into its row, or it would sit in two day rows. Deletes such rows from the request temp table and warns."""
+    if scoped._sel_temp is None:
+        return
+    start = _day_start(day)
+    dropped = await conn.fetchval(
+        f"WITH d AS (DELETE FROM {scoped._sel_temp[0]} WHERE started_at < $1 OR started_at >= $2 RETURNING 1) "  # noqa: S608
+        "SELECT count(*) FROM d",
+        start,
+        start + timedelta(days=1),
+    )
+    if dropped:
+        logger.warning(f"cli_analytics: user rollup dropped {dropped} session(s) outside start day {day}")
+
+
+_OFF_PAIR_SQL = f"""
+DELETE FROM {{sel}} s USING session_dims d
+WHERE d.session_id = s.session_id
+  AND ROW({sql_subscription_type("d.subscription_type")}, {sql_project_origin("d.project_origin")})
+      IS DISTINCT FROM ROW($1::text, $2::text)
+RETURNING s.session_id"""
+
+
+async def _keep_sessions_of_pair(
+    scoped: PostgresCliAnalyticsReader, conn: Any, day: date, pair: tuple[str, str]
+) -> None:
+    """A session reclassified while the day is built can be selected by a pair it no longer belongs to. Deletes from the
+    request temp table the sessions whose class now is not `pair`, so a session is never counted under a class it no
+    longer has, and warns. When its new pair was built already in this build, or was not among the day's pairs read
+    before the loop, no pair of this build takes it: it is left out of the day until the next rebuild, which the
+    reclassification's own mark of the day brings (the signature covers the class)."""
+    if scoped._sel_temp is None:
+        return
+    moved = await conn.fetch(_OFF_PAIR_SQL.format(sel=scoped._sel_temp[0]), *pair)
+    if moved:
+        names = ", ".join(sorted(r["session_id"] for r in moved)[:5])
+        logger.warning(
+            f"cli_analytics: user rollup left {len(moved)} reclassified session(s) of day {day} to their pair: {names}"
+        )
+
+
+async def _drop_sessions_seen(
+    scoped: PostgresCliAnalyticsReader, conn: Any, day: date, seen: set[str], *, remember: bool = True
+) -> None:
+    """A session of one start day belongs to exactly one class pair, but each pair has its own selection: a session
+    reclassified between two of them lands in both and would be counted twice in its own day. Deletes from the request
+    temp table the sessions an earlier pair of the day already holds, warns, and remembers this pair's sessions for the
+    pairs after it (`remember` False for the day's last pair, which no pair follows)."""
+    if scoped._sel_temp is None:
+        return
+    table = scoped._sel_temp[0]
+    if seen:
+        repeats = await conn.fetch(
+            f"DELETE FROM {table} WHERE session_id = ANY($1::text[]) RETURNING session_id",  # noqa: S608
+            sorted(seen),
+        )
+        if repeats:
+            names = ", ".join(sorted(r["session_id"] for r in repeats)[:5])
+            logger.warning(
+                f"cli_analytics: user rollup dropped {len(repeats)} repeated session(s) of day {day}: {names}"
+            )
+    if remember:
+        seen.update(r["session_id"] for r in await conn.fetch(f"SELECT session_id FROM {table}"))  # noqa: S608
+
+
 async def build_day(
     reader: PostgresCliAnalyticsReader,
     conn: Any,
@@ -910,10 +1001,15 @@ async def build_day(
     scoped.set_rates(reader._rates_version)
     start = _day_start(day)
     cohorts: dict[tuple[str, str], Cohort] = {}
-    for pair in await conn.fetch(_DAY_CLASSES_SQL, start, start + timedelta(days=1)):
+    seen: set[str] = set()  # the sessions of the pairs built so far: one row per session
+    pairs = await conn.fetch(_DAY_CLASSES_SQL, start, start + timedelta(days=1))
+    for index, pair in enumerate(pairs):
         f = _day_filter(day, pair["sub_class"], pair["origin_class"])
         try:
             await scoped.materialize_sel(f, cohort="started")
+            await _drop_sessions_outside_day(scoped, conn, day)
+            await _keep_sessions_of_pair(scoped, conn, day, (pair["sub_class"], pair["origin_class"]))
+            await _drop_sessions_seen(scoped, conn, day, seen, remember=index < len(pairs) - 1)
             cohort = await gather_cohort(scoped, f, rate_of)
             if cohort.users:
                 cohort.overview = await gather_overview(scoped, f, rate_of, efficiency=True)
@@ -926,6 +1022,22 @@ async def build_day(
     elapsed = int((time.perf_counter() - started) * 1000)
     await write_day(conn, day, cohorts, signature, version, elapsed, seen_touched)
     return elapsed
+
+
+async def pending_days(conn: Any, first: date, last: date) -> list[date]:
+    """The stored start days of `first..last` that wait for a rebuild: a session of the day changed since it was built
+    (`touched_since_built`) or the signature of its sessions is not the one it was built from. What `confirm_recent` and
+    the scan call changed; a day with no stored state is not listed (the readers refuse a window with a missing day)."""
+    signatures = await day_signatures(conn, first, last)
+    states = await conn.fetch("SELECT * FROM user_rollup_day_state WHERE start_day BETWEEN $1 AND $2", first, last)
+    return sorted(
+        state["start_day"]
+        for state in states
+        if touched_since_built(state)
+        or any(
+            Decimal(state[name]) != signatures.get(state["start_day"], _NO_SESSIONS)[name] for name in _SIGNATURE_FIELDS
+        )
+    )
 
 
 async def confirm_recent(conn: Any, *, version: str, today: date | None = None) -> list[date]:
@@ -973,7 +1085,7 @@ def _classify_days(
         elif touched_since_built(state) or (
             day >= scan_first and any(Decimal(state[name]) != want[name] for name in _SIGNATURE_FIELDS)
         ):
-            hold = min_rebuild_s if day == today else 10 * min_rebuild_s
+            hold = min_rebuild_s if day == today else PAST_DAY_HOLD_FACTOR * min_rebuild_s
             if (now - state["built_at"]).total_seconds() >= hold:
                 changed.append(day)
         elif day >= scan_first:
@@ -1643,16 +1755,21 @@ async def _merge_live_sessions(  # noqa: PLR0913 - the rows one rollup read asks
 
 
 def _min_shape(*, overview: bool, ranking: bool, efficiency: bool, tools: bool = False) -> int:
-    """The lowest day shape a read of these rows accepts (a day of a lower shape is refused and rebuilt by the job)."""
+    """The lowest day shape a read of these rows accepts (a day of a lower shape is refused and rebuilt by the job).
+    Never below `SHAPE_PARITY`: a day built before the session rules matched the live statements may count a session
+    on two days, so no reader trusts it. While `SHAPE_PARITY` is the highest shape every read asks for it; the branches
+    are kept for the next shape a kind of row adds above it."""
     if tools:
-        return SHAPE_TOOLS
-    if efficiency:
-        return SHAPE_EFFICIENCY
-    if ranking:
-        return SHAPE_RANKING
-    if overview:
-        return SHAPE_OVERVIEW
-    return SHAPE_COST
+        needed = SHAPE_TOOLS
+    elif efficiency:
+        needed = SHAPE_EFFICIENCY
+    elif ranking:
+        needed = SHAPE_RANKING
+    elif overview:
+        needed = SHAPE_OVERVIEW
+    else:
+        needed = SHAPE_COST
+    return max(needed, SHAPE_PARITY)
 
 
 def _window_eligible(rollup_f: LocalAnalyticsFilter, now: datetime, ranking: bool) -> bool:

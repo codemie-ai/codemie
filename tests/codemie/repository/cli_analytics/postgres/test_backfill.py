@@ -177,8 +177,10 @@ class SlowQueueDatabase:
         due = [k for k in self.queue.values() if k["alone"] == alone and k["at"] <= self.stamp]
         return sorted(due, key=lambda k: k["at"])
 
-    async def fetch(self, sql, *args, timeout=None):  # _READ_KEYS
+    async def fetch(self, sql, *args, timeout=None):  # _READ_KEYS, and the start days a recompute reads first
         await asyncio.sleep(0)  # lets wait_for stop a run that never ends
+        if sql == rollups._START_DAYS:
+            return []  # no session has a row in session_dims
         return self._due(alone=False)[: args[0]]
 
     async def fetchrow(self, sql, *args, timeout=None):  # _READ_ALONE_KEY

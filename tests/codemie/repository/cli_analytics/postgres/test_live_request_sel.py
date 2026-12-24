@@ -21,13 +21,16 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from codemie.repository.cli_analytics.filters import LocalAnalyticsFilter
 from codemie.repository.cli_analytics.postgres.reader import PostgresCliAnalyticsReader
 from tests.codemie.repository.cli_analytics.postgres.test_live_users_page import _rates, _Seed
-from tests.codemie.repository.cli_analytics.postgres.live_helpers import _engine
+from tests.codemie.repository.cli_analytics.postgres.live_helpers import _DIMS_SQL, _REAL_WORK_SQL, _engine
+from tests.codemie.repository.cli_analytics.support.scopes import EXCLUDE_SCOPE
 
 _LEFT = "SELECT count(*) FROM pg_class WHERE relname LIKE 'request_sel_%'"
 
@@ -164,6 +167,52 @@ async def test_both_request_tables_are_dropped_after_an_error_and_after_a_cancel
                 async with repo._engine.acquire() as conn:  # noqa: SLF001
                     await conn.fetch("SELECT pg_sleep(30)")
         assert await leftover() == 0
+    finally:
+        await seed.cleanup(engine)
+
+
+@pytest.mark.asyncio
+async def test_the_started_cohort_is_bounded_at_both_ends():
+    """A session that started after the window's end, admitted by the edge-day arm, is in `sel` but is not a session
+    that started in the window: the `started` cohort leaves it out, the unfiltered table keeps it (EPMCDME-17300)."""
+    engine = await _engine()
+    seed = _Seed()
+    reader = PostgresCliAnalyticsReader(engine)
+    day = (datetime.now(timezone.utc) - timedelta(days=1)).date()
+    midnight = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)  # aware: asyncpg reads naive as local time
+    f = LocalAnalyticsFilter(
+        scope=EXCLUDE_SCOPE,
+        start_dt=midnight,
+        end_dt=midnight + timedelta(hours=10),
+        users=[seed.name("late").lower()],
+    )
+    sid = f"test-sel-late-{seed.suffix}"
+    seed.sids.append(sid)
+    try:
+        async with engine.acquire() as conn:
+            await conn.execute(_DIMS_SQL, sid, midnight.replace(hour=12), None, seed.name("late").lower())
+            await conn.execute(_REAL_WORK_SQL, midnight.replace(hour=5), sid)
+            await conn.execute(
+                "UPDATE session_dims SET has_activity = true, resumed = false, last_activity_day = $2"
+                " WHERE session_id = $1",
+                sid,
+                day,
+            )
+            await conn.execute(
+                "INSERT INTO turns_daily (day, session_id, turns) VALUES ($1, $2, 1)",
+                day,
+                sid,
+            )
+
+        async def selected(cohort):
+            async with reader.bounded() as repo:
+                await repo.materialize_sel(f, cohort=cohort)
+                async with repo._engine.acquire() as conn:  # noqa: SLF001
+                    rows = await conn.fetch(f"SELECT session_id FROM {repo._sel_temp[0]}")  # noqa: SLF001, S608
+            return {r["session_id"] for r in rows}
+
+        assert sid in await selected(None)
+        assert sid not in await selected("started")
     finally:
         await seed.cleanup(engine)
 

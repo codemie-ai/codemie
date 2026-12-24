@@ -29,13 +29,16 @@ import time
 from collections.abc import Callable
 
 from codemie.core.thread_context import ContextThread
-from codemie.repository.cli_analytics.ports import CatchUpCatalog, ModelRates, RatesFor, ScheduledJob
+from codemie.repository.cli_analytics.ports import CatchUpCatalog, RatesFor, ScheduledJob
 from codemie.repository.cli_analytics.postgres.engine import AnalyticsPgEngine, job_scope
 from codemie.repository.cli_analytics.postgres.maintenance import PartitionMaintainer, RetentionPolicy
 from codemie.repository.cli_analytics.postgres.reader import PostgresCliAnalyticsReader
 from codemie.repository.cli_analytics.postgres.migrations import run_migrations
 from codemie.repository.cli_analytics.postgres.rollups import RollupRefresher
+from codemie.repository.cli_analytics.postgres import user_rollup_parity
 from codemie.repository.cli_analytics.postgres.settings import AnalyticsPgSettings
+from codemie.repository.cli_analytics.postgres.user_rollup import catalog_rate_of
+from codemie.repository.cli_analytics.postgres.user_rollup_parity_job import ParityCheckJob, first_run_s
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +102,7 @@ class PostgresAnalyticsRuntime:
         self._schema_lock = asyncio.Lock()
         self._last_stale_warning: float | None = None
         self._last_user_rollup_scan = float("-inf")  # monotonic time of the last scan of every start day
+        self._parity_job = ParityCheckJob(engine, settings)
 
     def _build_refresher(self, classify: Callable[[list[str]], str] | None) -> RollupRefresher:
         # A refresh may run longer than its interval when it has catching up to do, but
@@ -133,6 +137,11 @@ class PostgresAnalyticsRuntime:
         self._maintainer.set_rates(current_version, rates)
         self._refresher.set_rates(current_version, rates, catch_up)
 
+    def set_parity_reporter(self, reporter: Callable[[str, tuple[str, ...]], None] | None) -> None:
+        """Keep the callable that counts a reported rollup mismatch (label, differing figures); the service layer hands
+        it in, so the repository never imports it."""
+        self._parity_job.reporter = reporter
+
     async def start(self) -> None:
         """Bring the schema up to date and create the partitions ingest needs; never raises."""
         try:
@@ -156,6 +165,40 @@ class PostgresAnalyticsRuntime:
         return [
             ScheduledJob("cli_analytics_user_rollup", interval, self.refresh_user_rollup),
             ScheduledJob("cli_analytics_user_rollup_check", interval, self.check_user_rollup),
+            *self._parity_jobs(),
+        ]
+
+    def _parity_jobs(self) -> list[ScheduledJob]:
+        """The parity check, unless it is turned off or the rollup keeps fewer days than it compares: the rollup would
+        then refuse its window on every run, and it would never compare."""
+        parity_s = self._settings.user_rollup_parity_s
+        if parity_s <= 0:
+            return []
+        if self._settings.user_rollup_days < user_rollup_parity.WINDOW_DAYS:
+            logger.warning(
+                "cli_analytics: user rollup parity check not scheduled: the rollup keeps %d days, it compares %d",
+                self._settings.user_rollup_days,
+                user_rollup_parity.WINDOW_DAYS,
+            )
+            return []
+        shared = self._settings.pool_size - max(0, self._settings.ingest_reserve)
+        if shared < 2:
+            # The check holds its job connection while the rollup read acquires another: with one shared connection
+            # that second acquire would wait for the first until the run timed out, every run.
+            logger.warning(
+                "cli_analytics: user rollup parity check not scheduled: the pool leaves %d connection(s) beside "
+                "ingest, it needs 2",
+                shared,
+            )
+            return []
+        # Soon after the start, not one interval later: the two-comparison memory lives in the process.
+        return [
+            ScheduledJob(
+                "cli_analytics_user_rollup_parity",
+                parity_s,
+                self.check_user_rollup_parity,
+                first_run_s=first_run_s(parity_s),
+            )
         ]
 
     async def check_user_rollup(self) -> None:
@@ -170,6 +213,12 @@ class PostgresAnalyticsRuntime:
         async with self._engine.acquire(caller="job") as conn:
             await user_rollup.confirm_recent(conn, version=version)
 
+    async def check_user_rollup_parity(self) -> None:
+        """One run of the rollup-vs-live parity check (`ParityCheckJob.run`)."""
+        await self._parity_job.run(
+            ready=self._schema_ready and self._partitions_ready, rates_version=self._rates_version, rates=self._rates
+        )
+
     async def refresh_user_rollup(self) -> None:
         """Keep the per-user start-day rollup current (see `user_rollup`). It runs on the one connection that holds
         its lock, so it takes nothing more from the pool, and it never fails the scheduler: the readers fall back to
@@ -179,13 +228,7 @@ class PostgresAnalyticsRuntime:
             return
         from codemie.repository.cli_analytics.postgres import user_rollup  # the module imports the reader
 
-        rates = self._rates
-
-        def rate_of(model: str) -> ModelRates:
-            # the days are stamped with the catalog's version, so a fetched rate must not price them
-            resolved = rates([model])[model]
-            return ModelRates(model) if resolved.fetched else resolved
-
+        rate_of = catalog_rate_of(self._rates)
         reader = PostgresCliAnalyticsReader(self._engine)
         reader.set_rates(self._rates_version)
         now = time.monotonic()

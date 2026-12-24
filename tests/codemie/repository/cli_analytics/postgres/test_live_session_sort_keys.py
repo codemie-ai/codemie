@@ -140,10 +140,16 @@ def resolver(rates: Mapping[str, ModelRates]) -> Callable[[Iterable[str]], dict[
 
 
 async def _recompute(
-    engine: AnalyticsPgEngine, sids, rates, kinds: int = _ALL_BITS, version: str | None = None
+    engine: AnalyticsPgEngine,
+    sids,
+    rates,
+    kinds: int = _ALL_BITS,
+    version: str | None = None,
+    statements: list[str] | None = None,
 ) -> None:
-    """One `_recompute` of keys for the sessions; the RECOMPUTE statements are skipped: the day rows are seeded.
-    `rates` is a mapping (stamped with its own version) or the rates callable itself (stamped `version`)."""
+    """One `_recompute` of keys for the sessions; the RECOMPUTE statements are skipped (the day rows are seeded) unless
+    `statements` stand in for them. `rates` is a mapping (stamped with its own version) or the rates callable itself
+    (stamped `version`)."""
     refresher = rollups.RollupRefresher(engine, batch_size=len(sids))
     if callable(rates):
         refresher.set_rates(lambda: version, rates)
@@ -151,8 +157,40 @@ async def _recompute(
         refresher.set_rates(lambda: version or rates_version(rates), resolver(rates))
     keys = [{"day": _DAY, "session_id": s, "kinds": kinds, "version": 1, "timeouts": 0} for s in sids]
     async with engine.acquire() as conn:
-        with patch.object(rollups, "RECOMPUTE", []):
+        with patch.object(rollups, "RECOMPUTE", statements or []):
             await refresher._recompute(conn, keys)
+
+
+async def _touched(engine: AnalyticsPgEngine, days) -> dict:
+    async with engine.acquire() as conn:
+        rows = await conn.fetch("SELECT start_day, touched FROM user_rollup_day_state WHERE start_day = ANY($1)", days)
+    return {r["start_day"]: r["touched"] for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_a_recompute_marks_the_previous_start_day_of_a_session_whose_start_moved() -> None:
+    engine, seed = await _engine(), _Seed()
+    old_day, new_day = _DAY, _DAY + timedelta(days=3)
+    days = [old_day, new_day, _DAY + timedelta(days=1), _DAY + timedelta(days=2)]
+    try:
+        async with engine.acquire() as conn:
+            moved = await seed.session(conn, "moved")
+            still = await seed.session(conn, "still")
+        sql = "UPDATE session_dims SET started_at = started_at + interval '3 days' WHERE session_id = '" + moved + "'"
+        before = await _touched(engine, days)
+        await _recompute(engine, [moved], {}, statements=[sql])
+        after_moved = await _touched(engine, days)
+        await _recompute(engine, [still], {})
+        after_still = await _touched(engine, days)
+
+        def rise(a: dict, b: dict) -> dict:
+            return {d: b[d] - a.get(d, 0) for d in b if b[d] - a.get(d, 0)}
+
+        assert rise(before, after_moved) == {old_day: 1, new_day: 1}
+        assert rise(after_moved, after_still) == {old_day: 1}
+    finally:
+        await seed.cleanup(engine)
+        await engine.close()
 
 
 async def _stored(engine: AnalyticsPgEngine, sid: str):
