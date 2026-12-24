@@ -24,12 +24,12 @@ from unittest.mock import patch
 
 from codemie.rest_api.models.skill import SkillUpdateRequest
 from codemie.rest_api.routers import skill as skill_router
-from codemie.service.iac_export.exporters.skill import SkillExporter
 from codemie.service.skill_service import SkillService
 from tests.codemie.rest_api.routers.test_export_roundtrip import (
     _admin,
     _client,
     _skill,
+    _skill_exporter,
     _skill_persistence,
     _skill_update_body,
     _spec,
@@ -62,7 +62,7 @@ def test_update_from_export_document_keeps_companion_files_unchanged():
         metadata_before = SkillService.list_companion_files(skill.id, user)
         stored_before = copy.deepcopy(skill.companion_files)
 
-        document = SkillExporter().export(skill.id, user)
+        document = _skill_exporter().export(skill.id, user)
         body = _skill_update_body(_spec(document))
         assert "companion_files" not in body
         SkillUpdateRequest(**body)

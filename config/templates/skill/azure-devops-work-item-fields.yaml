@@ -124,8 +124,8 @@ content: |-
 project: codemie
 visibility: public
 categories:
-  - development
-  - project_management
+  - engineering
+  - project-management
 toolkits:
   - toolkit: "Azure DevOps Work Item"
     tools:

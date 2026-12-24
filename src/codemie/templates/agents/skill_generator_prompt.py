@@ -154,7 +154,7 @@ When composing the `instructions` field, follow this exact structure and formatt
 SkillDetails(
     name="python-best-practices",
     description="You must use this skill when writing, reviewing, or refactoring Python code to ensure it follows modern Python 3.12+ best practices.",
-    categories=["development", "code_review"],
+    categories=["engineering", "quality-assurance"],
     instructions='''
 ## Overview
 Ensures Python code follows 3.12+ best practices: type hints, async patterns, and specific exception handling.
@@ -602,7 +602,7 @@ When selecting toolkits for the skill:
 SkillDetails(
     name="python-best-practices",
     description="You must use this skill when writing, reviewing, or refactoring Python code to ensure it follows modern Python 3.12+ best practices.",
-    categories=["development", "code_review"],
+    categories=["engineering", "quality-assurance"],
     toolkits=[],
     content='''
 ## Overview

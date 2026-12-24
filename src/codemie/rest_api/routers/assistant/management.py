@@ -469,7 +469,7 @@ def _commit_assistant_update(
     """Commit the assistant content update, mapping failures to HTTP errors."""
     try:
         # Validate category IDs (required for marketplace assistants)
-        category_service.validate_category_ids(request.categories, required=was_global)
+        request.categories = category_service.validate_category_ids(request.categories, required=was_global)
 
         _validate_updated_assistant_models(request, assistant)
 

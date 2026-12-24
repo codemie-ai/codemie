@@ -25,12 +25,26 @@ from codemie.rest_api.models.assistant import ToolKitDetails
 from codemie.rest_api.models.skill import Skill, SkillVisibility
 from codemie_tools.azure_devops.work_item.toolkit import AzureDevOpsWorkItemToolkitUI
 from codemie_tools.base.models import ToolSet
+from external.deployment_scripts import preconfigured_skills
 from external.deployment_scripts.preconfigured_skills import (
     create_or_update_skill,
     get_preconfigured_skill_id_by_name,
     load_skill_templates,
     manage_preconfigured_skills,
 )
+
+
+SKILL_TEMPLATES_DIR = Path(__file__).resolve().parents[3] / "config" / "templates" / "skill"
+SEED_CATEGORIES_FILE = Path(__file__).resolve().parents[3] / "config" / "categories" / "assistant-categories.yaml"
+
+
+@pytest.fixture(autouse=True)
+def resolved_categories():
+    """The platform category table is resolved elsewhere (PostgreSQL tests); here the ids pass straight through."""
+    with patch.object(
+        preconfigured_skills, "_resolve_template_categories", side_effect=lambda ids: list(ids)
+    ) as resolver:
+        yield resolver
 
 
 @pytest.fixture
@@ -42,7 +56,7 @@ def mock_skill():
     skill.description = "Generate comprehensive meeting summaries"
     skill.content = "# Meeting Summary Assistant\n\nGenerate summaries..."
     skill.visibility = SkillVisibility.PUBLIC
-    skill.categories = ["project_management", "business_analysis"]
+    skill.categories = ["project-management", "business-analysis"]
     skill.project = "codemie"
     skill.created_by = SYSTEM_USER
     skill.created_date = datetime.now(UTC)
@@ -59,7 +73,7 @@ def skill_template():
         'content': '# Meeting Summary Assistant\n\nGenerate summaries...',
         'project': 'codemie',
         'visibility': 'public',
-        'categories': ['project_management', 'business_analysis', 'documentation'],
+        'categories': ['project-management', 'business-analysis', 'knowledge-management'],
     }
 
 
@@ -148,29 +162,94 @@ class TestCreateOrUpdateSkill:
         call_args = mock_create.call_args[0][0]
         assert call_args['name'] == 'meeting-summary-assistant'
         assert call_args['created_by'] == SYSTEM_USER
-        assert 'project_management' in call_args['categories']
+        assert call_args['categories'] == ['project-management', 'business-analysis', 'knowledge-management']
 
     @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.get_by_name_author_project')
     @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.create')
-    def test_create_skill_filters_invalid_categories(self, mock_create, mock_get_by_name, mock_skill):
-        """Test that invalid categories are filtered out."""
+    def test_create_skill_stores_the_resolved_platform_ids(
+        self, mock_create, mock_get_by_name, mock_skill, resolved_categories
+    ):
+        """The template's ids are replaced by whatever the platform list resolves them to."""
         mock_get_by_name.return_value = None
         mock_skill.id = 'new-skill-id'
         mock_create.return_value = mock_skill
+        resolved_categories.side_effect = None
+        resolved_categories.return_value = ['uuid-1', 'other']
 
         template = {
             'name': 'test-skill',
             'description': 'Test',
             'content': 'Content',
-            'categories': ['invalid_category', 'project_management', 'another_invalid'],
+            'categories': ['old_one', 'project-management'],
         }
 
         create_or_update_skill(template)
 
-        call_args = mock_create.call_args[0][0]
-        assert 'project_management' in call_args['categories']
-        assert 'invalid_category' not in call_args['categories']
-        assert 'another_invalid' not in call_args['categories']
+        resolved_categories.assert_called_once_with(['old_one', 'project-management'])
+        assert mock_create.call_args[0][0]['categories'] == ['uuid-1', 'other']
+
+    @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.get_by_name_author_project')
+    @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.create')
+    def test_create_skill_leaves_categories_out_when_the_platform_list_is_unusable(
+        self, mock_create, mock_get_by_name, mock_skill, skill_template, resolved_categories
+    ):
+        mock_get_by_name.return_value = None
+        mock_skill.id = 'new-skill-id'
+        mock_create.return_value = mock_skill
+        resolved_categories.side_effect = None
+        resolved_categories.return_value = None
+
+        create_or_update_skill(skill_template)
+
+        assert 'categories' not in mock_create.call_args[0][0]
+
+    @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.get_by_name_author_project')
+    @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.update')
+    def test_update_skill_writes_the_resolved_platform_ids(
+        self, mock_update, mock_get_by_name, mock_skill, skill_template, resolved_categories
+    ):
+        mock_get_by_name.return_value = mock_skill
+        mock_update.return_value = mock_skill
+        resolved_categories.side_effect = None
+        resolved_categories.return_value = ['uuid-1']
+
+        create_or_update_skill(skill_template)
+
+        assert mock_update.call_args[0][1]['categories'] == ['uuid-1']
+
+    @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.get_by_name_author_project')
+    @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.update')
+    def test_update_skill_never_writes_an_empty_list_when_the_platform_list_is_unusable(
+        self, mock_update, mock_get_by_name, mock_skill, skill_template, resolved_categories
+    ):
+        mock_get_by_name.return_value = mock_skill
+        mock_update.return_value = mock_skill
+        resolved_categories.side_effect = None
+        resolved_categories.return_value = None
+
+        create_or_update_skill(skill_template)
+
+        assert 'categories' not in mock_update.call_args[0][1]
+
+
+class TestSkillTemplateCategories:
+    """The shipped templates name categories the platform list can resolve without falling back."""
+
+    def test_every_shipped_template_category_is_a_seed_id_or_talent_acquisition_or_other(self):
+        seed_ids = {row['id'] for row in yaml.safe_load(SEED_CATEGORIES_FILE.read_text(encoding='utf-8'))['categories']}
+        allowed = seed_ids | {'talent-acquisition', 'other'}
+
+        templates = sorted(SKILL_TEMPLATES_DIR.glob('*.yaml'))
+        assert templates
+        for template_file in templates:
+            categories = yaml.safe_load(template_file.read_text(encoding='utf-8')).get('categories', [])
+            assert len(categories) == len(set(categories)), template_file.name
+            assert set(categories) <= allowed, (template_file.name, set(categories) - allowed)
+
+    def test_solution_architect_ends_with_architecture_then_knowledge_management(self):
+        template = yaml.safe_load((SKILL_TEMPLATES_DIR / 'solution-architect.yaml').read_text(encoding='utf-8'))
+
+        assert template['categories'] == ['architecture', 'knowledge-management']
 
     @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.get_by_name_author_project')
     @patch('external.deployment_scripts.preconfigured_skills.SkillRepository.create')

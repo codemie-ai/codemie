@@ -6521,6 +6521,11 @@
             "title": "Marketplacehostedappcount",
             "type": "integer"
           },
+          "marketplaceSkillCount": {
+            "default": 0,
+            "title": "Marketplaceskillcount",
+            "type": "integer"
+          },
           "marketplaceWorkflowCount": {
             "default": 0,
             "title": "Marketplaceworkflowcount",
@@ -6547,6 +6552,11 @@
             "title": "Projecthostedappcount",
             "type": "integer"
           },
+          "projectSkillCount": {
+            "default": 0,
+            "title": "Projectskillcount",
+            "type": "integer"
+          },
           "projectWorkflowCount": {
             "default": 0,
             "title": "Projectworkflowcount",
@@ -6554,7 +6564,7 @@
           },
           "totalUsageCount": {
             "default": 0,
-            "description": "Sum of all assistant, workflow and hosted app counts",
+            "description": "Sum of all assistant, workflow, hosted app and skill counts",
             "title": "Totalusagecount",
             "type": "integer"
           },
@@ -31446,38 +31456,24 @@
         "title": "SkillBundlePreviewResponse",
         "type": "object"
       },
-      "SkillCategory": {
-        "description": "Predefined categories for skills",
-        "enum": [
-          "development",
-          "engineering",
-          "testing",
-          "quality_assurance",
-          "code_review",
-          "documentation",
-          "devops",
-          "security",
-          "compliance",
-          "monitoring_alerts",
-          "architecture",
-          "ui_ux_design",
-          "data_analysis",
-          "data_analytics",
-          "project_management",
-          "product_management",
-          "business_analysis",
-          "migration_modernization",
-          "support",
-          "customer_experience",
-          "knowledge_management",
-          "training",
-          "presales",
-          "interview",
-          "talent_acquisition",
-          "other"
+      "SkillCategoryResponse": {
+        "description": "Category response model",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
         ],
-        "title": "SkillCategory",
-        "type": "string"
+        "title": "SkillCategoryResponse",
+        "type": "object"
       },
       "SkillCompanionFileMetadata": {
         "description": "Companion file metadata exposed by the API and agent tools.",
@@ -31628,9 +31624,9 @@
         "description": "Request model for creating a skill",
         "properties": {
           "categories": {
-            "description": "Categories for categorization (max 3)",
+            "description": "Ids of platform categories (max 3), from GET /v1/skills/categories",
             "items": {
-              "$ref": "#/components/schemas/SkillCategory"
+              "type": "string"
             },
             "title": "Categories",
             "type": "array"
@@ -31729,7 +31725,7 @@
           },
           "categories": {
             "items": {
-              "$ref": "#/components/schemas/SkillCategory"
+              "type": "string"
             },
             "title": "Categories",
             "type": "array"
@@ -32397,7 +32393,7 @@
           },
           "categories": {
             "items": {
-              "$ref": "#/components/schemas/SkillCategory"
+              "type": "string"
             },
             "title": "Categories",
             "type": "array"
@@ -32737,7 +32733,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/SkillCategory"
+                  "type": "string"
                 },
                 "type": "array"
               },
@@ -44047,7 +44043,7 @@
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/SkillCategory"
+                  "type": "string"
                 },
                 "type": "array"
               },
@@ -44055,7 +44051,7 @@
                 "type": "null"
               }
             ],
-            "description": "Optional categories to update when publishing",
+            "description": "Optional platform category ids to update when publishing",
             "title": "Categories"
           }
         },
@@ -91499,13 +91495,19 @@
     },
     "/v1/skills/categories": {
       "get": {
-        "description": "List all available skill categories.",
+        "description": "List all available skill categories.\n\nA view of the platform category list (id as value, name as label, ordered by name), kept for the UI contract.",
         "operationId": "list_skill_categories_v1_skills_categories_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SkillCategoryResponse"
+                  },
+                  "title": "Response List Skill Categories V1 Skills Categories Get",
+                  "type": "array"
+                }
               }
             },
             "description": "Successful Response"

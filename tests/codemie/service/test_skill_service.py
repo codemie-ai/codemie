@@ -38,10 +38,10 @@ from codemie.core.ability import Ability, Action
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import CreatedByUser
 from codemie.repository.skill_repository import SkillRepository, SkillListResult
+from codemie.rest_api.models.category import Category
 from codemie.rest_api.models.skill import (
     MarketplaceFilter,
     Skill,
-    SkillCategory,
     SkillCompanionFilePayload,
     SkillCreateRequest,
     SkillSortBy,
@@ -49,6 +49,7 @@ from codemie.rest_api.models.skill import (
     SkillVisibility,
 )
 from codemie.rest_api.security.user import User
+from codemie.service.assistant.category_service import DatabaseCategoryService
 from codemie.service.file_service.blob_ref_rules import CONTENT_KEY_HEX_LENGTH
 from codemie.service.skill_service import SkillService, SkillErrors
 from codemie_tools.base.file_object import FileObject
@@ -57,6 +58,20 @@ from codemie_tools.base.file_object import FileObject
 # =============================================================================
 # Fixtures
 # =============================================================================
+
+
+PLATFORM_CATEGORY_IDS = {"engineering", "quality-assurance", "knowledge-management", "a", "b"}
+
+
+@pytest.fixture(autouse=True)
+def platform_categories():
+    """The platform category table holds PLATFORM_CATEGORY_IDS; skills are checked against it."""
+    with patch.object(
+        DatabaseCategoryService,
+        "_get_categories_by_ids",
+        side_effect=lambda ids: [Category(id=i, name=i) for i in dict.fromkeys(ids) if i in PLATFORM_CATEGORY_IDS],
+    ) as lookup:
+        yield lookup
 
 
 @pytest.fixture(autouse=True)
@@ -526,7 +541,7 @@ class TestCreateSkill:
             content="New skill content " * 20,
             project="project-a",
             visibility=SkillVisibility.PRIVATE,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
         )
         mock_repository.get_by_name_author_project.return_value = None
         mock_repository.create.return_value = sample_skill
@@ -548,7 +563,7 @@ class TestCreateSkill:
         assert create_call_args["description"] == "New skill description"
         assert create_call_args["project"] == "project-a"
         assert create_call_args["visibility"] == SkillVisibility.PRIVATE
-        assert create_call_args["categories"] == ["development"]
+        assert create_call_args["categories"] == ["engineering"]
         assert create_call_args["created_by"].id == owner_user.id
         assert result is not None
 
@@ -597,7 +612,7 @@ class TestCreateSkill:
         assert create_call_args["created_by"].name == owner_user.name
         assert create_call_args["created_by"].username == owner_user.username
 
-    def test_create_skill_categories_converted_to_values(self, mock_repository, owner_user, sample_skill):
+    def test_create_skill_stores_platform_category_ids(self, mock_repository, owner_user, sample_skill):
         # Arrange
         request = SkillCreateRequest(
             name="new-skill",
@@ -605,7 +620,7 @@ class TestCreateSkill:
             content="Content " * 20,
             project="project-a",
             visibility=SkillVisibility.PRIVATE,
-            categories=[SkillCategory.DEVELOPMENT, SkillCategory.TESTING],
+            categories=["engineering", "quality-assurance"],
         )
         mock_repository.get_by_name_author_project.return_value = None
         mock_repository.create.return_value = sample_skill
@@ -618,7 +633,48 @@ class TestCreateSkill:
 
         # Assert
         create_call_args = mock_repository.create.call_args[0][0]
-        assert create_call_args["categories"] == ["development", "testing"]
+        assert create_call_args["categories"] == ["engineering", "quality-assurance"]
+
+    def test_create_skill_stores_a_duplicate_category_once(self, mock_repository, owner_user, sample_skill):
+        request = SkillCreateRequest(
+            name="new-skill",
+            description="New skill description",
+            content="Content " * 20,
+            project="project-a",
+            visibility=SkillVisibility.PRIVATE,
+            categories=["a", "a"],
+        )
+        mock_repository.get_by_name_author_project.return_value = None
+        mock_repository.create.return_value = sample_skill
+
+        with patch.object(SkillRepository, "get_by_name_author_project", mock_repository.get_by_name_author_project):
+            with patch.object(SkillRepository, "create", mock_repository.create):
+                with patch.object(SkillRepository, "count_assistants_using_skill", return_value=0):
+                    SkillService.create_skill(request, owner_user)
+
+        assert mock_repository.create.call_args[0][0]["categories"] == ["a"]
+
+    def test_create_skill_rejects_an_old_enum_value_with_422_and_saves_nothing(
+        self, mock_repository, owner_user, sample_skill
+    ):
+        request = SkillCreateRequest(
+            name="new-skill",
+            description="New skill description",
+            content="Content " * 20,
+            project="project-a",
+            visibility=SkillVisibility.PRIVATE,
+            categories=["engineering", "development"],
+        )
+        mock_repository.get_by_name_author_project.return_value = None
+
+        with patch.object(SkillRepository, "get_by_name_author_project", mock_repository.get_by_name_author_project):
+            with patch.object(SkillRepository, "create", mock_repository.create):
+                with pytest.raises(ExtendedHTTPException) as exc_info:
+                    SkillService.create_skill(request, owner_user)
+
+        assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert exc_info.value.message == "Invalid category IDs: ['development']"
+        mock_repository.create.assert_not_called()
 
     def test_create_skill_non_member_forbidden(self, mock_repository, other_user):
         # Arrange
@@ -725,6 +781,34 @@ class TestUpdateSkill:
         # Assert
         mock_repository.update.assert_called_once_with(sample_skill.id, {"description": "Updated description"})
         assert result.description == "Updated description"
+
+    def test_update_skill_stores_validated_categories_once(self, mock_repository, owner_user, sample_skill):
+        request = SkillUpdateRequest(categories=["b", "a", "b"])
+        mock_repository.get_by_id.return_value = sample_skill
+        mock_repository.update.return_value = sample_skill
+        mock_repository.count_assistants_using_skill.return_value = 0
+
+        with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+            with patch.object(SkillRepository, "update", mock_repository.update):
+                with patch.object(
+                    SkillRepository, "count_assistants_using_skill", mock_repository.count_assistants_using_skill
+                ):
+                    SkillService.update_skill(sample_skill.id, request, owner_user)
+
+        mock_repository.update.assert_called_once_with(sample_skill.id, {"categories": ["b", "a"]})
+
+    def test_update_skill_rejects_an_old_enum_value_with_422(self, mock_repository, owner_user, sample_skill):
+        request = SkillUpdateRequest(categories=["development"])
+        mock_repository.get_by_id.return_value = sample_skill
+
+        with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+            with patch.object(SkillRepository, "update", mock_repository.update):
+                with pytest.raises(ExtendedHTTPException) as exc_info:
+                    SkillService.update_skill(sample_skill.id, request, owner_user)
+
+        assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert "development" in exc_info.value.message
+        mock_repository.update.assert_not_called()
 
     def test_update_skill_not_found(self, owner_user):
         # Arrange
@@ -1414,7 +1498,7 @@ class TestListSkills:
                 owner_user,
                 project=["project-a"],
                 visibility=SkillVisibility.PUBLIC,
-                categories=[SkillCategory.DEVELOPMENT],
+                categories=["engineering"],
                 search_query="test",
                 page=1,
                 per_page=10,
@@ -1428,7 +1512,7 @@ class TestListSkills:
             user_admin_projects=owner_user.admin_project_names,
             project=["project-a"],
             visibility=SkillVisibility.PUBLIC,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
             search_query="test",
             created_by=None,
             page=1,
@@ -1774,12 +1858,35 @@ class TestMarketplaceOperations:
         # Act
         with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
             with patch.object(SkillRepository, "update", mock_repository.update):
-                SkillService.publish_to_marketplace(sample_skill.id, owner_user, categories=["development"])
+                SkillService.publish_to_marketplace(sample_skill.id, owner_user, categories=["engineering"])
 
         # Assert
         mock_repository.update.assert_called_once_with(
-            sample_skill.id, {"visibility": SkillVisibility.PUBLIC, "categories": ["development"]}
+            sample_skill.id, {"visibility": SkillVisibility.PUBLIC, "categories": ["engineering"]}
         )
+
+    def test_publish_to_marketplace_stores_a_duplicate_category_once(self, mock_repository, owner_user, sample_skill):
+        mock_repository.get_by_id.return_value = sample_skill
+        mock_repository.update.return_value = sample_skill
+
+        with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+            with patch.object(SkillRepository, "update", mock_repository.update):
+                SkillService.publish_to_marketplace(sample_skill.id, owner_user, categories=["a", "a"])
+
+        mock_repository.update.assert_called_once_with(
+            sample_skill.id, {"visibility": SkillVisibility.PUBLIC, "categories": ["a"]}
+        )
+
+    def test_publish_to_marketplace_rejects_an_old_enum_value_with_422(self, mock_repository, owner_user, sample_skill):
+        mock_repository.get_by_id.return_value = sample_skill
+
+        with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
+            with patch.object(SkillRepository, "update", mock_repository.update):
+                with pytest.raises(ExtendedHTTPException) as exc_info:
+                    SkillService.publish_to_marketplace(sample_skill.id, owner_user, categories=["development"])
+
+        assert exc_info.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        mock_repository.update.assert_not_called()
 
     def test_publish_to_marketplace_without_categories(self, mock_repository, owner_user, sample_skill):
         # Arrange
@@ -1853,7 +1960,9 @@ class TestMarketplaceOperations:
         # Act
         with patch.object(SkillRepository, "get_by_id", mock_repository.get_by_id):
             with patch.object(SkillRepository, "update", mock_repository.update):
-                SkillService.publish_to_marketplace(public_skill.id, owner_user, categories=["development", "testing"])
+                SkillService.publish_to_marketplace(
+                    public_skill.id, owner_user, categories=["engineering", "quality-assurance"]
+                )
 
         # Assert - should still update
         mock_repository.update.assert_called_once()
@@ -2591,7 +2700,7 @@ class TestCreateSkillWithCompanionFiles:
             content="content " * 20,
             project="project-a",
             visibility=SkillVisibility.PRIVATE,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
             companion_files=companion_files or [],
         )
 
@@ -2954,7 +3063,7 @@ class TestBundleWarningInResponses:
             content="New skill content " * 20,
             project="project-a",
             visibility=SkillVisibility.PRIVATE,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
         )
 
         with (

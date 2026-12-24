@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17254_skills-platform-categories",
+  "head": "8a2789797ea4c1a7eeb57d3e616c0814fef53b78",
+  "runner": "poetry",
+  "started_at": "2026-12-17T00:00:00Z",
+  "completed_at": "2026-12-17T01:20:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "lint-imports", "source": "guide", "status": "PASS", "command": "lint-imports --config .importlinter", "exit_code": 0, "notes": "3 contracts kept, 0 broken. Run through the wrapper; make ruff itself was not run because it rewrites files."},
+    {"id": "lint-format", "source": "guide", "status": "PASS", "command": "ruff format --check src tests", "exit_code": 0, "notes": "4967 files already formatted."},
+    {"id": "lint-check", "source": "guide", "status": "PASS", "command": "ruff check src tests", "exit_code": 0, "notes": "All checks passed."},
+    {"id": "build", "source": "guide", "status": "PASS", "command": "poetry build -o /tmp/build-out (in the test container)", "exit_code": 0, "notes": "sdist and wheel codemie-0.8.0 built; output went to the container /tmp, not the worktree."},
+    {"id": "license-check", "source": "guide", "status": "PASS", "command": "python scripts/license_headers/check_license_headers.py --check --quiet", "exit_code": 0, "notes": "4641 files checked, 0 missing headers."},
+    {"id": "gitleaks", "source": "guide", "status": "PASS", "command": "docker run ... gitleaks:v8.30.1 dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace", "exit_code": 0, "notes": "no leaks found in the working tree."},
+    {"id": "tests-affected", "source": "guide", "status": "PASS", "command": "pytest -n 0 -rs -q (all 24 test files touched by the diff)", "exit_code": 0, "notes": "981 passed, 4 xfailed, 0 skipped. Includes the four PostgreSQL files (test_skill_categories_migration_postgres, test_preconfigured_skills_categories_postgres, test_category_usage, test_workflow_category_lists_postgres), none skipped."},
+    {"id": "tests-full", "source": "guide", "status": "FAIL", "command": "pytest tests/ --ignore=tests/enterprise/ -q -rs", "exit_code": 1, "notes": "52441 passed, 1186 skipped, 113 failed, 113 errors. No failing test is in a file the diff touches. Failures are environmental in the container: missing jsonpath_ng/grpc_tools/langfuse modules (app import probes: router_guards incl. test_openapi_snapshot, test_contract_linker, test_oauth_redis_lazy_init), no git repo in the container (test_repo_hygiene, test_check_poetry_lock), cli_analytics postgres tests on a database without column price_meta_enabled, and tests wanting PostgreSQL on localhost:5432. 1186 skips include PostgreSQL tests outside the diff that could not reach localhost:5432. Recorded as FAIL because the exit code is 1; the caller decides whether these environmental failures block. test_openapi_snapshot did not run, so the updated OpenAPI baseline is unverified here."},
+    {"id": "test-pg", "source": "guide", "status": "PASS", "command": "pytest -n 0 on the four PostgreSQL files", "exit_code": 0, "notes": "Covered by tests-affected: all four ran against PostgreSQL via TEST_LOCAL_PG_URL, none skipped. make test-pg itself was not invoked (it needs HOSTED_TEST_DATABASE_URL)."},
+    {"id": "test-acs", "source": "guide", "status": "PASS", "command": "pytest -c pytest-acs.ini (ACS_TEST_PG_URL from the wrapper database)", "exit_code": 0, "notes": "20 passed, none skipped. Run without coverage flags."},
+    {"id": "alembic-heads", "source": "hook", "status": "PASS", "command": "python scripts/check_alembic_heads.py", "exit_code": 0, "notes": "Single head in both alembic trees. The pre-push hook adds --merge-with origin/main, which could not run in the container (no git there); only CI-side freshness against a newer main remains unchecked."},
+    {"id": "ruff-changed", "source": "hook", "status": "SKIPPED", "command": "python scripts/check_ruff_changed.py --base origin/main", "exit_code": 2, "notes": "cannot run the check: git merge-base fails in the container (worktree .git pointer is not valid there). The pre-commit hook treats exit 2 as a warning. Run make ruff-changed on a host with Python deps."},
+    {"id": "sonar", "source": "guide", "status": "SKIPPED", "command": "make sonar-local", "notes": "Sonar credentials/Node runtime not available on this host; not run."},
+    {"id": "test-harness", "source": "guide", "status": "SKIPPED", "deferred_to": "feature-verification", "command": "make test-harness", "notes": "needs the running app"},
+    {"id": "coverage", "source": "guide", "status": "N/A", "command": "make coverage", "notes": "Coverage not requested."},
+    {"id": "ci", "source": "ci", "status": "N/A", "notes": ".gitlab-ci.yml only runs pre-ci-guard wait jobs (ci-pipeline and compliance-report contexts run externally); nothing to execute locally."}
+  ],
+  "failures": {
+    "tests-full": "Failing files (none touched by the diff): tests/codemie/repository/cli_analytics/postgres/* (asyncpg UndefinedColumnError: column price_meta_enabled does not exist), tests/codemie/rest_api/router_guards/* and tests/codemie/workflows/validation/test_contract_linker.py and test_oauth_redis_lazy_init.py (app_probe subprocess: ModuleNotFoundError jsonpath_ng / No module named 'codemie'), tests/codemie/test_repo_hygiene.py and tests/scripts/test_check_poetry_lock.py (no git repository in container), tests/codemie/datasource/loader/test_git_loader.py and test_svn_loader.py, tests/codemie/rest_api/routers/test_cost_centers_router.py (LocalAnalyticsFilter missing keyword argument 'scope'), tests/codemie/service/analytics/handlers/test_projects_parity.py, tests/codemie/repository/test_upload_state_constants.py. A re-run of the router_guards, test_repo_hygiene, test_check_poetry_lock, test_contract_linker, test_upload_state_constants, test_cost_centers_router and test_oauth_redis_lazy_init files reproduced 25 failed and 10 errors."
+  }
+}

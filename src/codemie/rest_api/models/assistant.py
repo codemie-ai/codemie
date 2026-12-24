@@ -1178,7 +1178,7 @@ class AssistantBase(CommonBaseModel, Owned):
         if not self.categories:
             return None
         try:
-            category_service.validate_category_ids(self.categories)
+            self.categories = category_service.validate_category_ids(self.categories)
         except Exception as e:
             return str(e)
 

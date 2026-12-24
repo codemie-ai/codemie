@@ -81,6 +81,32 @@ class TestGetCategories:
         assert result == []
 
 
+class TestRequireValidCategoryIds:
+    """Tests for require_valid_category_ids: the normalised list or a 422."""
+
+    @patch.object(DatabaseCategoryService, '_get_categories_by_ids')
+    def test_returns_each_id_once_in_sent_order(self, mock_get_cats, category_service):
+        mock_get_cats.return_value = [Category(id="a", name="A"), Category(id="b", name="B")]
+
+        assert category_service.require_valid_category_ids(["b", "a", "b"]) == ["b", "a"]
+
+    @patch.object(DatabaseCategoryService, '_get_categories_by_ids')
+    def test_unknown_ids_raise_422_naming_them_in_sent_order(self, mock_get_cats, category_service):
+        mock_get_cats.return_value = [Category(id="a", name="A")]
+
+        with pytest.raises(ExtendedHTTPException) as exc:
+            category_service.require_valid_category_ids(["a", "x", "y"])
+
+        assert exc.value.code == status.HTTP_422_UNPROCESSABLE_ENTITY
+        assert exc.value.message == "Invalid category IDs: ['x', 'y']"
+        assert exc.value.help == "Get the valid ids from GET /v1/skills/categories"
+
+    @patch.object(DatabaseCategoryService, '_get_categories_by_ids')
+    def test_empty_list_returns_empty_without_a_query(self, mock_get_cats, category_service):
+        assert category_service.require_valid_category_ids([]) == []
+        mock_get_cats.assert_not_called()
+
+
 class TestValidateCategoryIds:
     """Tests for validate_category_ids method."""
 
@@ -406,12 +432,63 @@ class TestDeleteCategory:
         assert "DELETED_AT IS NULL" in names_stmt
         mock_session.delete.assert_not_called()
 
+    @patch(USAGE_PATH)
+    @patch('codemie.service.assistant.category_service.Session')
+    def test_delete_category_used_only_by_private_skill(self, mock_session_cls, mock_usage, category_service):
+        """A category used only by a private skill is rejected, with count and the skill name."""
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+        mock_session.exec.side_effect = [_category_result(), _names("My Skill")]
+        mock_usage.return_value = {"engineering": CategoryUsage(project_skills=1)}
+
+        with pytest.raises(ExtendedHTTPException) as exc:
+            category_service.delete_category("engineering")
+
+        assert exc.value.code == status.HTTP_409_CONFLICT
+        assert exc.value.message == "Cannot delete category"
+        assert "1 assigned skills (My Skill)" in exc.value.details
+        assert "assistants" not in exc.value.details
+        assert "workflows" not in exc.value.details
+        assert "hosted applications" not in exc.value.details
+        mock_session.delete.assert_not_called()
+
+    @patch(USAGE_PATH)
+    @patch('codemie.service.assistant.category_service.Session')
+    def test_delete_category_lists_at_most_ten_skill_names(self, mock_session_cls, mock_usage, category_service):
+        """Eleven skills are counted, ten names are listed."""
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+        mock_session.exec.side_effect = [_category_result(), _names(*[f"S{i}" for i in range(10)])]
+        mock_usage.return_value = {"engineering": CategoryUsage(marketplace_skills=6, project_skills=5)}
+
+        with pytest.raises(ExtendedHTTPException) as exc:
+            category_service.delete_category("engineering")
+
+        assert "11 assigned skills (S0, S1" in exc.value.details
+        assert "S9)" in exc.value.details
+        assert "S10" not in exc.value.details
+        assert "LIMIT" in str(mock_session.exec.call_args_list[1].args[0]).upper()
+
+    @patch(USAGE_PATH)
+    @patch('codemie.service.assistant.category_service.Session')
+    def test_delete_category_names_every_kind_in_use(self, mock_session_cls, mock_usage, category_service):
+        mock_session = MagicMock()
+        mock_session_cls.return_value.__enter__.return_value = mock_session
+        mock_session.exec.side_effect = [_category_result(), _names("Bot"), _names("Skill")]
+        mock_usage.return_value = {"engineering": CategoryUsage(project_assistants=2, marketplace_skills=1)}
+
+        with pytest.raises(ExtendedHTTPException) as exc:
+            category_service.delete_category("engineering")
+
+        assert "2 assigned assistants (Bot) and 1 assigned skills (Skill)" in exc.value.details
+
     @pytest.mark.parametrize(
         "usage",
         [
             CategoryUsage(),  # none, or only a soft-deleted hosted app (not counted by the helper)
             CategoryUsage(project_workflows=1),
             CategoryUsage(marketplace_hosted_apps=1),
+            CategoryUsage(project_skills=1),
         ],
     )
     @patch(USAGE_PATH)
@@ -440,8 +517,8 @@ class TestGetCategoryStats:
     @patch(USAGE_PATH)
     @patch('codemie.service.assistant.category_service.Session')
     def test_get_category_stats(self, mock_session_cls, mock_usage, category_service):
-        """Stats return all six counts plus the total."""
-        mock_usage.return_value = {"engineering": CategoryUsage(10, 5, 3, 2, 1, 4)}
+        """Stats return all eight counts plus the total."""
+        mock_usage.return_value = {"engineering": CategoryUsage(10, 5, 3, 2, 1, 4, 6, 7)}
 
         result = category_service.get_category_stats("engineering")
 
@@ -452,7 +529,9 @@ class TestGetCategoryStats:
             "project_workflow_count": 2,
             "marketplace_hosted_app_count": 1,
             "project_hosted_app_count": 4,
-            "total_usage_count": 25,
+            "marketplace_skill_count": 6,
+            "project_skill_count": 7,
+            "total_usage_count": 38,
         }
 
     @patch(USAGE_PATH)

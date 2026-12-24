@@ -2552,7 +2552,10 @@ class TestUpdateAssistantModelSelectability:
             patch("codemie.rest_api.routers.assistant.management.check_user_can_access_assistant"),
             patch("codemie.rest_api.routers.assistant.management._validate_remote_entities_and_raise"),
             patch("codemie.rest_api.routers.assistant.management.AssistantRepository", return_value=self.repository),
-            patch("codemie.rest_api.routers.assistant.management.category_service.validate_category_ids"),
+            patch(
+                "codemie.rest_api.routers.assistant.management.category_service.validate_category_ids",
+                side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
+            ),
             patch(
                 "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
             ),
@@ -2666,7 +2669,10 @@ class TestUpdateAssistantModelSelectability:
                 ),
                 patch("codemie.rest_api.routers.assistant.management.check_user_can_access_assistant"),
                 patch("codemie.rest_api.routers.assistant.management._validate_remote_entities_and_raise"),
-                patch("codemie.rest_api.routers.assistant.management.category_service.validate_category_ids"),
+                patch(
+                    "codemie.rest_api.routers.assistant.management.category_service.validate_category_ids",
+                    side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
+                ),
                 patch(
                     "codemie.rest_api.routers.assistant.management.GuardrailService.sync_guardrail_assignments_for_entity"
                 ),

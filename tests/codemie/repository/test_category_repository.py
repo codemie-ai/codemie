@@ -95,13 +95,13 @@ class TestCategoryRepositoryNameSort:
     @patch(USAGE_PATH)
     @patch("codemie.repository.category_repository.Session")
     def test_name_sort_combines_categories_with_all_counts(self, mock_session_cls, mock_usage, mock_categories):
-        """A category used by assistant, workflow and hosted app gets all six counts and the total."""
+        """A category used by assistant, workflow, hosted app and skill gets all eight counts and the total."""
         mock_session = MagicMock()
         mock_session_cls.return_value.__enter__.return_value = mock_session
         mock_session.exec.return_value.one.return_value = 3
         mock_session.exec.return_value.all.return_value = [mock_categories[0], mock_categories[1]]
         mock_usage.return_value = _usage_for(
-            "engineering", "data-analytics", engineering=CategoryUsage(5, 3, 2, 1, 4, 6)
+            "engineering", "data-analytics", engineering=CategoryUsage(5, 3, 2, 1, 4, 6, 8, 9)
         )
 
         result = CategoryRepository.query(page=0, per_page=2)
@@ -114,7 +114,9 @@ class TestCategoryRepositoryNameSort:
         assert first["project_workflow_count"] == 1
         assert first["marketplace_hosted_app_count"] == 4
         assert first["project_hosted_app_count"] == 6
-        assert first["total_usage_count"] == 21
+        assert first["marketplace_skill_count"] == 8
+        assert first["project_skill_count"] == 9
+        assert first["total_usage_count"] == 38
         assert second["id"] == "data-analytics"
         assert second["total_usage_count"] == 0
         assert second["marketplace_assistants_count"] == 0

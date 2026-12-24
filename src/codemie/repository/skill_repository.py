@@ -30,7 +30,7 @@ from sqlmodel import Session, select
 from codemie.core.search_ranking import search_ranking
 from codemie.rest_api.models.mcp_rows import without_mcp_rows
 from codemie.rest_api.models.mcp_server_rows import SkillMcpServer
-from codemie.rest_api.models.skill import MarketplaceFilter, Skill, SkillSortBy, SkillVisibility, SkillCategory
+from codemie.rest_api.models.skill import MarketplaceFilter, Skill, SkillSortBy, SkillVisibility
 from codemie.rest_api.models.usage.skill_user_interaction import SkillUserInteraction
 from codemie.service.mcp.link_predicate import count_assets_using_config, uses_catalogue_clause
 
@@ -265,7 +265,7 @@ class SkillRepository:
         query,
         project: list[str] | None = None,
         visibility: SkillVisibility | None = None,
-        categories: list[SkillCategory] | None = None,
+        categories: list[str] | None = None,
         search_query: str | None = None,
         created_by: str | None = None,
         mcp_config_ids: list[str] | None = None,
@@ -298,7 +298,7 @@ class SkillRepository:
         if categories:
             # Filter skills matching ANY of the provided categories using @> (contains)
             # Same approach as AssistantFilter.compose_json_array_filter
-            conditions = [Skill.categories.op("@>")(json.dumps([c.value])) for c in categories]
+            conditions = [Skill.categories.op("@>")(json.dumps([c])) for c in categories]
             query = query.where(or_(*conditions))
 
         if search_query:
@@ -468,7 +468,7 @@ class SkillRepository:
         user_admin_projects: list[str] | None = None,
         project: list[str] | None = None,
         visibility: SkillVisibility | None = None,
-        categories: list[SkillCategory] | None = None,
+        categories: list[str] | None = None,
         search_query: str | None = None,
         created_by: str | None = None,
         page: int = 0,

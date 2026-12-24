@@ -230,12 +230,17 @@ def assistant_env(db, encryption):
         f"{ASSISTANT}.check_user_can_access_assistant",
         f"{ASSISTANT}._validate_remote_entities_and_raise",
         f"{ASSISTANT}._track_assistant_management_metric",
-        f"{ASSISTANT}.category_service.validate_category_ids",
         "codemie.service.llm.model_availability_service.ModelAvailabilityService.validate_model_for_asset_creation",
     )
     with ExitStack() as stack:
         for target in targets:
             stack.enter_context(patch(target))
+        stack.enter_context(
+            patch(
+                f"{ASSISTANT}.category_service.validate_category_ids",
+                side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
+            )
+        )
         yield db
 
 

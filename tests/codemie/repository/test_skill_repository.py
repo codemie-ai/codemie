@@ -26,7 +26,7 @@ from uuid import uuid4
 import pytest
 
 from codemie.repository.skill_repository import SkillRepository, SkillListResult
-from codemie.rest_api.models.skill import Skill, SkillVisibility, SkillCategory
+from codemie.rest_api.models.skill import Skill, SkillVisibility
 from codemie.core.models import CreatedByUser
 
 
@@ -314,17 +314,21 @@ class TestApplySkillFilters:
         from sqlmodel import select
 
         base_query = select(Skill)
-        categories = [SkillCategory.DEVELOPMENT, SkillCategory.TESTING]
+        categories = ["engineering", "quality-assurance"]
 
         # Act
         filtered_query = SkillRepository._apply_skill_filters(base_query, categories=categories)
 
         # Assert
         # Don't compile with literal_binds due to JSONB complexity, just verify query structure
-        sql_str = str(filtered_query.compile())
+        compiled = filtered_query.compile()
+        sql_str = str(compiled)
         # Should reference categories column and use @> (contains) operator with OR
         assert "categories" in sql_str.lower()
         assert "@>" in sql_str or "contains" in sql_str.lower()
+        assert sql_str.count("@>") == 2
+        assert " OR " in sql_str
+        assert sorted(compiled.params.values()) == ['["engineering"]', '["quality-assurance"]']
 
     def test_search_query_case_insensitive(self):
         """Test search query uses case-insensitive matching"""
@@ -353,7 +357,7 @@ class TestApplySkillFilters:
             base_query,
             project=["test-project"],
             visibility=SkillVisibility.PROJECT,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
             search_query="test",
         )
 
@@ -934,7 +938,7 @@ class TestListAccessibleToUser:
             [],
             project=["test-project"],
             visibility=SkillVisibility.PROJECT,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
             search_query="test",
         )
 

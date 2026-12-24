@@ -91,10 +91,12 @@ class CategoryResponse(BaseModel):
     project_workflow_count: int = Field(default=0, serialization_alias="projectWorkflowCount")
     marketplace_hosted_app_count: int = Field(default=0, serialization_alias="marketplaceHostedAppCount")
     project_hosted_app_count: int = Field(default=0, serialization_alias="projectHostedAppCount")
+    marketplace_skill_count: int = Field(default=0, serialization_alias="marketplaceSkillCount")
+    project_skill_count: int = Field(default=0, serialization_alias="projectSkillCount")
     total_usage_count: int = Field(
         default=0,
         serialization_alias="totalUsageCount",
-        description="Sum of all assistant, workflow and hosted app counts",
+        description="Sum of all assistant, workflow, hosted app and skill counts",
     )
     date: datetime = Field(serialization_alias="createdAt")
     update_date: Optional[datetime] = Field(default=None, serialization_alias="updatedAt")

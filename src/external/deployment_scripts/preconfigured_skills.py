@@ -24,16 +24,20 @@ and accessible to all users.
 import base64
 import mimetypes
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import yaml
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlmodel import Session, select
 
 from codemie.configs import config, logger
 from codemie.core.models import SYSTEM_USER
 from codemie.repository.repository_factory import FileRepositoryFactory
 from codemie.repository.skill_repository import SkillRepository
 from codemie.rest_api.models.assistant import ToolKitDetails
-from codemie.rest_api.models.skill import SkillCategory, SkillCompanionFilePayload, SkillVisibility
+from codemie.rest_api.models.category import Category
+from codemie.rest_api.models.skill import SkillCompanionFilePayload, SkillVisibility
 from codemie.rest_api.utils.default_applications import CODEMIE_PROJECT_NAME
 from codemie.service.skill_service import SkillService
 from codemie_tools.base.models import ToolSet
@@ -42,6 +46,11 @@ from codemie_tools.base.models import ToolSet
 preconfigured_skill_ids: dict[str, str] = {}
 _BUNDLE_TEMPLATE_FILENAMES = ("skill.yaml", "skill.yml")
 _COMPANION_DIRECTORIES = ("references", "assets")
+
+# Category ids a template may name that are not among the seed rows of assistant-categories.yaml
+_EXTRA_DEFAULT_CATEGORIES = {"talent-acquisition": "Talent Acquisition", "other": "Other"}
+_FALLBACK_CATEGORY_ID = "other"
+_SEED_CATEGORIES_FILE = Path(__file__).resolve().parents[3] / "config" / "categories" / "assistant-categories.yaml"
 
 
 def get_preconfigured_skill_id_by_name(name: str) -> str | None:
@@ -200,6 +209,63 @@ def _parse_template_toolkits(template: dict) -> list[ToolKitDetails] | None:
         return None
 
 
+def _default_category_names() -> dict[str, str]:
+    """Default name of every category id a template may use: the seed rows plus Talent Acquisition and Other."""
+    with _SEED_CATEGORIES_FILE.open(encoding="utf-8") as file:
+        seed = yaml.safe_load(file) or {}
+    names = {row["id"]: row["name"] for row in seed.get("categories", [])}
+    return {**names, **_EXTRA_DEFAULT_CATEGORIES}
+
+
+def _category_for(session: Session, category_id: str, default_names: dict[str, str]) -> str | None:
+    """The platform category that stands for ``category_id``: its id, else the default name, else a new row.
+
+    A category an admin recreated under another id is found by its name (names are unique). A missing one is
+    inserted with its default id and name; ``ON CONFLICT DO NOTHING`` leaves a concurrent insert alone, and the
+    row is read back by name. Returns None for an id without a default name."""
+    if session.get(Category, category_id):
+        return category_id
+    name = default_names.get(category_id)
+    if not name:
+        return None
+    by_name = session.exec(select(Category).where(Category.name == name)).first()
+    if by_name is None:
+        now = datetime.now(UTC)
+        session.execute(
+            pg_insert(Category.__table__)
+            .values(id=category_id, name=name, description="", date=now, update_date=now)
+            .on_conflict_do_nothing()
+        )
+        by_name = session.exec(select(Category).where(Category.name == name)).first()
+    return by_name.id if by_name else None
+
+
+def _resolve_template_categories(ids: list[str]) -> list[str] | None:
+    """Map a template's category ids to platform category ids; None when the platform list cannot be used.
+
+    Each id resolves by id, else by its default name, else by inserting the default row, else to Other (resolved
+    the same way). The result has no duplicates. An empty or unreadable platform list returns None, so the caller
+    leaves a skill's categories as they are instead of writing an empty list."""
+    try:
+        with Session(Category.get_engine()) as session:
+            if session.exec(select(Category.id).limit(1)).first() is None:
+                logger.warning("Platform category list is empty; preconfigured skills keep their categories")
+                return None
+            default_names = _default_category_names()
+            resolved: list[str] = []
+            for category_id in ids:
+                target = _category_for(session, category_id, default_names)
+                if target is None:
+                    target = _category_for(session, _FALLBACK_CATEGORY_ID, default_names)
+                if target is not None and target not in resolved:
+                    resolved.append(target)
+            session.commit()
+            return resolved
+    except Exception as e:
+        logger.error(f"Failed to resolve preconfigured skill categories: {e}", exc_info=True)
+        return None
+
+
 def create_or_update_skill(template: dict) -> str | None:
     """
     Create a preconfigured skill from template if it doesn't exist, or update if it does.
@@ -220,8 +286,8 @@ def create_or_update_skill(template: dict) -> str | None:
         project=project,
     )
 
-    # Parse categories from template (filter valid ones)
-    categories = [cat for cat in template.get('categories', []) if cat in [e.value for e in SkillCategory]]
+    # Platform category ids for the template's categories; None keeps the skill's categories as they are
+    categories = _resolve_template_categories(template.get('categories', []))
 
     if existing_skill:
         logger.info(f"Skill '{skill_name}' already exists, updating...")
@@ -231,8 +297,9 @@ def create_or_update_skill(template: dict) -> str | None:
             "description": template.get("description", ""),
             "content": template.get("content", ""),
             "visibility": SkillVisibility(template.get("visibility", "public")),
-            "categories": categories,
         }
+        if categories is not None:
+            updates["categories"] = categories
         parsed_toolkits = _parse_template_toolkits(template)
         if parsed_toolkits is not None:
             updates["toolkits"] = parsed_toolkits
@@ -257,10 +324,11 @@ def create_or_update_skill(template: dict) -> str | None:
         "project": project,
         "visibility": SkillVisibility(template.get("visibility", "public")),
         "created_by": SYSTEM_USER,
-        "categories": categories,
         "companion_files": [],
         "toolkits": _parse_template_toolkits(template) or [],
     }
+    if categories is not None:
+        skill_data["categories"] = categories
 
     try:
         new_skill = SkillRepository.create(skill_data)

@@ -30,7 +30,7 @@ from codemie.rest_api.models.skill import (
     SkillAttachRequest,
     SkillBundlePreviewResponse,
     SkillBulkAttachRequest,
-    SkillCategory,
+    SkillCategoryResponse,
     SkillCompanionFileMetadata,
     SkillCompanionFileResponse,
     MIN_CONTENT_LENGTH,
@@ -56,6 +56,7 @@ from codemie.rest_api.routers.assistant._model_selection import validate_model_s
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
 from codemie.rest_api.models.usage.assistant_user_interaction import ReactionType
+from codemie.service.assistant.category_service import category_service
 from codemie.service.skill_service import SkillService
 from codemie.service.skill_generator_service import SkillGeneratorService
 from codemie.service.skill_user_interaction_service import skill_user_interaction_service
@@ -163,15 +164,18 @@ def _parse_visibility(visibility_str: str | None) -> SkillVisibility | None:
         )
 
 
-def _parse_categories(categories_str: list | None) -> list[SkillCategory] | None:
+def _parse_categories(categories_str: list | None) -> list[str] | None:
     """
-    Convert category strings to enums.
+    Read the category ids of the list filter.
+
+    The ids are not checked against the platform category list: an id that no skill carries (a deleted
+    category, an old enum value in a saved link) simply matches nothing.
 
     Args:
-        categories_str: List of category strings from request
+        categories_str: List of category ids from request
 
     Returns:
-        List of SkillCategory enums or None
+        List of category ids or None
 
     Raises:
         ExtendedHTTPException: If categories format or values are invalid
@@ -187,15 +191,15 @@ def _parse_categories(categories_str: list | None) -> list[SkillCategory] | None
             help="Check the categories filter format",
         )
 
-    try:
-        return [SkillCategory(cat) for cat in categories_str]
-    except ValueError as e:
+    if not all(isinstance(cat, str) for cat in categories_str):
         raise ExtendedHTTPException(
             code=status.HTTP_400_BAD_REQUEST,
             message="Invalid category value",
-            details=f"Invalid category in list: {str(e)}",
-            help=f"Categories must be one of: {', '.join([c.value for c in SkillCategory])}",
+            details="Categories must be an array of strings",
+            help="Check the categories filter format",
         )
+
+    return list(categories_str)
 
 
 # =============================================================================
@@ -304,7 +308,7 @@ def list_skills(
     # Convert visibility string to enum
     visibility = _parse_visibility(visibility_str)
 
-    # Convert categories strings to enums
+    # Category ids as sent; an unknown id matches nothing
     categories = _parse_categories(categories_str)
 
     # No validation needed - backend will handle sorting based on available context
@@ -333,14 +337,17 @@ def list_skills(
 @router.get(
     "/skills/categories",
     status_code=status.HTTP_200_OK,
+    response_model=list[SkillCategoryResponse],
 )
 def list_skill_categories(
     user: User = Depends(authenticate),
 ):
     """
     List all available skill categories.
+
+    A view of the platform category list (id as value, name as label, ordered by name), kept for the UI contract.
     """
-    return [{"value": c.value, "label": c.value.replace("_", " ").title()} for c in SkillCategory]
+    return [SkillCategoryResponse(value=c.id, label=c.name) for c in category_service.get_categories()]
 
 
 @router.get(

@@ -93,7 +93,7 @@ def marketplace_publish_env(marketplace_assistant_mock):
         ),
         patch(
             "codemie.rest_api.routers.assistant._sub_assistants.category_service.validate_category_ids",
-            return_value=None,
+            side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
         ),
         patch(
             "codemie.service.llm_service.utils.set_llm_context",
@@ -558,7 +558,10 @@ async def test_publish_assistant_with_subassistants():
         patch.object(sub2_mock, "update") as mock_update_sub2,
         patch("codemie.rest_api.routers.assistant.marketplace._track_assistant_management_metric"),
         patch("codemie.rest_api.routers.assistant._sub_assistants._track_assistant_management_metric"),
-        patch("codemie.service.assistant.category_service.category_service.validate_category_ids", return_value=None),
+        patch(
+            "codemie.service.assistant.category_service.category_service.validate_category_ids",
+            side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
+        ),
         patch(
             "codemie.rest_api.routers.assistant.marketplace.AssistantGeneratorService.validate_assistant_for_publish",
             return_value=quality_validation_mock,
@@ -627,7 +630,10 @@ async def test_publish_assistant_with_subassistants_and_settings():
         patch.object(sub1_mock, "update") as mock_update_sub1,
         patch("codemie.rest_api.routers.assistant.marketplace._track_assistant_management_metric"),
         patch("codemie.rest_api.routers.assistant._sub_assistants._track_assistant_management_metric"),
-        patch("codemie.service.assistant.category_service.category_service.validate_category_ids", return_value=None),
+        patch(
+            "codemie.service.assistant.category_service.category_service.validate_category_ids",
+            side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
+        ),
         patch(
             "codemie.rest_api.routers.assistant.marketplace.AssistantGeneratorService.validate_assistant_for_publish",
             return_value=quality_validation_mock,
@@ -664,6 +670,71 @@ async def test_publish_assistant_with_subassistants_and_settings():
         response_data = response.json()
         assert f"Assistant {assistant_id} published to marketplace successfully" in response_data["message"]
         assert "1 sub-assistant(s)" in response_data["message"]
+
+
+@pytest.mark.asyncio
+async def test_publish_stores_duplicate_categories_once_for_assistant_and_sub_assistant():
+    """EPMCDME-19178: a category sent twice is stored once, on the assistant and its sub-assistant."""
+    from codemie.rest_api.models.category import Category
+    from codemie.service.assistant.category_service import DatabaseCategoryService
+
+    assistant_id = "456"
+    assistant_mock = MagicMock()
+    assistant_mock.id = assistant_id
+    assistant_mock.is_global = False
+    assistant_mock.assistant_ids = ["sub1"]
+
+    sub1_mock = MagicMock()
+    sub1_mock.id = "sub1"
+    sub1_mock.is_global = False
+    sub1_mock.toolkits = []
+    sub1_mock.mcp_servers = []
+    sub1_mock.categories = []
+
+    def find_by_id_side_effect(id_val):
+        return {assistant_id: assistant_mock, "sub1": sub1_mock}.get(id_val)
+
+    quality_validation_mock = QualityValidationResult(
+        decision="accept",
+        reasoning_comment="Assistant is well-configured and ready for publication.",
+        recommendations=None,
+    )
+
+    with (
+        patch(
+            "codemie.rest_api.routers.assistant.marketplace.Assistant.find_by_id", side_effect=find_by_id_side_effect
+        ),
+        patch("codemie.core.ability.Ability.can", return_value=True),
+        patch.object(assistant_mock, "update"),
+        patch.object(sub1_mock, "update"),
+        patch("codemie.rest_api.routers.assistant.marketplace._track_assistant_management_metric"),
+        patch("codemie.rest_api.routers.assistant._sub_assistants._track_assistant_management_metric"),
+        patch.object(
+            DatabaseCategoryService,
+            "_get_categories_by_ids",
+            side_effect=lambda ids: [Category(id=i, name=i) for i in set(ids)],
+        ),
+        patch(
+            "codemie.rest_api.routers.assistant.marketplace.AssistantGeneratorService.validate_assistant_for_publish",
+            return_value=quality_validation_mock,
+        ),
+    ):
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.post(
+                f"/v1/assistants/{assistant_id}/marketplace/publish",
+                headers={"Authorization": "Bearer testtoken"},
+                json={
+                    "categories": ["engineering", "engineering"],
+                    "sub_assistants_settings": [
+                        {"assistant_id": "sub1", "categories": ["productivity", "productivity"]}
+                    ],
+                },
+            )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert assistant_mock.categories == ["engineering"]
+    assert sub1_mock.categories == ["productivity"]
 
 
 @pytest.mark.asyncio
@@ -908,7 +979,10 @@ async def _publish(assistant_mock, gate_enabled: bool):
             return_value=quality_validation_mock,
         ),
         patch("codemie.service.monitoring.base_monitoring_service.send_log_metric"),
-        patch("codemie.service.assistant.category_service.category_service.validate_category_ids", return_value=None),
+        patch(
+            "codemie.service.assistant.category_service.category_service.validate_category_ids",
+            side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
+        ),
         patch("codemie.rest_api.routers.assistant.marketplace._index_marketplace_assistant"),
         # The gate itself and the SUBMIT transition are stubbed so this stays
         # what it was written to be: a characterisation test of
@@ -1246,7 +1320,7 @@ async def _post_publish_route(assistant_id: str, route: str, body: dict, assista
         patch("codemie.core.ability.Ability.can", side_effect=can),
         patch(
             "codemie.rest_api.routers.assistant._sub_assistants.category_service.validate_category_ids",
-            return_value=None,
+            side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
         ),
         patch("codemie.rest_api.routers.assistant.marketplace.validate_assistant_inline_integrations") as inline,
         patch("codemie.rest_api.routers.assistant.marketplace._enforce_publish_gates") as gates,

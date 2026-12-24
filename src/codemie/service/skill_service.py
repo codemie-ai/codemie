@@ -47,7 +47,6 @@ from codemie.repository.skill_repository import SkillRepository
 from codemie.rest_api.models.skill import (
     MarketplaceFilter,
     Skill,
-    SkillCategory,
     SkillBundlePreviewResponse,
     SkillCompanionFileMetadata,
     SkillCompanionFilePayload,
@@ -61,6 +60,7 @@ from codemie.rest_api.models.skill import (
     SkillVisibility,
 )
 from codemie.rest_api.security.user import User
+from codemie.service.assistant.category_service import category_service
 from codemie.service.monitoring.skill_monitoring_service import SkillMonitoringService
 from codemie.service.skill_bundle_seed_policy import compute_bundle_warning, compute_preview_bundle_warning
 from codemie.service.file_service.blob_ref_rules import content_addressed_key
@@ -335,7 +335,7 @@ class SkillService:
         user: User,
         project: list[str] | None = None,
         visibility: SkillVisibility | None = None,
-        categories: list[SkillCategory] | None = None,
+        categories: list[str] | None = None,
         search_query: str | None = None,
         created_by: str | None = None,
         page: int = 0,
@@ -569,7 +569,7 @@ class SkillService:
             "content": request.content,
             "project": request.project,
             "visibility": request.visibility,
-            "categories": [c.value for c in request.categories],
+            "categories": category_service.require_valid_category_ids(request.categories),
             "toolkits": request.toolkits,
             "mcp_servers": request.mcp_servers,
             "companion_files": [],
@@ -681,7 +681,7 @@ class SkillService:
         if request.visibility is not None:
             updates["visibility"] = request.visibility
         if request.categories is not None:
-            updates["categories"] = [c.value for c in request.categories]
+            updates["categories"] = category_service.require_valid_category_ids(request.categories)
         if request.toolkits is not None:
             updates["toolkits"] = request.toolkits
         if request.mcp_servers is not None:
@@ -1361,6 +1361,9 @@ description: {skill.description}
                 details="Only the skill owner or administrators can publish skills to marketplace",
                 help="Contact an administrator or the skill owner",
             )
+
+        if categories is not None:
+            categories = category_service.require_valid_category_ids(categories)
 
         # Validate business rules for already-public skills
         if skill.visibility == SkillVisibility.PUBLIC and categories and categories != skill.categories:

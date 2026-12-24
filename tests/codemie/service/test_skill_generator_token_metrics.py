@@ -54,8 +54,18 @@ def _make_summary(request_id="req-skill-1", tokens_usage=None):
     )
 
 
-class TestGenerateSkillDetailsTokenMetrics(unittest.TestCase):
+class _PlatformCategoriesMixin:
+    """The generator reads the platform categories; these tests are about metrics, not categories."""
+
+    def _no_platform_categories(self):
+        patcher = patch("codemie.service.skill_generator_service.category_service.get_categories", return_value=[])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class TestGenerateSkillDetailsTokenMetrics(_PlatformCategoriesMixin, unittest.TestCase):
     def setUp(self):
+        self._no_platform_categories()
         self.mock_user = MagicMock()
         self.mock_user.id = "user-1"
         self.request_id = "req-skill-1"
@@ -151,8 +161,9 @@ class TestGenerateSkillDetailsTokenMetrics(unittest.TestCase):
         mock_rsm.clear_summary.assert_called_once_with(self.request_id)
 
 
-class TestRefineSkillDetailsTokenMetrics(unittest.TestCase):
+class TestRefineSkillDetailsTokenMetrics(_PlatformCategoriesMixin, unittest.TestCase):
     def setUp(self):
+        self._no_platform_categories()
         self.mock_user = MagicMock()
         self.mock_user.id = "user-1"
         self.request_id = "req-skill-2"

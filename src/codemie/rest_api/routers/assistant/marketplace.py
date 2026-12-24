@@ -578,7 +578,7 @@ def publish_assistant_to_marketplace(
 
     # Get the assistant
     assistant = get_assistant_by_id_or_raise(assistant_id)
-    _validate_publish_marketplace(assistant, user, request.categories)
+    request.categories = _validate_publish_marketplace(assistant, user, request.categories)
     ensure_tree_publishable(assistant, user)
 
     # Set LiteLLM context with user's credentials

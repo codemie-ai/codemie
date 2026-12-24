@@ -216,6 +216,21 @@ class TestRejectUnreviewedSubAssistantChanges:
         )
         subs._reject_unreviewed_sub_assistant_changes(_sub("APPROVED"), settings)
 
+    @pytest.mark.parametrize("status", ["APPROVED", "PENDING_REVIEW"])
+    @pytest.mark.parametrize("stored", [["cat-1"], ["cat-1", "cat-1"]])
+    @pytest.mark.parametrize("sent", [["cat-1"], ["cat-1", "cat-1"]])
+    def test_repeated_category_id_is_not_a_change(self, status, stored, sent):
+        settings = SubAssistantPublishSettings(assistant_id="sub-1", categories=sent)
+        subs._reject_unreviewed_sub_assistant_changes(_sub(status, categories=stored), settings)
+
+    @pytest.mark.parametrize("status", ["APPROVED", "PENDING_REVIEW"])
+    @pytest.mark.parametrize("stored", [["cat-1"], ["cat-1", "cat-1"]])
+    def test_different_category_is_still_a_change(self, status, stored):
+        settings = SubAssistantPublishSettings(assistant_id="sub-1", categories=["cat-1", "cat-2"])
+        with pytest.raises(ExtendedHTTPException) as exc:
+            subs._reject_unreviewed_sub_assistant_changes(_sub(status, categories=stored), settings)
+        assert exc.value.code == 409
+
     def test_visibility_only_settings_allowed(self):
         subs._reject_unreviewed_sub_assistant_changes(
             _sub("APPROVED"), SubAssistantPublishSettings(assistant_id="sub-1", is_global=False)

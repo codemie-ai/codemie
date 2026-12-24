@@ -178,11 +178,13 @@ def test_guard_category_round_trip_fails_when_a_field_is_omitted():
 
 # The envelope's skill spec has no slot for these: toolkit integration settings, MCP catalog ids, companion files.
 SKILL_NOT_EXPORTED = {"toolkits", "mcp_servers", "companion_files"}
+# stored category id -> name; the stored order is the order of the sorted names (what an export writes)
+SKILL_CATEGORY_NAMES = {"cat-id-2": "Code Review", "cat-id-1": "Support"}
 
 
 def _skill() -> Skill:
     from codemie.rest_api.models.assistant import ToolDetails, ToolKitDetails
-    from codemie.rest_api.models.skill import SkillCategory, SkillVisibility
+    from codemie.rest_api.models.skill import SkillVisibility
 
     return Skill(
         id="skill-uuid-1",
@@ -192,7 +194,7 @@ def _skill() -> Skill:
         + "Check the diff carefully, line by line, and report every correctness problem you find. " * 2,
         project="demo",
         visibility=SkillVisibility.PROJECT,
-        categories=[SkillCategory.CODE_REVIEW.value],
+        categories=list(SKILL_CATEGORY_NAMES),
         toolkits=[ToolKitDetails(toolkit="git", tools=[ToolDetails(name="diff"), ToolDetails(name="log")])],
         mcp_servers=[],
         enabled_builtin_subagents=[],
@@ -221,22 +223,34 @@ def _skill_persistence(skill: Skill) -> Iterator[None]:
         patch("codemie.service.skill_service.SkillRepository.count_assistants_using_skill", return_value=0),
         patch("codemie.service.skill_service.SkillService._get_skill_or_raise", return_value=skill),
         patch("codemie.service.skill_service.SkillMonitoringService.send_skill_management_metric"),
+        patch(
+            "codemie.service.skill_service.category_service.require_valid_category_ids",
+            side_effect=lambda ids: list(dict.fromkeys(ids)),
+        ),
     ):
         yield
 
 
+def _skill_exporter() -> Any:
+    from codemie.service.iac_export.exporters.skill import SkillExporter
+    from codemie.service.iac_export.references import NameEntry, NameResolver
+
+    entries = [NameEntry(i, n) for i, n in SKILL_CATEGORY_NAMES.items()]
+    return SkillExporter(resolver=NameResolver(lookup=lambda kind, scope: entries))
+
+
 def _skill_update_body(spec: dict[str, Any]) -> dict[str, Any]:
     """Document -> SkillUpdateRequest body. The envelope's skill spec has no toolkits / mcp_servers, so the request
-    leaves them unset and the update keeps the stored ones (like companion files)."""
-    return dict(spec)
+    leaves them unset and the update keeps the stored ones (like companion files). Category names become ids, as
+    the apply engine does."""
+    ids = {name: id_ for id_, name in SKILL_CATEGORY_NAMES.items()}
+    return {**spec, "categories": [ids[name] for name in spec.get("categories", [])]}
 
 
 def _roundtrip_skill(skill: Skill, spec_edit: Callable[[dict], dict] = lambda s: s) -> tuple[dict, Skill]:
-    from codemie.service.iac_export.exporters.skill import SkillExporter
-
     before = _snapshot(skill)
     with _skill_persistence(skill):
-        spec = spec_edit(_spec(SkillExporter().export(skill.id, _admin())))
+        spec = spec_edit(_spec(_skill_exporter().export(skill.id, _admin())))
         body = _skill_update_body(spec)
         SkillUpdateRequest(**body)
         response = _client(skill_router.router).put(f"/v1/skills/{skill.id}", json=body)
@@ -251,22 +265,18 @@ def test_skill_round_trip_leaves_entity_unchanged():
 
 
 def test_skill_spec_covers_every_update_field():
-    from codemie.service.iac_export.exporters.skill import SkillExporter
-
     skill = _skill()
     with _skill_persistence(skill):
-        spec = _spec(SkillExporter().export(skill.id, _admin()))
+        spec = _spec(_skill_exporter().export(skill.id, _admin()))
     _assert_covers(spec, SkillUpdateRequest, not_exported=SKILL_NOT_EXPORTED)
 
 
 def test_guard_skill_completeness_check_fails_when_a_field_is_omitted():
     # Every SkillUpdateRequest field has keep-the-stored-value semantics, so an omission cannot change the stored
     # entity; the completeness check is what catches it.
-    from codemie.service.iac_export.exporters.skill import SkillExporter
-
     skill = _skill()
     with _skill_persistence(skill):
-        spec = _spec(SkillExporter().export(skill.id, _admin()))
+        spec = _spec(_skill_exporter().export(skill.id, _admin()))
     with pytest.raises(AssertionError, match="visibility"):
         _assert_covers(_without(spec, "visibility"), SkillUpdateRequest, not_exported=SKILL_NOT_EXPORTED)
 
@@ -616,7 +626,7 @@ def _assistant_persistence(assistant: Any) -> Iterator[None]:
         patch(f"{mod}._validate_remote_entities_and_raise"),
         patch(f"{mod}._track_assistant_management_metric"),
         patch(f"{mod}._filter_invalid_datasources"),
-        patch(f"{mod}.category_service.validate_category_ids"),
+        patch(f"{mod}.category_service.validate_category_ids", side_effect=lambda ids, **kw: list(dict.fromkeys(ids))),
         patch(f"{mod}.GuardrailService.sync_guardrail_assignments_for_entity"),
         patch.object(Assistant, "update"),
         patch.object(Assistant, "refresh_marketplace_columns_from_db"),

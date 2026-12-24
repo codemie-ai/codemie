@@ -140,5 +140,4 @@ project: codemie
 visibility: public
 categories:
   - architecture
-  - system_design
-  - documentation
+  - knowledge-management

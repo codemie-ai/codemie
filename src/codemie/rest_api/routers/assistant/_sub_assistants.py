@@ -99,7 +99,10 @@ def _reject_unreviewed_sub_assistant_changes(
     changed = (
         (settings.toolkits is not None and dump(settings.toolkits) != dump(sub_assistant.toolkits))
         or (settings.mcp_servers is not None and dump(settings.mcp_servers) != dump(sub_assistant.mcp_servers))
-        or (bool(settings.categories) and list(settings.categories) != list(sub_assistant.categories or []))
+        or (
+            bool(settings.categories)
+            and list(dict.fromkeys(settings.categories)) != list(dict.fromkeys(sub_assistant.categories or []))
+        )
     )
     if changed:
         raise ExtendedHTTPException(
@@ -141,8 +144,7 @@ def _apply_sub_assistant_settings(sub_assistant: Assistant, settings: Optional[S
 
     # Update categories if provided
     if settings.categories:
-        category_service.validate_category_ids(settings.categories, required=True)
-        sub_assistant.categories = settings.categories
+        sub_assistant.categories = category_service.validate_category_ids(settings.categories, required=True)
 
     return is_global
 
@@ -352,7 +354,7 @@ def _publish_sub_assistants(
     return published_count
 
 
-def _validate_publish_marketplace(assistant, user, categories: list[str]):
+def _validate_publish_marketplace(assistant, user, categories: list[str]) -> list[str]:
     """
     Validate that an assistant can be published to the marketplace.
 
@@ -360,7 +362,9 @@ def _validate_publish_marketplace(assistant, user, categories: list[str]):
     - User has write access to the assistant
     - Remote entities (e.g., Bedrock agents) exist if applicable
     - Categories are valid and exist in the database
+
+    Returns the validated category ids, each once, in the order sent.
     """
     check_user_can_access_assistant(user, assistant, "write", Action.WRITE)
     _validate_remote_entities_and_raise(assistant)
-    category_service.validate_category_ids(categories, required=True)
+    return category_service.validate_category_ids(categories, required=True)

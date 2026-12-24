@@ -15,15 +15,17 @@
 """
 Single source of truth for how many entities use a category.
 
-Counts assistants, workflows and non-deleted hosted applications, split into
-marketplace (is_global is true) and project (everything else, including NULL).
+Counts assistants, workflows, non-deleted hosted applications and skills, split into
+marketplace and project (everything else, including NULL). Each source says what marketplace means for
+it: ``is_global`` is true for assistants, workflows and hosted applications, ``visibility`` is public
+for skills (a private skill is a project skill).
 """
 
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import ColumnElement
 from sqlalchemy.dialects.postgresql import array
@@ -40,6 +42,8 @@ class CategoryUsage:
     project_workflows: int = 0
     marketplace_hosted_apps: int = 0
     project_hosted_apps: int = 0
+    marketplace_skills: int = 0
+    project_skills: int = 0
 
     @property
     def total(self) -> int:
@@ -50,10 +54,12 @@ class CategoryUsage:
             + self.project_workflows
             + self.marketplace_hosted_apps
             + self.project_hosted_apps
+            + self.marketplace_skills
+            + self.project_skills
         )
 
     def as_counts(self) -> dict[str, int]:
-        """Repository/service dict form: six counts plus total_usage_count."""
+        """Repository/service dict form: eight counts plus total_usage_count."""
         return {
             "marketplace_assistants_count": self.marketplace_assistants,
             "project_assistants_count": self.project_assistants,
@@ -61,54 +67,92 @@ class CategoryUsage:
             "project_workflow_count": self.project_workflows,
             "marketplace_hosted_app_count": self.marketplace_hosted_apps,
             "project_hosted_app_count": self.project_hosted_apps,
+            "marketplace_skill_count": self.marketplace_skills,
+            "project_skill_count": self.project_skills,
             "total_usage_count": self.total,
         }
+
+
+class _Source(NamedTuple):
+    """One entity type that uses categories, and how its items split into marketplace and project."""
+
+    model: type[SQLModel]
+    live_only: bool
+    kind: str
+    marketplace: ColumnElement[bool]
+    marketplace_attr: str
+    project_attr: str
 
 
 def _in_use(model: type[SQLModel], category_ids: Sequence[str], live_only: bool) -> ColumnElement[bool]:
     """The one rule for "this item uses one of these categories", shared by the counts and the names.
 
-    ``?|`` is served by the GIN index on ``categories``; ``live_only`` leaves out soft-deleted items."""
-    used = model.categories.has_any(array(list(category_ids)))
+    ``?|`` is served by the GIN index on ``categories``; ``live_only`` leaves out soft-deleted items.
+    Only array values are read: a JSON null or a scalar is not a category list (and cannot be unnested)."""
+    used = (func.jsonb_typeof(model.categories) == "array") & model.categories.has_any(array(list(category_ids)))
     if live_only:
         used = used & model.deleted_at.is_(None)
     return used
 
 
-def _sources() -> tuple[tuple[type[SQLModel], bool, str, str, str], ...]:
-    """(model, live_only, kind, marketplace attr, project attr) for every entity type that uses categories."""
+def _sources() -> tuple[_Source, ...]:
+    """Every entity type that uses categories, each with its own "is in the marketplace" expression."""
     # Local imports: models import this package indirectly (circular-import risk)
     from codemie.core.workflow_models import WorkflowConfig
     from codemie.rest_api.models.assistant import Assistant
     from codemie.rest_api.models.hosted_application import HostedApplications
+    from codemie.rest_api.models.skill import Skill, SkillVisibility
 
     return (
-        (Assistant, False, "assistants", "marketplace_assistants", "project_assistants"),
-        (WorkflowConfig, False, "workflows", "marketplace_workflows", "project_workflows"),
-        (HostedApplications, True, "hosted_apps", "marketplace_hosted_apps", "project_hosted_apps"),
+        _Source(
+            Assistant,
+            False,
+            "assistants",
+            Assistant.is_global.is_(True),
+            "marketplace_assistants",
+            "project_assistants",
+        ),
+        _Source(
+            WorkflowConfig,
+            False,
+            "workflows",
+            WorkflowConfig.is_global.is_(True),
+            "marketplace_workflows",
+            "project_workflows",
+        ),
+        _Source(
+            HostedApplications,
+            True,
+            "hosted_apps",
+            HostedApplications.is_global.is_(True),
+            "marketplace_hosted_apps",
+            "project_hosted_apps",
+        ),
+        _Source(
+            Skill, False, "skills", Skill.visibility == SkillVisibility.PUBLIC, "marketplace_skills", "project_skills"
+        ),
     )
 
 
-def _grouped_counts(
-    session: Session, model: type[SQLModel], category_ids: Sequence[str], live_only: bool = False
-) -> Sequence[Any]:
+def _grouped_counts(session: Session, source: _Source, category_ids: Sequence[str]) -> Sequence[Any]:
     """One grouped query: (category_id, marketplace_count, project_count) for a model.
 
     The inner select keeps only items that use one of the categories (index-served), and the outer
     ``IN`` keeps only the asked categories of those items. The unnested rows are distinct per item,
     so an item that lists the same category twice counts once."""
+    model = source.model
     unnested = (
         select(
             model.id.label("item_id"),
             func.jsonb_array_elements_text(model.categories).label("category_id"),
-            model.is_global.label("is_global"),
+            source.marketplace.label("is_marketplace"),
         )
         .select_from(model)
-        .where(_in_use(model, category_ids, live_only))
+        .where(_in_use(model, category_ids, source.live_only))
         .distinct()
     )
     sub = unnested.subquery()
-    is_marketplace = sub.c.is_global.is_(True)
+    is_marketplace = sub.c.is_marketplace
     query = (
         select(
             sub.c.category_id,
@@ -122,17 +166,17 @@ def _grouped_counts(
 
 
 def count_category_usage(session: Session, category_ids: list[str]) -> dict[str, CategoryUsage]:
-    """Count usage for the given categories (three queries in total, any number of ids)."""
+    """Count usage for the given categories (four queries in total, any number of ids)."""
     result = {cid: CategoryUsage() for cid in category_ids}
     if not category_ids:
         return result
 
-    for model, live_only, _kind, marketplace_attr, project_attr in _sources():
-        for category_id, marketplace, project in _grouped_counts(session, model, category_ids, live_only):
+    for source in _sources():
+        for category_id, marketplace, project in _grouped_counts(session, source, category_ids):
             usage = result.get(category_id)
             if usage is not None:
-                setattr(usage, marketplace_attr, int(marketplace or 0))
-                setattr(usage, project_attr, int(project or 0))
+                setattr(usage, source.marketplace_attr, int(marketplace or 0))
+                setattr(usage, source.project_attr, int(project or 0))
     return result
 
 
@@ -141,11 +185,14 @@ def category_usage_names(
 ) -> dict[str, list[str]]:
     """Names of the items of each asked kind that use a category, by the same rule as the counts.
 
-    ``kinds`` are "assistants", "workflows" and "hosted_apps"; at most ``limit`` names per kind, by name."""
+    ``kinds`` are "assistants", "workflows", "hosted_apps" and "skills"; at most ``limit`` names per kind, by name."""
     names: dict[str, list[str]] = {}
-    for model, live_only, kind, _marketplace_attr, _project_attr in _sources():
-        if kind not in kinds:
+    for source in _sources():
+        if source.kind not in kinds:
             continue
-        query = select(model.name).where(_in_use(model, [category_id], live_only)).order_by(model.name).limit(limit)
-        names[kind] = list(session.exec(query).all())
+        model = source.model
+        query = (
+            select(model.name).where(_in_use(model, [category_id], source.live_only)).order_by(model.name).limit(limit)
+        )
+        names[source.kind] = list(session.exec(query).all())
     return names

@@ -220,7 +220,7 @@ def _integration_case() -> Case:
 
 def _skill_case() -> Case:
     from codemie.rest_api.models.assistant import ToolDetails, ToolKitDetails
-    from codemie.rest_api.models.skill import Skill, SkillCategory, SkillVisibility
+    from codemie.rest_api.models.skill import Skill, SkillVisibility
 
     skill = Skill(
         id=_pid(20),
@@ -229,7 +229,7 @@ def _skill_case() -> Case:
         content="# Review\n" + "Check the diff carefully, line by line, and report every problem you find. " * 2,
         project="demo",
         visibility=SkillVisibility.PROJECT,
-        categories=[SkillCategory.CODE_REVIEW.value],
+        categories=[_pid(22)],
         toolkits=[
             ToolKitDetails(toolkit="git", tools=[ToolDetails(name="diff"), ToolDetails(name="log")]),
             ToolKitDetails(toolkit="jira", tools=[ToolDetails(name="search")]),
@@ -252,11 +252,11 @@ def _skill_case() -> Case:
     return Case(
         kind="skill",
         entity_id=skill.id,
-        exporter=SkillExporter(),
+        exporter=SkillExporter(resolver=_resolver({"category": [(_pid(22), "Code Review")]})),
         persistence=persistence,
-        ids=[_pid(20), _pid(21)],
+        ids=[_pid(20), _pid(21), _pid(22)],
         secrets=[],
-        names=["code-reviewer"],
+        names=["code-reviewer", "Code Review"],
         shuffle=shuffle,
     )
 

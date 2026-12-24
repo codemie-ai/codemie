@@ -69,7 +69,7 @@ class SkillReactionResponse(BaseReactionResponse):
     description: str
     project: str
     visibility: str  # SkillVisibility value
-    categories: list[str]  # SkillCategory values
+    categories: list[str]  # platform category ids
 
 
 class UserReactionsResponse(BaseModel):

@@ -47,7 +47,8 @@ from codemie.rest_api.models.hosted_application import (
     HostedApplicationVersions,
 )
 from codemie.rest_api.models.mcp_config import MCPConfig
-from codemie.rest_api.models.mcp_server_rows import WorkflowMcpServer
+from codemie.rest_api.models.mcp_server_rows import SkillMcpServer, WorkflowMcpServer
+from codemie.rest_api.models.skill import Skill, SkillVisibility
 from codemie.rest_api.models.user_management import UserDB
 from codemie.rest_api.security.user import User
 from codemie.service.workflow_config.workflow_config_index_service import WorkflowConfigIndexService, WorkflowScope
@@ -80,8 +81,8 @@ def engine(monkeypatch):
         json_serializer=lambda v: json.dumps(v, default=pydantic_encoder),  # as PostgresClient does
     )
     try:
-        # ``Assistant`` and ``HostedApplications`` only so the public ``count_category_usage`` can run its three
-        # queries; the lists under test read ``workflows`` alone.
+        # ``Assistant``, ``HostedApplications`` and ``Skill`` only so the public ``count_category_usage`` can run its
+        # four queries; the workflow lists under test read ``workflows`` alone.
         SQLModel.metadata.create_all(
             engine,
             tables=[
@@ -94,6 +95,8 @@ def engine(monkeypatch):
                 HostedApplicationVersions.__table__,
                 HostedApplicationJobs.__table__,
                 HostedApplicationStorageAttempts.__table__,
+                Skill.__table__,
+                SkillMcpServer.__table__,
             ],
         )
         monkeypatch.setattr(postgres.PostgresClient, "get_engine", classmethod(lambda cls: engine))
@@ -202,3 +205,74 @@ def test_is_global_is_not_null_on_workflows(engine):
     with pytest.raises(IntegrityError):
         with engine.begin() as conn:
             conn.execute(text("UPDATE workflows SET is_global = NULL WHERE id = :id"), {"id": workflow_id})
+
+
+def add_skill(engine, name: str, *, visibility: SkillVisibility = SkillVisibility.PUBLIC, categories=None) -> str:
+    """A skill with ``categories`` written as given, so odd stored shapes (JSON null, scalar) can be seeded too."""
+    skill = Skill(
+        id=str(uuid.uuid4()),
+        name=name,
+        description="d",
+        content="c",
+        project="demo",
+        visibility=visibility,
+        categories=[],
+    )
+    with Session(engine) as session:
+        session.add(skill)
+        session.commit()
+        skill_id = skill.id
+        session.execute(
+            text("UPDATE skills SET categories = CAST(:value AS jsonb) WHERE id = :id"),
+            {"value": json.dumps(categories), "id": skill_id},
+        )
+        session.commit()
+    return skill_id
+
+
+def test_skills_count_as_marketplace_when_public_and_project_otherwise(engine):
+    add_skill(engine, "Public", visibility=SkillVisibility.PUBLIC, categories=[CATEGORY])
+    add_skill(engine, "Project", visibility=SkillVisibility.PROJECT, categories=[CATEGORY])
+    add_skill(engine, "Private", visibility=SkillVisibility.PRIVATE, categories=[CATEGORY, OTHER_CATEGORY])
+    add_skill(engine, "Elsewhere", categories=[OTHER_CATEGORY])
+
+    counts = usage(engine)
+
+    assert (counts.marketplace_skills, counts.project_skills) == (1, 2)
+    assert counts.total == 3
+
+
+def test_a_skill_listing_a_category_twice_counts_once(engine):
+    add_skill(engine, "Twice", categories=[CATEGORY, CATEGORY])
+
+    counts = usage(engine)
+
+    assert (counts.marketplace_skills, counts.project_skills) == (1, 0)
+
+
+def test_sql_null_json_null_and_scalar_skill_categories_do_not_raise_and_count_nothing(engine):
+    add_skill(engine, "Json null", categories=None)
+    add_skill(engine, "Scalar string", categories=CATEGORY)
+    add_skill(engine, "Scalar number", categories=7)
+    add_skill(engine, "Object", categories={CATEGORY: 1})
+    add_skill(engine, "Empty", categories=[])
+    sql_null = add_skill(engine, "Sql null", categories=[])
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE skills SET categories = NULL WHERE id = :id"), {"id": sql_null})
+
+    counts = usage(engine)
+
+    assert (counts.marketplace_skills, counts.project_skills) == (0, 0)
+    with Session(engine) as session:
+        assert category_usage.category_usage_names(session, CATEGORY, ["skills"], 10) == {"skills": []}
+
+
+def test_skill_names_use_the_same_rule_as_the_counts(engine):
+    add_skill(engine, "Beta", visibility=SkillVisibility.PRIVATE, categories=[CATEGORY])
+    add_skill(engine, "Alpha", categories=[CATEGORY, CATEGORY])
+    add_skill(engine, "Scalar", categories=CATEGORY)
+
+    with Session(engine) as session:
+        names = category_usage.category_usage_names(session, CATEGORY, ["skills"], 10)
+
+    assert names == {"skills": ["Alpha", "Beta"]}

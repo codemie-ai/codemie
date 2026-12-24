@@ -26,7 +26,7 @@ import pytest
 from fastapi import status
 
 from codemie.core.exceptions import ExtendedHTTPException, ServiceAccountPersonalChargeRejected
-from codemie.rest_api.models.skill import MarketplaceFilter, SkillCategory, SkillScopeFilter, SkillVisibility
+from codemie.rest_api.models.skill import MarketplaceFilter, SkillScopeFilter, SkillVisibility
 from codemie.rest_api.routers.skill import (
     _parse_categories,
     _parse_filters,
@@ -211,26 +211,23 @@ class TestParseCategories:
 
     def test_parse_valid_categories(self):
         # Arrange
-        categories = ["development", "testing"]
+        categories = ["engineering", "quality-assurance"]
 
         # Act
         result = _parse_categories(categories)
 
         # Assert
-        assert len(result) == 2
-        assert SkillCategory.DEVELOPMENT in result
-        assert SkillCategory.TESTING in result
+        assert result == ["engineering", "quality-assurance"]
 
     def test_parse_single_category(self):
         # Arrange
-        categories = ["documentation"]
+        categories = ["knowledge-management"]
 
         # Act
         result = _parse_categories(categories)
 
         # Assert
-        assert len(result) == 1
-        assert result[0] == SkillCategory.DOCUMENTATION
+        assert result == ["knowledge-management"]
 
     def test_parse_none(self):
         # Act
@@ -254,16 +251,43 @@ class TestParseCategories:
         assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
         assert "Invalid categories format" in exc_info.value.message
 
-    def test_parse_invalid_category_raises_exception(self):
-        # Arrange
-        categories = ["development", "invalid-category"]
+    def test_parse_unknown_ids_are_not_validated(self):
+        """An id no list knows (a deleted category, an old enum value from a saved link) is a filter, not an error."""
+        assert _parse_categories(["development", "no-such-category"]) == ["development", "no-such-category"]
 
-        # Act & Assert
+    def test_parse_non_string_item_raises_exception(self):
         with pytest.raises(ExtendedHTTPException) as exc_info:
-            _parse_categories(categories)
+            _parse_categories(["engineering", 7])
 
         assert exc_info.value.code == status.HTTP_400_BAD_REQUEST
         assert "Invalid category value" in exc_info.value.message
+
+
+class TestListSkillCategories:
+    """GET /skills/categories is a view of the platform category list"""
+
+    def test_returns_value_and_label_from_the_platform_categories_in_service_order(self, mock_user):
+        from codemie.rest_api.models.category import Category
+        from codemie.rest_api.routers.skill import list_skill_categories
+
+        categories = [Category(id="a-id", name="Alpha"), Category(id="b-id", name="Beta Team")]
+
+        with patch("codemie.rest_api.routers.skill.category_service.get_categories", return_value=categories):
+            result = list_skill_categories(user=mock_user)
+
+        assert [item.model_dump() for item in result] == [
+            {"value": "a-id", "label": "Alpha"},
+            {"value": "b-id", "label": "Beta Team"},
+        ]
+
+    def test_route_declares_the_skill_category_response_model(self):
+        from codemie.rest_api.models.skill import SkillCategoryResponse
+        from codemie.rest_api.routers.skill import router
+
+        routes = [r for r in router.routes if r.path.endswith("/skills/categories")]
+
+        assert len(routes) == 1
+        assert routes[0].response_model == list[SkillCategoryResponse]
 
 
 # =============================================================================
@@ -280,7 +304,7 @@ class TestSkillEndpoints:
         from codemie.rest_api.routers.skill import list_skills
 
         # Arrange
-        filters_json = json.dumps({"scope": "marketplace", "categories": ["development"], "search": "test"})
+        filters_json = json.dumps({"scope": "marketplace", "categories": ["engineering"], "search": "test"})
 
         mock_list_skills.return_value = MagicMock(skills=[], total=0, page=0, per_page=20, pages=0)
 
@@ -292,7 +316,7 @@ class TestSkillEndpoints:
         call_kwargs = mock_list_skills.call_args[1]
         assert call_kwargs["user"] == mock_user
         assert call_kwargs["visibility"] == SkillVisibility.PUBLIC
-        assert call_kwargs["categories"] == [SkillCategory.DEVELOPMENT]
+        assert call_kwargs["categories"] == ["engineering"]
         assert call_kwargs["search_query"] == "test"
         assert call_kwargs["page"] == 0
         assert call_kwargs["per_page"] == 20
@@ -558,7 +582,7 @@ class TestSkillEndpoints:
             content="Content " * 20,
             project="project-a",
             visibility=SkillVisibility.PRIVATE,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
         )
         mock_skill = MagicMock()
         mock_skill.id = "new-skill-id"
@@ -594,13 +618,13 @@ class TestSkillEndpoints:
 
         # Arrange
         skill_id = "skill-123"
-        request = PublishToMarketplaceRequest(categories=["development", "testing"])
+        request = PublishToMarketplaceRequest(categories=["engineering", "quality-assurance"])
 
         # Act
         result = publish_skill_to_marketplace(skill_id=skill_id, request=request, user=mock_user)
 
         # Assert
-        mock_publish.assert_called_once_with(skill_id, mock_user, ["development", "testing"])
+        mock_publish.assert_called_once_with(skill_id, mock_user, ["engineering", "quality-assurance"])
         assert "published" in result.message.lower()
 
     @patch("codemie.rest_api.routers.skill.SkillService.publish_to_marketplace")

@@ -84,56 +84,6 @@ class SkillSortBy(str, Enum):
     RELEVANCE = "relevance"
 
 
-class SkillCategory(str, Enum):
-    """Predefined categories for skills"""
-
-    # Core development categories
-    DEVELOPMENT = "development"
-    ENGINEERING = "engineering"
-    TESTING = "testing"
-    QUALITY_ASSURANCE = "quality_assurance"
-    CODE_REVIEW = "code_review"
-    DOCUMENTATION = "documentation"
-
-    # Operations & infrastructure
-    DEVOPS = "devops"
-    SECURITY = "security"
-    COMPLIANCE = "compliance"
-    MONITORING_ALERTS = "monitoring_alerts"
-
-    # Architecture & design
-    ARCHITECTURE = "architecture"
-    UI_UX_DESIGN = "ui_ux_design"
-
-    # Data & analytics
-    DATA_ANALYSIS = "data_analysis"
-    DATA_ANALYTICS = "data_analytics"
-
-    # Business & management
-    PROJECT_MANAGEMENT = "project_management"
-    PRODUCT_MANAGEMENT = "product_management"
-    BUSINESS_ANALYSIS = "business_analysis"
-
-    # Migration & modernization
-    MIGRATION_MODERNIZATION = "migration_modernization"
-
-    # Support & customer
-    SUPPORT = "support"
-    CUSTOMER_EXPERIENCE = "customer_experience"
-
-    # Knowledge & training
-    KNOWLEDGE_MANAGEMENT = "knowledge_management"
-    TRAINING = "training"
-
-    # Sales & presales
-    PRESALES = "presales"
-
-    # Other
-    INTERVIEW = "interview"
-    TALENT_ACQUISITION = "talent_acquisition"
-    OTHER = "other"
-
-
 # =============================================================================
 # Constants
 # =============================================================================
@@ -141,6 +91,16 @@ class SkillCategory(str, Enum):
 # Validation constants
 MAX_CATEGORIES_PER_SKILL = 3
 MAX_CATEGORIES_ERROR_MSG = "Maximum 3 categories allowed per skill"
+
+
+def _limit_distinct_categories(categories: list[str]) -> list[str]:
+    """Drop repeated ids (first occurrence wins) and enforce the per-skill limit on what is left."""
+    distinct = list(dict.fromkeys(categories))
+    if len(distinct) > MAX_CATEGORIES_PER_SKILL:
+        raise ValueError(MAX_CATEGORIES_ERROR_MSG)
+    return distinct
+
+
 # Default maximum skill content length used when the DynamicConfig key is unset
 # or misconfigured. Not an absolute ceiling: the effective limit is resolved at
 # runtime via get_skill_max_content_length() and the DynamicConfig key
@@ -240,9 +200,9 @@ class SkillCreateRequest(BaseModel):
         default=SkillVisibility.PRIVATE,
         description="Access visibility level",
     )
-    categories: list[SkillCategory] = Field(
+    categories: list[str] = Field(
         default_factory=list,
-        description="Categories for categorization (max 3)",
+        description="Ids of platform categories (max 3), from GET /v1/skills/categories",
     )
     toolkits: list[ToolKitDetails] = Field(
         default_factory=list,
@@ -290,11 +250,9 @@ class SkillCreateRequest(BaseModel):
 
     @field_validator("categories")
     @classmethod
-    def validate_categories_count(cls, v: list[SkillCategory]) -> list[SkillCategory]:
-        """Validate maximum 3 categories"""
-        if len(v) > MAX_CATEGORIES_PER_SKILL:
-            raise ValueError(MAX_CATEGORIES_ERROR_MSG)
-        return v
+    def validate_categories_count(cls, v: list[str]) -> list[str]:
+        """Validate maximum 3 distinct categories"""
+        return _limit_distinct_categories(v)
 
     @field_validator("enabled_builtin_subagents")
     @classmethod
@@ -310,7 +268,7 @@ class SkillUpdateRequest(BaseModel):
     content: str | None = Field(default=None, min_length=MIN_CONTENT_LENGTH)
     project: str | None = Field(default=None, description="Project this skill belongs to")
     visibility: SkillVisibility | None = None
-    categories: list[SkillCategory] | None = None
+    categories: list[str] | None = None
     toolkits: list[ToolKitDetails] | None = Field(
         default=None,
         description="Optional list of tools required for this skill to execute correctly",
@@ -362,11 +320,9 @@ class SkillUpdateRequest(BaseModel):
 
     @field_validator("categories")
     @classmethod
-    def validate_categories_count(cls, v: list[SkillCategory] | None) -> list[SkillCategory] | None:
-        """Validate maximum 3 categories if provided"""
-        if v is not None and len(v) > MAX_CATEGORIES_PER_SKILL:
-            raise ValueError(MAX_CATEGORIES_ERROR_MSG)
-        return v
+    def validate_categories_count(cls, v: list[str] | None) -> list[str] | None:
+        """Validate maximum 3 distinct categories if provided"""
+        return None if v is None else _limit_distinct_categories(v)
 
 
 class SkillImportRequest(BaseModel):
@@ -409,18 +365,16 @@ class SkillBulkAttachRequest(BaseModel):
 class PublishToMarketplaceRequest(BaseModel):
     """Request model for publishing a skill to marketplace"""
 
-    categories: list[SkillCategory] | None = Field(
+    categories: list[str] | None = Field(
         default=None,
-        description="Optional categories to update when publishing",
+        description="Optional platform category ids to update when publishing",
     )
 
     @field_validator("categories")
     @classmethod
-    def validate_categories_count(cls, v: list[SkillCategory] | None) -> list[SkillCategory] | None:
-        """Validate maximum 3 categories if provided"""
-        if v is not None and len(v) > MAX_CATEGORIES_PER_SKILL:
-            raise ValueError(MAX_CATEGORIES_ERROR_MSG)
-        return v
+    def validate_categories_count(cls, v: list[str] | None) -> list[str] | None:
+        """Validate maximum 3 distinct categories if provided"""
+        return None if v is None else _limit_distinct_categories(v)
 
 
 class SkillInstructionsGenerateRequest(BaseModel):
@@ -517,7 +471,7 @@ class SkillListResponse(BaseModel):
     project: str
     visibility: SkillVisibility
     created_by: CreatedByUser | None = None
-    categories: list[SkillCategory]
+    categories: list[str]
     created_date: datetime = Field(serialization_alias="createdDate")
     updated_date: datetime | None = Field(default=None, serialization_alias="updatedDate")
     is_attached: bool = Field(default=False)
@@ -538,7 +492,7 @@ class SkillDetailResponse(BaseModel):
     display_name: str | None = None
     visibility: SkillVisibility
     created_by: CreatedByUser | None = None
-    categories: list[SkillCategory]
+    categories: list[str]
     created_date: datetime = Field(serialization_alias="createdDate")
     updated_date: datetime | None = Field(default=None, serialization_alias="updatedDate")
     assistants_count: int = Field(default=0)
@@ -713,7 +667,7 @@ class Skill(BaseModelWithSQLSupport, SkillBase, McpRowsMixin, table=True):
             project=self.project,
             visibility=self.visibility,
             created_by=self.created_by,
-            categories=[SkillCategory(c) for c in self.categories if c in [e.value for e in SkillCategory]],
+            categories=list(self.categories or []),
             created_date=self.created_date,
             updated_date=self.updated_date,
             is_attached=is_attached,
@@ -741,7 +695,7 @@ class Skill(BaseModelWithSQLSupport, SkillBase, McpRowsMixin, table=True):
             display_name=self.display_name,
             visibility=self.visibility,
             created_by=self.created_by,
-            categories=[SkillCategory(c) for c in self.categories if c in [e.value for e in SkillCategory]],
+            categories=list(self.categories or []),
             created_date=self.created_date,
             updated_date=self.updated_date,
             assistants_count=assistants_count,

@@ -15,7 +15,8 @@
 """Tests for assistant category router endpoints."""
 
 from datetime import UTC, datetime
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import status
@@ -23,6 +24,7 @@ from httpx import ASGITransport, AsyncClient
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.main import app
+from codemie.rest_api.models.assistant import Assistant, SubAssistantPublishSettings
 from codemie.rest_api.models.category import Category
 from codemie.rest_api.security.user import User
 
@@ -146,7 +148,9 @@ class TestListAssistantCategories:
                     "project_workflow_count": 2,
                     "marketplace_hosted_app_count": 4,
                     "project_hosted_app_count": 6,
-                    "total_usage_count": 21,
+                    "marketplace_skill_count": 7,
+                    "project_skill_count": 8,
+                    "total_usage_count": 36,
                 }
             ],
             "page": 0,
@@ -174,7 +178,9 @@ class TestListAssistantCategories:
             assert item["projectWorkflowCount"] == 2
             assert item["marketplaceHostedAppCount"] == 4
             assert item["projectHostedAppCount"] == 6
-            assert item["totalUsageCount"] == 21
+            assert item["marketplaceSkillCount"] == 7
+            assert item["projectSkillCount"] == 8
+            assert item["totalUsageCount"] == 36
 
     @pytest.mark.asyncio
     async def test_list_categories_with_pagination(self):
@@ -682,3 +688,96 @@ class TestCategoryAuthorizationRequirements:
             response = await ac.delete("/v1/assistants/categories/engineering")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
+class TestAssistantStoresCategoryOnce:
+    """EPMCDME-19178: every assistant write site stores the validated, deduplicated category list."""
+
+    @staticmethod
+    def _known(*ids):
+        """Patch the category table lookup so the given ids exist."""
+        from codemie.service.assistant.category_service import DatabaseCategoryService
+
+        return patch.object(
+            DatabaseCategoryService,
+            "_get_categories_by_ids",
+            side_effect=lambda requested: [Category(id=i, name=i) for i in set(requested) if i in ids],
+        )
+
+    @staticmethod
+    def _assistant(categories):
+        return Assistant(
+            name="Test Assistant",
+            description="Test Description",
+            system_prompt="Test Prompt",
+            project="demo",
+            categories=categories,
+        )
+
+    def test_model_check_stores_duplicate_once(self):
+        assistant = self._assistant(["c", "c"])
+
+        with self._known("c"):
+            result = assistant._check_categories()
+
+        assert result == ""
+        assert assistant.categories == ["c"]
+
+    def test_model_check_keeps_first_occurrence_order(self):
+        assistant = self._assistant(["b", "a", "b"])
+
+        with self._known("a", "b"):
+            result = assistant._check_categories()
+
+        assert result == ""
+        assert assistant.categories == ["b", "a"]
+
+    def test_model_check_still_rejects_unknown_id(self):
+        assistant = self._assistant(["c", "x"])
+
+        with self._known("c"):
+            result = assistant._check_categories()
+
+        assert "Invalid category IDs" in result
+        assert assistant.categories == ["c", "x"]
+
+    def test_update_applies_validated_list(self):
+        from codemie.rest_api.routers.assistant import management
+
+        request = SimpleNamespace(categories=["c", "c"], model_fields_set=set())
+        assistant = MagicMock(context=[])
+        repository = MagicMock()
+
+        with (
+            self._known("c"),
+            patch.object(management, "_validate_updated_assistant_models"),
+            patch.object(management, "AssistantRepository", return_value=repository),
+            patch.object(management, "_track_assistant_management_metric"),
+        ):
+            management._commit_assistant_update(assistant, request, MagicMock(), was_global=True)
+
+        assert request.categories == ["c"]
+        assert repository.update.call_args.args[1].categories == ["c"]
+
+    def test_sub_assistant_settings_store_duplicate_once(self):
+        from codemie.rest_api.routers.assistant._sub_assistants import _apply_sub_assistant_settings
+
+        sub_assistant = MagicMock(categories=[])
+        settings = SubAssistantPublishSettings(assistant_id="sub1", categories=["c", "c"])
+
+        with self._known("c"):
+            _apply_sub_assistant_settings(sub_assistant, settings)
+
+        assert sub_assistant.categories == ["c"]
+
+    def test_publish_validation_returns_deduplicated_list(self):
+        from codemie.rest_api.routers.assistant import _sub_assistants
+
+        with (
+            self._known("c"),
+            patch.object(_sub_assistants, "check_user_can_access_assistant"),
+            patch.object(_sub_assistants, "_validate_remote_entities_and_raise"),
+        ):
+            result = _sub_assistants._validate_publish_marketplace(MagicMock(), MagicMock(), ["c", "c"])
+
+        assert result == ["c"]

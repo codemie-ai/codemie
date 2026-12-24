@@ -25,7 +25,7 @@ from sqlmodel import Session, select
 
 from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException, ValidationException
-from codemie.repository.category_usage import category_usage_names, count_category_usage
+from codemie.repository.category_usage import _sources, category_usage_names, count_category_usage
 from codemie.rest_api.models.category import Category
 
 # ============================================================================
@@ -34,7 +34,12 @@ from codemie.rest_api.models.category import Category
 
 _UNIQUE_CONSTRAINT = UniqueViolation
 _MAX_NAMES = 10  # names listed per entity type in the blocked-delete error
-_USAGE_LABELS = {"assistants": "assistants", "workflows": "workflows", "hosted_apps": "hosted applications"}
+_USAGE_LABELS = {
+    "assistants": "assistants",
+    "workflows": "workflows",
+    "hosted_apps": "hosted applications",
+    "skills": "skills",
+}
 
 # ============================================================================
 # Database-Based Implementation
@@ -104,6 +109,36 @@ class DatabaseCategoryService:
                 raise ValueError(f"Invalid category IDs: {invalid_ids}")
 
         return list(dict.fromkeys(category_ids))
+
+    def require_valid_category_ids(self, category_ids: list[str]) -> list[str]:
+        """
+        Return the category ids each once, in the order sent, or fail with a 422 naming the unknown ones.
+
+        Args:
+            category_ids: Category ids sent by a client
+
+        Returns:
+            The ids without duplicates, in the order sent (empty in, empty out)
+
+        Raises:
+            ExtendedHTTPException: 422 if any id is not on the platform category list
+        """
+        if not category_ids:
+            return []
+
+        unique_ids = list(dict.fromkeys(category_ids))
+        valid_ids = {cat.id for cat in self._get_categories_by_ids(unique_ids)}
+        invalid_ids = [cat_id for cat_id in unique_ids if cat_id not in valid_ids]
+
+        if invalid_ids:
+            raise ExtendedHTTPException(
+                code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                message=f"Invalid category IDs: {invalid_ids}",
+                details="Category ids must be ids of the platform category list",
+                help="Get the valid ids from GET /v1/skills/categories",
+            )
+
+        return unique_ids
 
     def filter_valid_category_ids(self, category_ids: list[str]) -> list[str]:
         """
@@ -237,17 +272,17 @@ class DatabaseCategoryService:
 
     def delete_category(self, category_id: str) -> None:
         """
-        Delete category if no assistants, workflows or hosted applications are assigned.
+        Delete category if no assistants, workflows, hosted applications or skills are assigned.
 
-        Checks assistants, workflows and hosted applications within a single transaction,
-        so a category only disappears once nothing still references it. Soft-deleted hosted
-        applications are excluded: they no longer count as a live usage.
+        Checks assistants, workflows, hosted applications and skills (private ones included) within a
+        single transaction, so a category only disappears once nothing still references it.
+        Soft-deleted hosted applications are excluded: they no longer count as a live usage.
 
         Args:
             category_id: ID of category to delete
 
         Raises:
-            ExtendedHTTPException: 409 if assistants, workflows or hosted applications are assigned,
+            ExtendedHTTPException: 409 if assistants, workflows, hosted applications or skills are assigned,
                 404 if category doesn't exist
         """
         # Start transaction - all operations must complete atomically
@@ -265,9 +300,8 @@ class DatabaseCategoryService:
             usage = count_category_usage(session, [category_id])[category_id]
             if usage.total > 0:
                 counts = {
-                    "assistants": usage.marketplace_assistants + usage.project_assistants,
-                    "workflows": usage.marketplace_workflows + usage.project_workflows,
-                    "hosted_apps": usage.marketplace_hosted_apps + usage.project_hosted_apps,
+                    source.kind: getattr(usage, source.marketplace_attr) + getattr(usage, source.project_attr)
+                    for source in _sources()
                 }
                 used_kinds = [kind for kind, count in counts.items() if count > 0]
                 names = category_usage_names(session, category_id, used_kinds, _MAX_NAMES)
@@ -289,7 +323,7 @@ class DatabaseCategoryService:
 
     def get_category_stats(self, category_id: str) -> dict[str, int]:
         """
-        Get usage counts for a category: assistants, workflows and non-deleted hosted applications.
+        Get usage counts for a category: assistants, workflows, non-deleted hosted applications and skills.
 
         Uses the same counting as the category list and the delete guard.
 
@@ -297,7 +331,7 @@ class DatabaseCategoryService:
             category_id: ID of category to get stats for
 
         Returns:
-            Dictionary with marketplace/project counts for assistants, workflows and hosted apps,
+            Dictionary with marketplace/project counts for assistants, workflows, hosted apps and skills,
             plus total_usage_count
         """
         with Session(Category.get_engine()) as session:

@@ -20,7 +20,6 @@ from datetime import UTC, datetime
 
 from codemie.core.models import CreatedByUser
 from codemie.rest_api.models.skill import (
-    SkillCategory,
     SkillDetailResponse,
     SkillListResponse,
     SkillVisibility,
@@ -41,7 +40,7 @@ class TestSkillResponseFieldNaming:
             project="test-project",
             visibility=SkillVisibility.PUBLIC,
             created_by=created_by,
-            categories=[SkillCategory.DEVELOPMENT],
+            categories=["engineering"],
             created_date=datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC),
             updated_date=datetime(2024, 1, 2, 12, 0, 0, tzinfo=UTC),
             is_attached=True,
@@ -85,7 +84,7 @@ class TestSkillResponseFieldNaming:
             project="test-project",
             visibility=SkillVisibility.PRIVATE,
             created_by=created_by,
-            categories=[SkillCategory.TESTING, SkillCategory.DOCUMENTATION],
+            categories=["quality-assurance", "knowledge-management"],
             created_date=datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC),
             updated_date=None,
             assistants_count=3,
@@ -239,3 +238,34 @@ class TestSkillDetailResponseMasksMcpSecrets:
         skill.mcp_servers = []
 
         assert skill.to_detail_response().mcp_servers == []
+
+
+class TestSkillResponseCategories:
+    """Responses carry the stored category ids as they are, including ids no list knows (yet or any more)."""
+
+    @staticmethod
+    def _skill(categories):
+        from codemie.rest_api.models.skill import Skill
+
+        return Skill(
+            id="skill-123",
+            name="test-skill",
+            description="Test description",
+            content="# Test Content",
+            project="test-project",
+            visibility=SkillVisibility.PRIVATE,
+            categories=categories,
+            created_date=datetime(2024, 1, 1, 12, 0, 0, tzinfo=UTC),
+        )
+
+    def test_list_response_returns_stored_values_in_order(self):
+        skill = self._skill(["engineering", "deleted-by-an-admin", "legacy_value"])
+
+        assert skill.to_list_response().categories == ["engineering", "deleted-by-an-admin", "legacy_value"]
+
+    def test_detail_response_returns_stored_values_in_order(self):
+        skill = self._skill(["b", "not-on-any-list"])
+
+        detail = skill.to_detail_response()
+
+        assert detail.categories == ["b", "not-on-any-list"]

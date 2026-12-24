@@ -1,0 +1,491 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001/CR-003 resolved; user extended CR-003 guard to dedupe stored list too (inline, no third round)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001 and CR-003 now; CR-002, CR-004 fix-later; CR-005 accepted"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001/CR-003 resolved; user extended CR-003 guard to dedupe stored list too (inline, no third round)"
+    }
+  ],
+  "reviewed_head": "8a2789797ea4c1a7eeb57d3e616c0814fef53b78",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "No blocking finding was in the fix set, so finding_status is empty. Both fix-set advisories are resolved at HEAD: CR-001 (distinct-id limit in all three skill validators, new test file) and CR-003 (reviewed sub-assistant guard compares the deduplicated list, test added). CR-002, CR-004 and CR-005 were outside this check.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "migration",
+    "public-api",
+    "data-contract",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/models/skill.py",
+      "line": 243,
+      "title": "Category limit counted before duplicates dropped",
+      "problem": "validate_categories_count (also at :315 and :369) checks len(v) > 3 on the raw list, before require_valid_category_ids removes duplicates. A request such as [a, a, a, a] is rejected with the maximum-categories error although only one distinct category would be stored.",
+      "impact": "Narrow trigger: only a client that repeats an id more than 3 times in total; the workaround is to send each id once. Reachability confirmed from the validators; the spec kept these validators unchanged.",
+      "recommendation": "Dedupe in the validator first (v = list(dict.fromkeys(v))) and then compare the length with MAX_CATEGORIES_PER_SKILL.",
+      "status": "resolved",
+      "check_notes": "skill.py:96 _limit_distinct_categories dedupes then checks the limit; used at :255, :325, :377; test_skill_category_limit.py covers create, update and publish",
+      "fix": {
+        "change": "Skill create/update/publish validators dedupe categories (first wins) before the 3-id limit check via _limit_distinct_categories",
+        "test": "tests/codemie/rest_api/models/test_skill_category_limit.py"
+      },
+      "disposition": {
+        "rationale": "fix chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/models/skill.py",
+      "line": 666,
+      "title": "Non-array stored categories leak into responses",
+      "problem": "to_list_response and to_detail_response (also :694) now return list(self.categories or []). The old enum filter hid stored values that were not valid categories. If a row holds a JSON scalar string or object (the migration and the usage query both leave such rows alone), the response lists its characters or keys; a non-string element fails list[str] validation and gives a 500.",
+      "impact": "Trigger needs a corrupt row; no write path in the code produces one today. Reachability unconfirmed.",
+      "recommendation": "Return the list only when self.categories is a list of strings, else [].",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/assistant/_sub_assistants.py",
+      "line": 102,
+      "title": "Reviewed sub-assistant guard compares raw categories",
+      "problem": "The reviewed-sub-assistant guard compares the raw settings.categories with the stored list, while _apply_sub_assistant_settings (:144) now stores the deduplicated list. A sub-assistant that is APPROVED or PENDING_REVIEW and stores [c] gets a 409 when the parent's publish settings send [c, c], although nothing would change. The new duplicate tests use a sub-assistant with no APPROVED/PENDING_REVIEW status, so none reach this comparison.",
+      "impact": "Narrow trigger: a client that sends a repeated id for a reviewed sub-assistant; the workaround is to send the id once.",
+      "recommendation": "Compare the deduplicated list (list(dict.fromkeys(settings.categories))) with the stored one, and add a test with an APPROVED sub-assistant storing [c] and settings [c, c].",
+      "status": "resolved",
+      "check_notes": "_sub_assistants.py:102-105 compares list(dict.fromkeys(settings.categories)) with the stored list; APPROVED and PENDING_REVIEW test added",
+      "fix": {
+        "change": "Reviewed sub-assistant guard compares the deduplicated settings.categories with the stored list",
+        "test": "tests/codemie/service/assistant/test_marketplace_re_review_triggers.py::TestRejectUnreviewedSubAssistantChanges::test_repeated_category_id_is_not_a_change"
+      },
+      "disposition": {
+        "rationale": "fix chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/iac_export/exporters/skill.py",
+      "line": 46,
+      "title": "Deleted category id fails the whole skill export",
+      "problem": "_category_names resolves every stored id through resolve_many; one id missing from the categories table raises ExportError and the skill is not exported. Create, update and publish validate ids and delete_category refuses while skills use a category, but validation and delete do not lock each other, so a concurrent delete between validation and the skill write can leave a stale id.",
+      "impact": "Trigger is a rare race (delete committed between id validation and the skill write); the delete guard and the migration prevent the ordinary case.",
+      "recommendation": "Decide the recovery path: skip or report a missing id for that skill instead of failing the whole export, or take a lock when validating and writing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Who writes the MR description and when",
+      "problem": "Process step: the MR description must carry the one-way migration and backup warning, the stand-alone idempotent mapping SQL, the two verification SELECTs, and the note that the codemie_test_harness owners retire the assistant variant of test_item_listing_the_same_category_twice_counts_once and remove the strict xfail from test_assistant_saved_with_the_same_category_twice_stores_it_once. The release owner's answer on overlapping versus stop-then-start rollout is also open (spec Open risks).",
+      "impact": "Not a code defect; a rollout that overlaps old and new releases would show the old release ids it drops.",
+      "recommendation": "Question: who writes the MR description with these items, and has the release owner confirmed stop-then-start?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC-19: skill create/edit categories come from the platform categories; an id not on the list is rejected",
+      "status": "pass",
+      "notes": "require_valid_category_ids used on create, update and publish; 422 names unknown ids"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-20: on release every existing skill with an old fixed category is moved to a platform category",
+      "status": "pass",
+      "notes": "migration d3f6b8a2c150 maps, resolves, dedupes; PG tests cover the spec cases (execution is Stage 7)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-21: category responses carry marketplace and project skill counts; total includes them",
+      "status": "pass",
+      "notes": "Skill source in category_usage.py; CategoryResponse fields; openapi baseline updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-23 (negative): deleting a category used only by skills is refused and names the skills",
+      "status": "pass",
+      "notes": "delete_category loops _sources(); private skills included; 10-name cap tested"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-24 (backend): Skills list filters by platform category ids in project scope",
+      "status": "pass",
+      "notes": "OR-ed @> filter on plain ids; _parse_categories passes ids through"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-25 (backend): Skills list filters by platform category ids in marketplace scope",
+      "status": "pass",
+      "notes": "same filter reaches the marketplace listing; router test passes ids to the service"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision 1: old-to-new category mapping",
+      "status": "pass",
+      "notes": "migration _MAPPING and _SEED; templates use the same mapping"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision 2: private skills are project, are in the total, block a delete and are named",
+      "status": "pass",
+      "notes": "marketplace expr is visibility == PUBLIC; no visibility filter in _in_use"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Contract: category responses gain marketplaceSkillCount and projectSkillCount",
+      "status": "pass",
+      "notes": "models/category.py aliases; openapi baseline updated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Contract: GET /v1/skills/categories keeps path and [{value,label}], value = platform id, label = name",
+      "status": "pass",
+      "notes": "list_skill_categories builds SkillCategoryResponse from category_service.get_categories()"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Contract: skill requests, responses and filter carry platform ids; limit stays 3",
+      "status": "pass",
+      "notes": "list[str] fields; MAX_CATEGORIES_PER_SKILL validators unchanged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Contract: skills categories endpoint returns the same ids as the assistants one",
+      "status": "pass",
+      "notes": "both read the categories table via category_service.get_categories()"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Contract: AI generate, refine, publish and responses return platform ids only",
+      "status": "pass",
+      "notes": "generator validates against the snapshot ids; publish validated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Proposed: unknown category id in the GET /v1/skills filter matches nothing",
+      "status": "pass",
+      "notes": "_parse_categories no longer checks the enum"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-19178: assistant sent [c, c] stores [c] in the order sent (create)",
+      "status": "pass",
+      "notes": "AssistantBase._check_categories assigns the validated list"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-19178: assistant update stores the category once",
+      "status": "pass",
+      "notes": "management.py assigns request.categories from validate_category_ids"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-19178: both publish paths store the category once",
+      "status": "pass",
+      "notes": "marketplace.py and _sub_assistants.py assign the returned list"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-19178: an invalid id is still rejected",
+      "status": "pass",
+      "notes": "assistant ValueError path unchanged; test covers it"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-19178: for skills, store the list validate returns",
+      "status": "pass",
+      "notes": "skills store require_valid_category_ids result (deduplicated, order kept)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-19178: harness tests retired/unxfailed by owners and mentioned in the MR description",
+      "status": "na",
+      "notes": "process step: harness owners and MR text, outside this diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Checks: alembic single head, ruff, affected pytest suites, PG migration test run",
+      "status": "pending-stage-7",
+      "notes": "execution evidence owned by Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "1. Validation: platform ids only, max 3, one method returns the deduplicated list or 422",
+      "status": "pass",
+      "notes": "require_valid_category_ids used at create, update and publish"
+    },
+    {
+      "kind": "spec",
+      "item": "2. Models: categories are list[str]; SkillCategory removed",
+      "status": "pass",
+      "notes": "no SkillCategory reference left in src or tests"
+    },
+    {
+      "kind": "spec",
+      "item": "3. Category list from the categories table with SkillCategoryResponse as response_model",
+      "status": "pass",
+      "notes": "routers/skill.py list_skill_categories"
+    },
+    {
+      "kind": "spec",
+      "item": "4. Filter: ids applied with the OR-ed @> filter, not checked against the table",
+      "status": "pass",
+      "notes": "skill_repository.py _apply_skill_filters; enum 400 removed"
+    },
+    {
+      "kind": "spec",
+      "item": "5. Counts: Skill source with own marketplace expression, jsonb_typeof guard, new count fields",
+      "status": "pass",
+      "notes": "category_usage.py; unit and PG tests"
+    },
+    {
+      "kind": "spec",
+      "item": "6. Delete guard loops _sources(), names skills, no visibility filter, 10 names",
+      "status": "pass",
+      "notes": "category_service.py delete_category"
+    },
+    {
+      "kind": "spec",
+      "item": "7. Migration: one raw-SQL data migration, single head, resolution rule, idempotent, no-op downgrade",
+      "status": "pass",
+      "notes": "d3f6b8a2c150; PG tests cover the listed cases"
+    },
+    {
+      "kind": "spec",
+      "item": "8. Startup and templates resolve with the same rule and never write [] when the list is unusable",
+      "status": "pass",
+      "notes": "preconfigured_skills.py _resolve_template_categories"
+    },
+    {
+      "kind": "spec",
+      "item": "9. Generator: one platform snapshot per call for prompt and validation",
+      "status": "pass",
+      "notes": "skill_generator_service.py _category_snapshot, _validate_categories"
+    },
+    {
+      "kind": "spec",
+      "item": "10. Skill export resolves ids to sorted names through a NameResolver",
+      "status": "pass",
+      "notes": "exporters/skill.py _category_names; golden file updated"
+    },
+    {
+      "kind": "spec",
+      "item": "Bug 19178: create, update and both publish paths store the deduplicated list",
+      "status": "pass",
+      "notes": "assistant.py, management.py, _sub_assistants.py, marketplace.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC: Startup after migration leaves preconfigured skills on platform ids",
+      "status": "pass",
+      "notes": "test_preconfigured_skills_categories_postgres.py"
+    },
+    {
+      "kind": "spec",
+      "item": "AC: Skill export carries category names",
+      "status": "pass",
+      "notes": "skill_golden.json and test_skill.py"
+    },
+    {
+      "kind": "spec",
+      "item": "Checks: check_alembic_heads.py, ruff, affected suites incl. PG migration test",
+      "status": "pending-stage-7",
+      "notes": "execution evidence owned by Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "Open risks: MR description carries rollout/backup warning, SQL, verification SELECTs, harness note",
+      "status": "na",
+      "notes": "process step: MR description is written outside the code diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "13 subjects in the review range all match the documented EPMCDME-####: Description format (12 with EPMCDME-19224, 1 with EPMCDME-19178)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New files carry the Apache license header; new signatures use X | None unions and parameterized list[str]; no module-cohesion breach found; bare list/dict annotations seen are partly pre-existing"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "Adjudicated against .ai-run/guides/development/security-patterns.md; ids validated on write (422), filter parameterized, migration SQL bound, no secrets logged"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and the standards audit ran with no gap; no blocking finding survived reachability checks. 5 advisory findings (4 narrow-trigger minors, 1 process question for the MR description), 0 deferred, 19 dismissed (see code-review-dismissed.local.md); lint, single alembic head and the Postgres migration run remain Stage 7 evidence.",
+    "confidence": "high",
+    "risk_flags": [
+      "migration",
+      "public-api",
+      "data-contract",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Skill category data migration",
+        "level": "critical",
+        "why": "One new alembic data migration rewrites skills.categories and inserts into the categories table, one-way, run inside startup",
+        "files": 1
+      },
+      {
+        "name": "Category usage and delete guard",
+        "level": "medium",
+        "why": "Skills join the shared counts and the delete refusal; the two new count fields join the shared UI contract",
+        "files": 3
+      },
+      {
+        "name": "Skills API, service and repository",
+        "level": "medium",
+        "why": "The closed category enum goes from requests, responses, filter and publish; ids are validated against the platform table",
+        "files": 4
+      },
+      {
+        "name": "Preconfigured skills startup and templates",
+        "level": "medium",
+        "why": "The startup script rewrites skill categories on every boot and must agree with the migration",
+        "files": 9
+      },
+      {
+        "name": "Skill generator",
+        "level": "medium",
+        "why": "The category list for the prompt and the validation of model output come from the live platform table",
+        "files": 2
+      },
+      {
+        "name": "IaC skill export",
+        "level": "minor",
+        "why": "Exports stored category strings without the enum",
+        "files": 1
+      },
+      {
+        "name": "Assistant duplicate-category fix",
+        "level": "medium",
+        "why": "Create, update and both publish paths store the deduplicated category list",
+        "files": 4
+      }
+    ],
+    "critical_hits": [
+      "Skill category data migration"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/rest_api/models/user_reactions.py",
+      "tests/codemie/repository/test_category_repository.py",
+      "tests/codemie/repository/test_category_usage.py",
+      "tests/codemie/repository/test_skill_repository.py",
+      "tests/codemie/rest_api/models/test_skill_response_format.py",
+      "tests/codemie/rest_api/models/test_workflow_category_lists_postgres.py",
+      "tests/codemie/rest_api/router_guards/baselines/openapi.json",
+      "tests/codemie/rest_api/routers/test_assistant.py",
+      "tests/codemie/rest_api/routers/test_assistant_categories.py",
+      "tests/codemie/rest_api/routers/test_assistant_marketplace.py",
+      "tests/codemie/rest_api/routers/test_contract_baseline.py",
+      "tests/codemie/rest_api/routers/test_export_invariants.py",
+      "tests/codemie/rest_api/routers/test_export_roundtrip.py",
+      "tests/codemie/rest_api/routers/test_export_skill_companions.py",
+      "tests/codemie/rest_api/routers/test_idempotent_write.py",
+      "tests/codemie/rest_api/routers/test_skill_router.py",
+      "tests/codemie/service/assistant/test_category_service.py",
+      "tests/codemie/service/assistant/test_marketplace_re_review_triggers.py",
+      "tests/codemie/service/iac_export/exporters/skill_golden.json",
+      "tests/codemie/service/iac_export/exporters/test_skill.py",
+      "tests/codemie/service/test_skill_generator_service.py",
+      "tests/codemie/service/test_skill_generator_token_metrics.py",
+      "tests/codemie/service/test_skill_service.py",
+      "tests/external/alembic/test_skill_categories_migration_postgres.py",
+      "tests/external/deployment_scripts/test_preconfigured_skills.py",
+      "tests/external/deployment_scripts/test_preconfigured_skills_categories_postgres.py"
+    ],
+    "outside_plan": [
+      "src/codemie/rest_api/models/user_reactions.py",
+      "src/external/alembic/versions/d3f6b8a2c150_skills_use_platform_categories.py",
+      "tests/codemie/rest_api/router_guards/baselines/openapi.json",
+      "tests/codemie/rest_api/routers/test_assistant.py",
+      "tests/codemie/rest_api/routers/test_assistant_marketplace.py",
+      "tests/codemie/rest_api/routers/test_export_skill_companions.py",
+      "tests/codemie/rest_api/routers/test_idempotent_write.py",
+      "tests/codemie/service/assistant/test_marketplace_re_review_triggers.py",
+      "tests/codemie/service/iac_export/exporters/skill_golden.json",
+      "tests/external/deployment_scripts/test_preconfigured_skills_categories_postgres.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Skill category data migration touched"
+  }
+}

@@ -24,9 +24,10 @@ from codemie.configs.logger import current_username, logger, logging_user_id
 from codemie.core.dependecies import get_llm_by_credentials, get_project_for_metric
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.assistant_generator import RecommendationAction, RefineGeneratorResponse
-from codemie.rest_api.models.skill import SkillCategory
+from codemie.rest_api.models.skill import MAX_CATEGORIES_PER_SKILL
 from codemie.rest_api.models.skill_generator import AssistantToolkit, SkillGeneratorResponse
 from codemie.rest_api.security.user import User
+from codemie.service.assistant.category_service import category_service
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.monitoring.base_monitoring_service import emit_llm_token_metric, send_log_metric
 from codemie.service.monitoring.metrics_constants import (
@@ -75,12 +76,17 @@ class SkillDetails(BaseModel):
 
 HELP_MESSAGE = "Try again with a different input text or model."
 
-# All available skill category values to pass to the LLM
-_SKILL_CATEGORIES = [c.value for c in SkillCategory]
-
 
 class SkillGeneratorService:
     """Service for generating skill details from user input."""
+
+    @classmethod
+    def _category_snapshot(cls) -> list[dict]:
+        """The platform categories as the LLM sees them; read once per generate or refine call."""
+        return [
+            {"id": category.id, "name": category.name, "description": category.description}
+            for category in category_service.get_categories()
+        ]
 
     @classmethod
     def generate_skill_details(
@@ -123,16 +129,17 @@ class SkillGeneratorService:
                     toolkits = cls._transform_toolkits(toolkits)
                     chain_input["toolkits"] = toolkits
 
-                # Inject skill categories
+                # Inject the platform categories
+                snapshot = cls._category_snapshot()
                 chain_input["categories"] = SKILL_GENERATOR_CATEGORY.format(
                     include_categories=True,
-                    categories=_SKILL_CATEGORIES,
+                    categories=snapshot,
                 )
 
                 chain = base_template | llm.with_structured_output(SkillDetails)
                 response: SkillDetails = chain.invoke({**chain_input, "text": text})  # pyright: ignore
 
-                categories = cls._validate_categories(response.categories)
+                categories = cls._validate_categories(response.categories, snapshot)
 
                 emit_llm_token_metric(
                     name=SKILL_GENERATOR_TOTAL_METRIC,
@@ -175,12 +182,11 @@ class SkillGeneratorService:
                     request_summary_manager.clear_summary(request_id)
 
     @classmethod
-    def _validate_categories(cls, categories: list[str]) -> list[str]:
-        """Validate and filter categories to only include valid SkillCategory values."""
-        valid_values = {c.value for c in SkillCategory}
-        validated = [c for c in categories if c in valid_values]
-        # Enforce maximum of 3 categories
-        return validated[:3]
+    def _validate_categories(cls, categories: list[str], snapshot: list[dict]) -> list[str]:
+        """Keep only the ids of the category snapshot, once each, in the order given, up to the per-skill limit."""
+        valid_ids = {category["id"] for category in snapshot}
+        validated = [c for c in dict.fromkeys(categories) if c in valid_ids]
+        return validated[:MAX_CATEGORIES_PER_SKILL]
 
     @classmethod
     def _filter_keep_toolkits(cls, toolkits: list) -> list:
@@ -194,13 +200,13 @@ class SkillGeneratorService:
         return filtered
 
     @classmethod
-    def _apply_field_category_recommendations(cls, fields: list) -> None:
-        """Validate and update category recommendations against SkillCategory enum."""
+    def _apply_field_category_recommendations(cls, fields: list, snapshot: list[dict]) -> None:
+        """Validate and update category recommendations against the platform category snapshot."""
         for field in fields:
             if field.name == "categories":
                 recommended = field.recommended or []
                 cats = [recommended] if isinstance(recommended, str) else recommended
-                field.recommended = cls._validate_categories(cats)
+                field.recommended = cls._validate_categories(cats, snapshot)
 
     @classmethod
     def refine_skill_details(
@@ -246,6 +252,7 @@ class SkillGeneratorService:
 
         with spend_origin(TrafficOrigin.SKILL_GENERATOR):
             try:
+                snapshot = cls._category_snapshot()
                 chain = PromptGeneratorChain.from_prompt_template(SKILL_REFINE_PROMPT_TEMPLATE, request_id, llm_model)
                 chain.add_toolkits(user, True, REFINE_TOOLKITS_PROMPT_TEMPLATE, toolkits)
 
@@ -261,7 +268,7 @@ class SkillGeneratorService:
                         ),
                         "categories": SKILL_GENERATOR_CATEGORY.format(
                             include_categories=True,
-                            categories=_SKILL_CATEGORIES,
+                            categories=snapshot,
                         ),
                         "user_refine_instructions": SKILL_USER_REFINE_PROMPT.format(
                             refine_prompt=refine_prompt or "",
@@ -269,8 +276,8 @@ class SkillGeneratorService:
                     },
                 )
 
-                # Validate categories against SkillCategory enum
-                cls._apply_field_category_recommendations(result.fields)
+                # Validate categories against the platform categories read for this call
+                cls._apply_field_category_recommendations(result.fields, snapshot)
 
                 # Filter keep actions and empty context
                 result.fields = [f for f in result.fields if f.action != RecommendationAction.Keep]

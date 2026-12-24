@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 51,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Skill model/repository/service/router, shared category usage repository (assistants, workflows, hosted apps, skills), category service, assistant sub-assistant/management/marketplace routers, IaC skill exporter, skill generator service and prompt, preconfigured skills deployment script, and skill templates all change; the removed SkillCategory enum touches a shared contract." },
+    { "dimension": "technical_risk", "reason": "One-way Alembic data migration rewrites every skill's categories JSONB array, creates or reuses category rows by id or name, and has a no-op downgrade (backup required, old and new releases cannot serve together). New per-category usage counting with a delete guard uses jsonb_typeof/has_any/unnest queries across four entity types with no exact precedent for the skill source." },
+    { "dimension": "file_change_estimate", "reason": "51 files changed (2184 insertions, 350 deletions): 25 source/config files plus 26 test and baseline files (openapi.json, skill_golden.json)." },
+    { "dimension": "affected_layers", "reason": "API (skill and assistant routers, OpenAPI snapshot), Service (skill, category, generator, IaC export), DB-Persistence (repositories plus Alembic data migration); config templates and deployment scripts add a seeding concern but no new infrastructure or external integration." }
+  ],
+  "red_flags_applied": [
+    "Requires data migration: Technical Risk held at XL and File Changes at XXL (cap)",
+    "Touches core shared utilities (category usage repository shared by assistants, workflows, hosted apps): Component Scope at XL",
+    "Affects multiple workflows or agents: assistant duplicate-category fix EPMCDME-19178 bundled with skills change"
+  ],
+  "split_recommendation": null
+}

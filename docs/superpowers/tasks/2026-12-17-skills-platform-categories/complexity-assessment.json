@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Make backend skills use platform categories (validation, one-time data migration of old fixed categories, per-category skill usage counts with delete guard, category filter on the Skills list) and fix assistant duplicate-category bug EPMCDME-19178.",
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Skill request/response models and converters, skill router (filter parser, categories endpoint, publish), skill_service, SkillRepository filter, shared category_usage module and delete guard (new visibility-based source), CategoryResponse, AI skill generator and prompts, preconfigured skills startup script, IaC skill exporter, plus five assistant sites for EPMCDME-19178. Multiple subsystems, one repo." },
+    { "dimension": "technical_risk", "reason": "Closest precedent is the assistant/workflow/hosted-app category usage and validation, but it does not cover a visibility-based marketplace/project split, a data migration over skills.categories with reuse-by-name, idempotency and NULL/unknown handling, or the startup overwrite that must agree with the migration. Removes an enum from a public API shared with the UI run. Data migration red flag bumps risk. Migration edge-case table has a PG migration test template, but none touches skills data." },
+    { "dimension": "file_change_estimate", "reason": "About 15 source files, 8 YAML templates and 11+ existing test files modified, plus a new alembic migration and new PG migration test. Well over 16 modified files, so XXL (data migration red flag also applies)." },
+    { "dimension": "affected_layers", "reason": "API (router, models), Service, DB-Persistence (alembic data migration, repository queries), Infrastructure/startup seeding, and the External LLM prompt/category list. No UI in this repo." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to XL: requires data migration of skills.categories and the categories table, public API enum removal shared with UI run",
+    "File Change Estimate bumped to XXL: data migration plus about 15 source, 8 template and 11+ test files",
+    "Component Scope held at XL: touches shared category_usage module and multiple workflows (assistants, skills, sub-assistants, marketplace publish)"
+  ],
+  "split_recommendation": null
+}

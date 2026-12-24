@@ -413,7 +413,12 @@ def _assistant_update_patches(stack: ExitStack, assistant: Assistant):
         f"{ASSISTANT}._validate_remote_entities_and_raise",
         f"{ASSISTANT}.GuardrailService.sync_guardrail_assignments_for_entity",
         f"{ASSISTANT}._track_assistant_management_metric",
-        f"{ASSISTANT}.category_service.validate_category_ids",
+    )
+    stack.enter_context(
+        patch(
+            f"{ASSISTANT}.category_service.validate_category_ids",
+            side_effect=lambda ids, **kw: list(dict.fromkeys(ids)),
+        )
     )
     compare = "codemie.service.assistant.assistant_version_compare_service.AssistantVersionCompareService"
     stack.enter_context(patch(f"{compare}.has_configuration_changes", return_value=False))
@@ -692,6 +697,8 @@ CATEGORY_KEYS = {
     "projectWorkflowCount",
     "marketplaceHostedAppCount",
     "projectHostedAppCount",
+    "marketplaceSkillCount",
+    "projectSkillCount",
     "totalUsageCount",
     "createdAt",
     "updatedAt",
@@ -703,6 +710,8 @@ STATS = {
     "project_workflow_count": 0,
     "marketplace_hosted_app_count": 0,
     "project_hosted_app_count": 0,
+    "marketplace_skill_count": 0,
+    "project_skill_count": 0,
     "total_usage_count": 0,
 }
 
