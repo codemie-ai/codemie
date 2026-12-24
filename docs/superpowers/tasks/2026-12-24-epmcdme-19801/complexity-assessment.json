@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Block project rename while assets remain (409 with counts), count hosted applications and guardrails in the rename/delete asset check, and fix the rename hang by saving enforce_member_spend_limits inside the rename transaction (EPMCDME-19801).",
+  "generated": "2026-12-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest patterns are the delete asset check and the repository registration move inside the rename transaction. Neither covers the encrypted spend-limit setting, which is written through a second session and causes the hang; settings reads do not join an ambient transaction. Foreign keys to applications without ON UPDATE can still reject a rename when soft-deleted budgets, groups, assignments or an enrichment row remain. No existing rename test covers assets, the flag or PostgreSQL locking. Scored above the nearest M example (EPMCDME-10203, risk S) for these reasons."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "Core behaviour is defined, but open points remain: whether user-type settings count as integrations, how hidden internal settings rows are treated, whether purging hosted applications block, and what happens with soft-deleted budget leftovers."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

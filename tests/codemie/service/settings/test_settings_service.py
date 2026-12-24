@@ -15,6 +15,8 @@
 import pytest
 from unittest.mock import patch, MagicMock
 
+from sqlalchemy.dialects import postgresql
+
 from codemie.configs import logger
 from codemie.service.encryption.base_encryption_service import Base64EncryptionService
 from codemie.service.settings.settings import SettingsService
@@ -838,3 +840,119 @@ def test_settings_index_service_inherits_tolerance(monkeypatch, key):
     result = SettingsIndexService._decrypt_fields(creds)
 
     assert result[0].value == "bad"
+
+
+def _spend_limit_scope(project_name):
+    return {
+        f"settings.alias = '{SettingsService.ENFORCE_MEMBER_SPEND_LIMITS_ALIAS}'",
+        f"settings.project_name = '{project_name}'",
+        f"settings.credential_type = '{CredentialTypes.ENVIRONMENT_VARS.name}'",
+        f"settings.setting_type = '{SettingType.PROJECT.name}'",
+    }
+
+
+def _compiled(statement):
+    sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    head, where = " ".join(sql.split()).split(" WHERE ")
+    return head, set(where.split(" AND "))
+
+
+def _session_with_spend_limit_count(count):
+    session = MagicMock()
+    session.exec.return_value.one.return_value = count
+    return session
+
+
+def test_member_spend_limit_count_matches_alias_project_type_and_scope():
+    session = _session_with_spend_limit_count(1)
+
+    assert SettingsService.count_member_spend_limit_settings(session, "my-project") == 1
+
+    _, where = _compiled(session.exec.call_args.args[0])
+    assert where == _spend_limit_scope("my-project")
+
+
+def test_rename_replaces_leftover_member_spend_limit():
+    session = _session_with_spend_limit_count(1)
+
+    SettingsService.rename_member_spend_limit_setting(session, "old-name", "new-name")
+
+    delete_leftover, move = [_compiled(call.args[0]) for call in session.execute.call_args_list]
+    assert delete_leftover == ("DELETE FROM settings", _spend_limit_scope("new-name"))
+    assert move == ("UPDATE settings SET project_name='new-name'", _spend_limit_scope("old-name"))
+    session.commit.assert_not_called()
+
+
+def test_rename_without_member_spend_limit_keeps_leftover():
+    session = _session_with_spend_limit_count(0)
+
+    SettingsService.rename_member_spend_limit_setting(session, "old-name", "new-name")
+
+    session.execute.assert_not_called()
+
+
+def test_rename_to_the_same_name_keeps_member_spend_limit():
+    session = _session_with_spend_limit_count(1)
+
+    SettingsService.rename_member_spend_limit_setting(session, "my-project", "my-project")
+
+    session.execute.assert_not_called()
+
+
+@pytest.fixture
+def no_second_session():
+    with (
+        patch.object(Settings, "get_by_fields") as get_by_fields,
+        patch.object(Settings, "save") as save,
+        patch.object(Settings, "update") as update,
+        patch("codemie.service.settings.settings.ensure_application_exists") as ensure_exists,
+    ):
+        yield
+        for opened in (get_by_fields, save, update, ensure_exists):
+            opened.assert_not_called()
+
+
+def _stored_flag(setting):
+    return {c.key: SettingsService.encryption_service.decrypt(c.value) for c in setting.credential_values}
+
+
+def test_set_member_spend_limit_creates_row_in_given_session(base64_encryption, no_second_session):
+    session = MagicMock()
+    session.exec.return_value.first.return_value = None
+
+    SettingsService.set_enforce_member_spend_limits(session, "my-project", True)
+
+    created = session.add.call_args.args[0]
+    assert (created.project_name, created.alias) == ("my-project", SettingsService.ENFORCE_MEMBER_SPEND_LIMITS_ALIAS)
+    assert (created.credential_type, created.setting_type) == (CredentialTypes.ENVIRONMENT_VARS, SettingType.PROJECT)
+    assert (created.user_id, created.is_global) == ("system", False)
+    assert created.id
+    assert created.date
+    assert created.update_date
+    assert created.credential_values[0].value != "true"
+    assert _stored_flag(created) == {"enabled": "true"}
+    session.commit.assert_not_called()
+
+
+def test_set_member_spend_limit_updates_existing_row_in_given_session(base64_encryption, no_second_session):
+    stored_values = [CredentialValues(key="enabled", value="stored")]
+    existing = Settings(
+        id="flag-id",
+        project_name="my-project",
+        alias=SettingsService.ENFORCE_MEMBER_SPEND_LIMITS_ALIAS,
+        credential_type=CredentialTypes.ENVIRONMENT_VARS,
+        credential_values=stored_values,
+        setting_type=SettingType.PROJECT,
+    )
+    session = MagicMock()
+    session.exec.return_value.first.return_value = existing
+
+    SettingsService.set_enforce_member_spend_limits(session, "my-project", False)
+
+    session.add.assert_called_once_with(existing)
+    assert existing.id == "flag-id"
+    assert existing.credential_values is not stored_values
+    assert _stored_flag(existing) == {"enabled": "false"}
+    assert _compiled(session.exec.call_args.args[0])[1] == _spend_limit_scope("my-project")
+    assert existing.update_date
+    session.commit.assert_not_called()

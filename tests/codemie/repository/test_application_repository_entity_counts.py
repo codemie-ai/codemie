@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
+import pytest
 from sqlalchemy.dialects import postgresql
 
 from codemie.core.models import Application
@@ -79,6 +80,8 @@ class TestGetProjectEntityCountsBulk:
                 "skills_count": 0,
                 "budgets_count": 0,
                 "budget_groups_count": 0,
+                "hosted_applications_count": 0,
+                "guardrails_count": 0,
             }
         }
 
@@ -180,6 +183,35 @@ class TestGetProjectEntityCountsBulk:
 
         query_text = _compile_sql(mock_session.exec.call_args[0][0])
         assert "project_budget_groups" in query_text
+
+    @pytest.mark.parametrize("entity_type", ["hosted_applications", "guardrails"])
+    def test_hosted_applications_and_guardrails_counted_correctly(self, entity_type):
+        mock_session = MagicMock()
+        mock_session.exec.return_value.all.return_value = [("my-proj", entity_type, 2)]
+
+        result = application_repository.get_project_entity_counts_bulk(mock_session, ["my-proj"])
+
+        assert result["my-proj"][f"{entity_type}_count"] == 2
+        assert f"'{entity_type}' as entity_type" in _compile_sql(mock_session.exec.call_args[0][0])
+
+    def test_query_excludes_only_purged_hosted_applications(self):
+        mock_session = MagicMock()
+        mock_session.exec.return_value.all.return_value = []
+
+        application_repository.get_project_entity_counts_bulk(mock_session, ["my-proj"])
+
+        query_text = _compile_sql(mock_session.exec.call_args[0][0])
+        assert "hosted_applications.project in ('my-proj')" in query_text
+        assert "hosted_applications.lifecycle_state != 'purged'" in query_text
+
+    def test_query_counts_guardrails_by_project_name(self):
+        mock_session = MagicMock()
+        mock_session.exec.return_value.all.return_value = []
+
+        application_repository.get_project_entity_counts_bulk(mock_session, ["my-proj"])
+
+        query_text = _compile_sql(mock_session.exec.call_args[0][0])
+        assert "guardrails.project_name in ('my-proj')" in query_text
 
     def test_multiple_projects_returned_correctly(self):
         """Multiple projects each get their own counters in the result dict."""

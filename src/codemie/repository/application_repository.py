@@ -683,10 +683,11 @@ class ApplicationRepository:
         return project
 
     def get_project_entity_counts_bulk(self, session: Session, project_names: list[str]) -> dict[str, dict]:
-        """Bulk-count assistants, workflows, integrations, datasources, and skills per project.
+        """Bulk-count the assets of each project.
 
-        Runs a single UNION ALL query across all entity types instead of 5 sequential queries,
-        reducing DB round-trips from 5 to 1. Lazy imports are used to avoid circular-import risk.
+        Hosted applications are counted in every lifecycle state except purged. Runs a single UNION ALL
+        query across all entity types instead of one query per type. Lazy imports are used to avoid
+        circular-import risk.
 
         Args:
             session: Database session
@@ -695,13 +696,16 @@ class ApplicationRepository:
         Returns:
             Dict mapping project_name -> {"assistants_count": N, "workflows_count": N,
             "integrations_count": N, "datasources_count": N, "skills_count": N,
-            "budgets_count": N, "budget_groups_count": N}
+            "budgets_count": N, "budget_groups_count": N, "hosted_applications_count": N,
+            "guardrails_count": N}
         """
         if not project_names:
             return {}
 
         from codemie.core.workflow_models.workflow_config import WorkflowConfig
         from codemie.rest_api.models.assistant import Assistant
+        from codemie.rest_api.models.guardrail import Guardrail
+        from codemie.rest_api.models.hosted_application import HostedApplications
         from codemie.rest_api.models.index import IndexInfo
         from codemie.rest_api.models.settings import Settings, SettingType
         from codemie.rest_api.models.skill import Skill
@@ -716,6 +720,8 @@ class ApplicationRepository:
                 "skills_count": 0,
                 "budgets_count": 0,
                 "budget_groups_count": 0,
+                "hosted_applications_count": 0,
+                "guardrails_count": 0,
             }
             for name in project_names
         }
@@ -790,8 +796,35 @@ class ApplicationRepository:
             .group_by(ProjectBudgetGroup.project_name)
         )
 
+        hosted_applications_q = (
+            select(
+                HostedApplications.project.label("proj"),
+                literal("hosted_applications").label("entity_type"),
+                func.count(HostedApplications.id).label("cnt"),
+            )
+            .where(HostedApplications.project.in_(project_names), HostedApplications.lifecycle_state != "purged")
+            .group_by(HostedApplications.project)
+        )
+        guardrails_q = (
+            select(
+                Guardrail.project_name.label("proj"),
+                literal("guardrails").label("entity_type"),
+                func.count(Guardrail.id).label("cnt"),
+            )
+            .where(Guardrail.project_name.in_(project_names))
+            .group_by(Guardrail.project_name)
+        )
+
         combined = union_all(
-            assistants_q, workflows_q, skills_q, datasources_q, integrations_q, budgets_q, budget_groups_q
+            assistants_q,
+            workflows_q,
+            skills_q,
+            datasources_q,
+            integrations_q,
+            budgets_q,
+            budget_groups_q,
+            hosted_applications_q,
+            guardrails_q,
         )
         for proj, entity_type, cnt in session.exec(combined).all():  # type: ignore[call-overload]
             if proj in result:

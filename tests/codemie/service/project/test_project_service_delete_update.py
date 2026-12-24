@@ -14,6 +14,7 @@
 
 """Unit tests for ProjectService.delete_project and ProjectService.update_project."""
 
+import ast
 from datetime import datetime
 from unittest.mock import MagicMock, patch
 
@@ -68,6 +69,8 @@ def _zero_counts(project_name: str) -> dict[str, dict]:
             "skills_count": 0,
             "budgets_count": 0,
             "budget_groups_count": 0,
+            "hosted_applications_count": 0,
+            "guardrails_count": 0,
         }
     }
 
@@ -81,6 +84,8 @@ def _counts_with(project_name: str, **overrides) -> dict[str, dict]:
         "skills_count": 0,
         "budgets_count": 0,
         "budget_groups_count": 0,
+        "hosted_applications_count": 0,
+        "guardrails_count": 0,
     }
     base.update(overrides)
     return {project_name: base}
@@ -335,6 +340,30 @@ class TestProjectServiceDeleteProject:
 
         assert exc_info.value.code == 409
         assert "budget_groups" in exc_info.value.details
+        mock_app_repo.delete_by_name.assert_not_called()
+
+    @patch("codemie.service.project.project_service.user_project_repository")
+    @patch("codemie.service.project.project_service.application_repository")
+    def test_project_with_hosted_applications_and_guardrails_raises_409(self, mock_app_repo, mock_upr):
+        mock_session = MagicMock()
+        mock_upr.get_by_project_name.return_value = []
+        mock_app_repo.get_project_entity_counts_bulk.return_value = _counts_with(
+            "my-project", hosted_applications_count=2, guardrails_count=1
+        )
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            ProjectService.delete_project(
+                session=mock_session,
+                project_name="my-project",
+                project_type=Application.ProjectType.SHARED,
+                actor=User(id="user-1"),
+                action="DELETE /v1/projects/my-project",
+            )
+
+        assert exc_info.value.code == 409
+        assert exc_info.value.details == str({"hosted_applications_count": 2, "guardrails_count": 1})
+        assert "hosted applications" in exc_info.value.message
+        assert "guardrails" in exc_info.value.message
         mock_app_repo.delete_by_name.assert_not_called()
 
     @patch("codemie.service.project.project_service.user_project_repository")
@@ -797,7 +826,7 @@ class TestProjectServiceUpdateProject:
             enforce_member_spend_limits=True,
         )
 
-        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with("my-project", True)
+        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with(mock_session, "my-project", True)
 
     @patch("codemie.service.project.project_service.SettingsService")
     @patch("codemie.service.project.project_service.cost_center_service")
@@ -824,7 +853,7 @@ class TestProjectServiceUpdateProject:
             enforce_member_spend_limits=False,
         )
 
-        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with("my-project", False)
+        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with(mock_session, "my-project", False)
 
     @patch("codemie.service.project.project_service.cost_center_service")
     @patch("codemie.service.project.project_service.application_repository")
@@ -1057,7 +1086,7 @@ class TestProjectServiceUpdateProject:
             )
 
         assert result is project
-        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with("my-project", False)
+        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with(mock_session, "my-project", False)
 
     @patch("codemie.service.project.project_service.SettingsService")
     @patch("codemie.service.project.project_service.cost_center_service")
@@ -1099,7 +1128,8 @@ class TestProjectServiceUpdateProject:
         mock_cc_service,
         mock_settings_service,
     ):
-        mock_get_session.return_value.__enter__.return_value = MagicMock()
+        mock_session = MagicMock()
+        mock_get_session.return_value.__enter__.return_value = mock_session
         project = _make_app("my-project")
         project.cost_center_id = None
         mock_app_repo.get_by_name.return_value = project
@@ -1114,7 +1144,7 @@ class TestProjectServiceUpdateProject:
             )
 
         assert result is project
-        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with("my-project", False)
+        mock_settings_service.set_enforce_member_spend_limits.assert_called_once_with(mock_session, "my-project", False)
 
     @patch("codemie.service.project.project_service.activity_event_repository")
     @patch("codemie.service.project.project_service.logger")
@@ -1204,6 +1234,154 @@ class TestProjectServiceUpdateProject:
         events = self._update_recording_events(self, display_name="Shiny")
 
         assert [e.event_type for e in events] == [ProjectManagementEvent.PROJECT_UPDATED]
+
+    @pytest.fixture
+    def rename_mocks(self, budget_management_on):
+        module = "codemie.service.project.project_service"
+        with (
+            patch(f"{module}.get_session") as get_session,
+            patch(f"{module}.application_repository") as apps,
+            patch(f"{module}.user_project_repository") as members,
+            patch(f"{module}.SettingsService") as settings,
+            patch(f"{module}.RepositoryRegistrationRepository") as registrations,
+            patch(f"{module}.activity_event_repository"),
+            patch("codemie.enterprise.litellm.project_member_runtime_sync.resync_project_member_allocations_sync"),
+        ):
+            calls = MagicMock()
+            for name, mock in (("apps", apps), ("settings", settings), ("registrations", registrations)):
+                calls.attach_mock(mock, name)
+            get_session.return_value.__enter__.return_value = calls.session
+            project = _make_app("my-project")
+            project.cost_center_id = None
+            apps.get_by_name.return_value = project
+            apps.get_by_name_case_insensitive.return_value = None
+            apps.get_project_entity_counts_bulk.return_value = _zero_counts("my-project")
+            apps.update_project.side_effect = lambda _session, _project, *, name, **_: _make_app(name or "my-project")
+            members.get_by_project_name.return_value = []
+            settings.get_enforce_member_spend_limits.return_value = False
+            settings.count_member_spend_limit_settings.return_value = 0
+            yield calls
+
+    @staticmethod
+    def _assert_nothing_written(rename_mocks):
+        rename_mocks.registrations.rename_project.assert_not_called()
+        rename_mocks.settings.rename_member_spend_limit_setting.assert_not_called()
+        rename_mocks.settings.set_enforce_member_spend_limits.assert_not_called()
+        rename_mocks.apps.update_project.assert_not_called()
+        rename_mocks.session.commit.assert_not_called()
+
+    def test_rename_with_assets_raises_409_and_writes_nothing(self, rename_mocks):
+        rename_mocks.apps.get_project_entity_counts_bulk.return_value = _counts_with(
+            "my-project", assistants_count=1, integrations_count=2, hosted_applications_count=2
+        )
+        rename_mocks.settings.count_member_spend_limit_settings.return_value = 1
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            ProjectService.update_project(
+                user=self._make_super_admin(),
+                project_name="my-project",
+                name="new-project",
+                enforce_member_spend_limits=True,
+            )
+
+        assert exc_info.value.code == 409
+        assert ast.literal_eval(exc_info.value.details) == {
+            "assistants_count": 1,
+            "integrations_count": 1,
+            "hosted_applications_count": 2,
+        }
+        assert "renamed" in exc_info.value.message
+        self._assert_nothing_written(rename_mocks)
+
+    @pytest.mark.parametrize(
+        "count_key",
+        [
+            "workflows_count",
+            "skills_count",
+            "datasources_count",
+            "budgets_count",
+            "budget_groups_count",
+            "guardrails_count",
+        ],
+    )
+    def test_rename_is_refused_for_each_asset_type_alone(self, rename_mocks, count_key):
+        rename_mocks.apps.get_project_entity_counts_bulk.return_value = _counts_with("my-project", **{count_key: 1})
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            ProjectService.update_project(user=self._make_super_admin(), project_name="my-project", name="new-project")
+
+        assert exc_info.value.code == 409
+        assert ast.literal_eval(exc_info.value.details) == {count_key: 1}
+        assert "hosted applications" in exc_info.value.message
+        assert "guardrails" in exc_info.value.message
+        self._assert_nothing_written(rename_mocks)
+
+    def test_rename_is_refused_for_integrations_alone(self, rename_mocks):
+        rename_mocks.apps.get_project_entity_counts_bulk.return_value = _counts_with("my-project", integrations_count=2)
+        rename_mocks.settings.count_member_spend_limit_settings.return_value = 1
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            ProjectService.update_project(user=self._make_super_admin(), project_name="my-project", name="new-project")
+
+        assert exc_info.value.code == 409
+        assert ast.literal_eval(exc_info.value.details) == {"integrations_count": 1}
+        self._assert_nothing_written(rename_mocks)
+
+    def test_rename_is_refused_when_spend_limit_setting_appears_between_the_counts(self, rename_mocks):
+        rename_mocks.apps.get_project_entity_counts_bulk.return_value = _counts_with(
+            "my-project", assistants_count=1, integrations_count=1
+        )
+        rename_mocks.settings.count_member_spend_limit_settings.return_value = 2
+
+        with pytest.raises(ExtendedHTTPException) as exc_info:
+            ProjectService.update_project(user=self._make_super_admin(), project_name="my-project", name="new-project")
+
+        assert ast.literal_eval(exc_info.value.details) == {"assistants_count": 1}
+        self._assert_nothing_written(rename_mocks)
+
+    def test_rename_with_only_member_spend_limit_setting_succeeds(self, rename_mocks):
+        rename_mocks.apps.get_project_entity_counts_bulk.return_value = _counts_with("my-project", integrations_count=1)
+        rename_mocks.settings.count_member_spend_limit_settings.return_value = 1
+
+        result = ProjectService.update_project(
+            user=self._make_super_admin(), project_name="my-project", name="new-project"
+        )
+
+        assert result.name == "new-project"
+        rename_mocks.settings.rename_member_spend_limit_setting.assert_called_once_with(
+            rename_mocks.session, "my-project", "new-project"
+        )
+
+    def test_rename_locks_checks_then_writes(self, rename_mocks):
+        ProjectService.update_project(
+            user=self._make_super_admin(),
+            project_name="my-project",
+            name="new-project",
+            enforce_member_spend_limits=True,
+        )
+
+        steps = [
+            "registrations.lock_project",
+            "apps.get_project_entity_counts_bulk",
+            "registrations.rename_project",
+            "settings.rename_member_spend_limit_setting",
+            "apps.update_project",
+            "settings.set_enforce_member_spend_limits",
+            "session.commit",
+        ]
+        assert [name for name, _, _ in rename_mocks.mock_calls if name in steps] == steps
+        rename_mocks.settings.set_enforce_member_spend_limits.assert_called_once_with(
+            rename_mocks.session, "new-project", True
+        )
+
+    def test_unchanged_name_skips_asset_check(self, rename_mocks):
+        result = ProjectService.update_project(
+            user=self._make_super_admin(), project_name="my-project", name="my-project", display_name="Shiny"
+        )
+
+        assert result.name == "my-project"
+        rename_mocks.apps.get_project_entity_counts_bulk.assert_not_called()
+        rename_mocks.session.commit.assert_called_once_with()
 
 
 # ---------------------------------------------------------------------------

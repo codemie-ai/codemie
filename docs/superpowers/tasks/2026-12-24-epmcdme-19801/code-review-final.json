@@ -1,0 +1,458 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "CR-001, CR-002, CR-003 resolved; high confidence; no new findings; PostgreSQL run for AC 7 and 8 owed at Stage 7"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "3 blocking: CR-001 annotation, CR-002 and CR-003 missing tests; 6 advisory; no runtime defect; full roster ran; PostgreSQL run for AC 7 and 8 owed"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "CR-001, CR-002, CR-003 resolved; high confidence; no new findings; PostgreSQL run for AC 7 and 8 owed at Stage 7"
+    }
+  ],
+  "reviewed_head": "92d0756978ea020037178c1c7cdd70a7771f36fd",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All three blocking findings (CR-001, CR-002, CR-003) are resolved in the current source; tests were read, not run, in this round. The business and standards rows are carried forward from the final round, so their partial entries (spec AC12, story AC 10, code-quality) predate the fix-up. Spec AC7 and AC8 (story AC 7) still need the PostgreSQL local-stack run in Stage 7.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/project/project_service.py",
+      "line": 769,
+      "title": "Bare dict return annotation on rewritten signature",
+      "problem": "code-quality.md 'Types And Imports' lists bare list/dict annotations under Avoid and parameterized generics under Prefer. The signature of _check_has_no_resources, rewritten here to add integrations_block, still declares '-> dict'. The bare annotation predates the change.",
+      "impact": "No runtime effect. A changed line does not meet a documented code-quality standard, which the standards audit reports as blocking.",
+      "recommendation": "Change the return annotation of _check_has_no_resources to `-> dict[str, int]`.",
+      "status": "resolved",
+      "check_notes": "project_service.py:769 now declares -> dict[str, int]",
+      "fix": {
+        "change": "_check_has_no_resources now returns dict[str, int] instead of bare dict",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/project/project_service.py",
+      "line": 787,
+      "title": "Integrations-only rename refusal is untested",
+      "problem": "No test renames a project whose only remaining assets are integrations. The one refusal test also has assistants and hosted applications, which raise the 409 without the integrations term; the other test covers only the allowed case (one integration that is the spend limit flag).",
+      "impact": "Blocking on integrations is new logic used only by rename. If it stops contributing to the decision, a project with only integrations is renamed, its settings rows stay under the old name, and the suite stays green.",
+      "recommendation": "Add a rename test with `_counts_with(\"my-project\", integrations_count=2)` and `count_member_spend_limit_settings` returning 1. Assert 409, details `{\"integrations_count\": 1}`, and that no rename or update call is made.",
+      "status": "resolved",
+      "check_notes": "test_rename_is_refused_for_integrations_alone (line 1319) asserts 409, details integrations_count 1, and no writes",
+      "fix": {
+        "change": "Added a rename refusal test for a project whose only blocking asset is an integration; no production change",
+        "test": "tests/codemie/service/project/test_project_service_delete_update.py::test_rename_is_refused_for_integrations_alone"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/project/test_project_service_delete_update.py",
+      "line": 1265,
+      "title": "Rename refusal untested for six asset types",
+      "problem": "Spec AC12 and story AC 10 are partially met. The refused-rename test sets only assistants, integrations and hosted applications, so no test refuses a rename because of a workflow, skill, data source, budget, budget group or guardrail. It also checks only that the message contains 'renamed', not that it names hosted applications and guardrails.",
+      "impact": "A required acceptance criterion stays partial. Rename and delete share the check and the message template, so this is a test gap and not a behaviour gap, but a later split of the two paths would go unnoticed.",
+      "recommendation": "Parametrize a rename refusal test over each asset count on its own (workflows, skills, datasources, budgets, budget groups, guardrails), and assert that the message names hosted applications and guardrails.",
+      "status": "resolved",
+      "check_notes": "test_rename_is_refused_for_each_asset_type_alone (line 1307) covers all six types and asserts the message names hosted applications and guardrails",
+      "fix": {
+        "change": "Added a rename refusal test parametrized over workflows, skills, datasources, budgets, budget groups and guardrails, checking the message names hosted applications and guardrails; no production change",
+        "test": "tests/codemie/service/project/test_project_service_delete_update.py::test_rename_is_refused_for_each_asset_type_alone"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/core/models.py",
+      "line": 514,
+      "title": "No test ties model keys to migration",
+      "problem": "No test reads the foreign keys to applications.id from the models, and the migration test compares against its own hard-coded table list. Models and migration can drift apart, and a new foreign key to applications.id can be added without the update cascade.",
+      "impact": "No effect today. Trigger: a later change drops onupdate from a model or adds a sixth referencing table without it; a rename of a project with such rows then fails on the foreign key.",
+      "recommendation": "Add a test that walks SQLModel.metadata for foreign keys targeting applications.id, asserts onupdate is CASCADE, and compares the table set with the migration's REFERENCING_TABLES.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/budget/budget_models.py",
+      "line": 406,
+      "title": "Declared delete cascade not confirmed in database",
+      "problem": "The models of project_budget_assignments and project_member_budget_assignments declare ondelete CASCADE, while the migration keeps whatever delete action the database has. The migration test fixture gives a delete cascade to project_budget_assignments only.",
+      "impact": "Reachability unconfirmed: the migrations that created these constraints were not located. If the member table has no delete cascade, model and schema disagree and a later autogenerated migration would report the difference.",
+      "recommendation": "Check the delete action of both constraints on a migrated database during the local-stack run, and align the model or the test fixture if they differ.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/project/project_service.py",
+      "line": 138,
+      "title": "Delete error asks to remove integrations",
+      "problem": "The shared HAS_RESOURCES message tells the user to remove integrations for both actions, but integrations never block a delete; the delete removes them itself.",
+      "impact": "Trigger: a delete refused because of another asset. The user may remove integrations by hand without need. Workaround: the details field lists only the counts that really block.",
+      "recommendation": "Name integrations only in the rename message, or leave the shared text as it is if that wording is accepted.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/external/alembic/versions/f4b27c91d6e3_cascade_project_rename_to_foreign_keys.py",
+      "line": 53,
+      "title": "Lock timeout leaks into later migrations",
+      "problem": "SET LOCAL lock_timeout = '5s' is never reset, and src/external/alembic/env.py:226-231 runs all pending migrations in one transaction, so the limit also applies to every later migration of the same run.",
+      "impact": "Trigger: an environment upgrades through this revision and a later one in one run, and the later one waits more than 5 seconds for a lock. The whole run then rolls back. Workaround: run the upgrade again.",
+      "recommendation": "Restore the previous lock_timeout at the end of _recreate_project_foreign_keys.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/external/alembic/versions/f4b27c91d6e3_cascade_project_rename_to_foreign_keys.py",
+      "line": 57,
+      "title": "Applications stays locked while keys are validated",
+      "problem": "Dropping a foreign key takes an exclusive lock on applications, and each create_foreign_key then validates the whole referencing table. All five run in one transaction, so the locks stay until commit. lock_timeout limits only the wait for a lock, not how long it is held.",
+      "impact": "Trigger: an upgrade under live traffic with a large member assignment table. Requests that read or write projects wait until the migration commits. Table sizes were not checked. Workaround: upgrade in a quiet period.",
+      "recommendation": "Check the row counts of the five tables in production. If one is large, add its key as NOT VALID and validate it in a separate step.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/external/alembic/versions/f4b27c91d6e3_cascade_project_rename_to_foreign_keys.py",
+      "line": 64,
+      "title": "Other foreign key options are not kept",
+      "problem": "Only ondelete is carried over from the reflected options. Any deferrable, initially or match option would be lost when the constraint is recreated, although the docstring says that only the update action changes.",
+      "impact": "Reachability unconfirmed: the budget assignment models declare none of these options, and the migrations that created the constraints were not located. No effect is known today.",
+      "recommendation": "Pass the remaining reflected options to create_foreign_key, or raise an error when an unexpected option is present.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Asset check also counts hosted applications (every state except purged) and guardrails by Guardrail.project_name",
+      "status": "pass",
+      "notes": "application_repository.py:799-828; two SQL tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Rename order: permission, name and member checks, project row lock, asset check, then writes; only on a real name change",
+      "status": "pass",
+      "notes": "project_service.py:388-411, with order and unchanged-name tests"
+    },
+    {
+      "kind": "spec",
+      "item": "The moved spend limit row keeps its encrypted value and replaces a leftover row under the new name; a leftover stays when there is no row to move",
+      "status": "pass",
+      "notes": "settings.py:1282-1292; both cases tested"
+    },
+    {
+      "kind": "spec",
+      "item": "The flag is saved in the project update's session and transaction, no second session, no ensure_application_exists; gate and resync stay",
+      "status": "pass",
+      "notes": "settings.py:1295-1317; project_service.py:363-367, 428"
+    },
+    {
+      "kind": "spec",
+      "item": "Five foreign keys to applications.id get ON UPDATE CASCADE, each ON DELETE action is kept, SQLModel definitions match",
+      "status": "pass",
+      "notes": "Migration f4b27c91d6e3 reuses the reflected ondelete; see advisory CR-005 on one delete action"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: Rename with any remaining asset type returns 409 with counts and nothing changes",
+      "status": "pass",
+      "notes": "Check precedes all writes, project_service.py:391"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: Delete with a hosted application or guardrail returns 409 with counts and nothing changes",
+      "status": "pass",
+      "notes": "project_service.py:846 precedes all writes; tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: A purged hosted application blocks neither action; active or purging blocks both",
+      "status": "pass",
+      "notes": "application_repository.py:805, shared by both actions"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: The spend limit setting does not block a rename and moves with its value; no old copy; every other integration blocks",
+      "status": "pass",
+      "notes": "project_service.py:787-790, 406-411; settings.py:1282-1292"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: Integrations do not block a delete; the delete removes them",
+      "status": "pass",
+      "notes": "project_service.py:848-853 unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: Rename of a project with no members and no assets succeeds and moves its repository registrations",
+      "status": "pass",
+      "notes": "project_service.py:392; registration lifecycle test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Rename also succeeds with soft-deleted budgets, groups or assignments, or an enrichment row, and those rows carry the new name",
+      "status": "pending-stage-7",
+      "notes": "Cascade implemented; the required PostgreSQL local-stack run is still owed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: Rename with enforce_member_spend_limits completes, value stored for the new name, no project row left under another name",
+      "status": "pending-stage-7",
+      "notes": "Same-session save implemented; the required PostgreSQL local-stack run is still owed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: A change of display name or other fields is not affected by the new check, also when the current name is repeated",
+      "status": "pass",
+      "notes": "project_service.py:388; test_unchanged_name_skips_asset_check"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: The rename and delete error message lists hosted applications and guardrails",
+      "status": "pass",
+      "notes": "Shared template at project_service.py:138-142"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: A personal integration does not block a rename and keeps the old project name",
+      "status": "pass",
+      "notes": "Filters are limited to setting_type PROJECT"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: Automated tests cover each case above, within the Verification limits",
+      "status": "partial",
+      "notes": "No rename test for six asset types, none for integrations alone, none for the asset names in the rename message"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: ProjectCounters and the OpenAPI baseline stay unchanged",
+      "status": "pass",
+      "notes": "Neither is touched by the diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "1. Rename with at least one asset of any of the nine types returns 409 with counts and nothing changes",
+      "status": "pass",
+      "notes": "project_service.py:391; all nine types are in the count query"
+    },
+    {
+      "kind": "story-ac",
+      "item": "2. Delete with at least one hosted application or guardrail returns 409 with counts and nothing changes",
+      "status": "pass",
+      "notes": "project_service.py:846; tested"
+    },
+    {
+      "kind": "story-ac",
+      "item": "3. A purged hosted application does not block a rename or a delete",
+      "status": "pass",
+      "notes": "application_repository.py:805; tested"
+    },
+    {
+      "kind": "story-ac",
+      "item": "4. The spend limit setting does not block a rename and moves with the same value, no copy under the old name; every other integration blocks",
+      "status": "pass",
+      "notes": "project_service.py:787-790 and settings.py:1282-1292"
+    },
+    {
+      "kind": "story-ac",
+      "item": "5. Integrations do not block a delete; the delete removes them",
+      "status": "pass",
+      "notes": "project_service.py:848-853 unchanged; tested"
+    },
+    {
+      "kind": "story-ac",
+      "item": "6. Rename of a project with no members and no assets succeeds and its registrations move",
+      "status": "pass",
+      "notes": "project_service.py:392; tested"
+    },
+    {
+      "kind": "story-ac",
+      "item": "7. Rename with enforce_member_spend_limits completes, value stored for the new name, no project row left under another name",
+      "status": "pending-stage-7",
+      "notes": "Implemented; the real-database run without the lock wait is still owed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "8. A change of the display name or other project fields is not affected by the new check",
+      "status": "pass",
+      "notes": "project_service.py:388; tested"
+    },
+    {
+      "kind": "story-ac",
+      "item": "9. The rename and delete error message lists hosted applications and guardrails",
+      "status": "pass",
+      "notes": "Shared template at project_service.py:138-142"
+    },
+    {
+      "kind": "story-ac",
+      "item": "10. Automated tests cover each case above",
+      "status": "partial",
+      "notes": "Same gaps as spec AC12"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 4 commit subjects in the range match the documented 'EPMCDME-####: Description' format in git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md 'Types And Imports': the rewritten signature of _check_has_no_resources (project_service.py:769) returns bare dict. Otherwise conforming by reading; Ruff and license checker not run"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Guide .ai-run/guides/security/security-practices.md is absent and no ref was passed. The changed source was still read for concrete security issues and none was found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "No runtime defect found; the test criterion (spec AC12, story AC 10) is only partial, with two rename test gaps, and one rewritten signature misses the type-hint standard. All four lenses ran; 9 findings of which 6 advisory, 0 deferred, 15 dismissed; reachability of CR-005 and CR-009 was not confirmed because the live constraint definitions were not located. Spec AC7 and AC8 (story AC 7) still need the PostgreSQL local-stack run in Stage 7.",
+    "confidence": "medium",
+    "risk_flags": []
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Database migration",
+        "level": "critical",
+        "why": "Five foreign keys to applications.id get ON UPDATE CASCADE",
+        "files": 1
+      },
+      {
+        "name": "Settings service",
+        "level": "critical",
+        "why": "The member spend limit setting is moved with its encrypted value and saved in the caller's session and transaction",
+        "files": 1
+      },
+      {
+        "name": "Project service",
+        "level": "medium",
+        "why": "Rename runs the asset check after the project row lock and moves what follows the new name",
+        "files": 1
+      },
+      {
+        "name": "Project asset counts",
+        "level": "medium",
+        "why": "The query also counts hosted applications that are not purged, and guardrails",
+        "files": 1
+      },
+      {
+        "name": "Budget models",
+        "level": "minor",
+        "why": "The SQLModel definitions match the migrated foreign keys",
+        "files": 1
+      },
+      {
+        "name": "Project enrichment model",
+        "level": "minor",
+        "why": "The SQLModel definition matches the migrated foreign key",
+        "files": 1
+      }
+    ],
+    "critical_hits": [
+      "Database migration",
+      "Settings service"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "tests/codemie/repository/test_application_repository_entity_counts.py",
+      "tests/codemie/service/project/test_project_registration_lifecycle.py",
+      "tests/codemie/service/project/test_project_service_delete_update.py",
+      "tests/codemie/service/settings/test_settings_service.py",
+      "tests/external/alembic/test_project_foreign_keys_cascade_migration.py"
+    ],
+    "outside_plan": [],
+    "confirmed": false,
+    "effect": "raise: critical area Database migration, Settings service touched"
+  }
+}

@@ -24,6 +24,7 @@ from sqlmodel import Session, select
 
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import Application
+from codemie.repository.application_repository import application_repository
 from codemie.rest_api.models.repository_project_registration import RepositoryProjectRegistration
 from codemie.rest_api.security.user import User
 from codemie.service.project.project_service import ProjectService
@@ -166,7 +167,11 @@ class _NoRefresh:
         pass
 
 
-def _rename(session, fail: bool = False):
+def _no_assets(_session, _project_names):
+    return {}
+
+
+def _rename(session, fail: bool = False, count_assets=_no_assets):
     @contextmanager
     def fake_get_session():
         try:
@@ -185,9 +190,11 @@ def _rename(session, fail: bool = False):
         patch(f"{P}.application_repository") as apps,
         patch(f"{P}.user_project_repository") as members,
         patch(f"{P}.cost_center_service"),
+        patch(f"{P}.SettingsService"),
         patch(f"{P}.activity_event_repository") as events,
     ):
         apps.get_by_name.return_value = current
+        apps.get_project_entity_counts_bulk.side_effect = count_assets
         apps.get_by_name_case_insensitive.return_value = None
         members.get_by_project_name.return_value = []
         members.is_admin.return_value = True
@@ -203,7 +210,7 @@ def _rename(session, fail: bool = False):
         ProjectService.update_project(admin, "old", name="renamed")
 
 
-def _delete(session, fail: bool = False):
+def _delete(session, fail: bool = False, count_assets=_no_assets):
     def delete_by_name(s, name):  # what application_repository.delete_by_name does
         s.delete(s.exec(select(Application).where(Application.name == name)).one())
 
@@ -215,7 +222,7 @@ def _delete(session, fail: bool = False):
         patch(f"{P}.activity_event_repository") as events,
     ):
         members.get_by_project_name.return_value = []
-        apps.get_project_entity_counts_bulk.return_value = {}
+        apps.get_project_entity_counts_bulk.side_effect = count_assets
         apps.get_active_by_name.side_effect = lambda s, name: s.exec(
             select(Application).where(Application.name == name, Application.deleted_at.is_(None))
         ).first()
@@ -265,3 +272,49 @@ def test_a_failed_delete_keeps_project_and_registrations(session):
     session.rollback()
     assert _owners(session) == {KEY: "old"}
     assert session.exec(select(Application).where(Application.name == "old")).first() is not None
+
+
+ASSET_TABLES = (
+    "assistants (id, project)",
+    "workflows (id, project)",
+    "skills (id, project)",
+    "index_info (id, project_name)",
+    "settings (id, project_name, setting_type)",
+    "budgets (budget_id, project_name, deleted_at)",
+    "project_budget_groups (id, project_name, deleted_at)",
+    "hosted_applications (id, project, lifecycle_state)",
+    "guardrails (id, project_name)",
+)
+
+
+def _add_hosted_application(session, lifecycle_state: str) -> None:
+    connection = session.connection()
+    for table in ASSET_TABLES:
+        connection.exec_driver_sql(f"CREATE TABLE {table}")
+    connection.exec_driver_sql("INSERT INTO hosted_applications VALUES ('app', 'old', ?)", (lifecycle_state,))
+    session.commit()
+
+
+def _project_names(session) -> set[str]:
+    session.expire_all()
+    return set(session.exec(select(Application.name)).all())
+
+
+@pytest.mark.parametrize("action, remaining", [(_rename, {"renamed"}), (_delete, set())])
+def test_a_purged_hosted_application_permits_rename_and_delete(session, action, remaining):
+    _add_hosted_application(session, "purged")
+    action(session, count_assets=application_repository.get_project_entity_counts_bulk)
+    session.commit()
+    assert _project_names(session) == {"proj", "other", "new-project"} | remaining
+
+
+@pytest.mark.parametrize("lifecycle_state", ["active", "purging"])
+@pytest.mark.parametrize("action", [_rename, _delete])
+def test_an_unpurged_hosted_application_refuses_rename_and_delete(session, action, lifecycle_state):
+    _add_hosted_application(session, lifecycle_state)
+    with pytest.raises(ExtendedHTTPException) as exc:
+        action(session, count_assets=application_repository.get_project_entity_counts_bulk)
+    session.rollback()
+    assert exc.value.code == 409
+    assert exc.value.details == "{'hosted_applications_count': 1}"
+    assert _project_names(session) == {"proj", "other", "new-project", "old"}

@@ -137,7 +137,8 @@ class ProjectService:
         # Project operations
         HAS_RESOURCES=(
             "Project '{name}' cannot be {action} because it has assigned resources. "
-            "Remove all assistants, workflows, skills, datasources, integrations, and budgets first."
+            "Remove all assistants, workflows, skills, datasources, integrations, budgets, "
+            "hosted applications, and guardrails first."
         ),
         HAS_ASSIGNED_USERS=(
             "Project '{name}' cannot be deleted because it has assigned users. Remove all users first."
@@ -387,7 +388,9 @@ class ProjectService:
             if validated_name is not None and validated_name != project.name:
                 # Registrations are keyed by project name: they move with it, in this transaction.
                 cls._lock_project_or_404(session, project.name)
+                cls._check_has_no_resources(session, project.name, "renamed", integrations_block=True)
                 RepositoryRegistrationRepository.rename_project(session, project.name, validated_name)
+                SettingsService.rename_member_spend_limit_setting(session, project.name, validated_name)
             project = application_repository.update_project(
                 session,
                 project,
@@ -402,6 +405,7 @@ class ProjectService:
             )
             if enforce_member_spend_limits is not None:
                 SettingsService.set_enforce_member_spend_limits(
+                    session,
                     project.name,
                     enforce_member_spend_limits,
                 )
@@ -760,15 +764,17 @@ class ProjectService:
         return f"Project '{project_name}' already exists. Please choose a different name."
 
     @classmethod
-    def _check_has_no_resources(cls, session: Session, project_name: str, action: str) -> dict:
-        """Raise 409 if the project has any blocking resources; integrations are excluded.
-
-        Integrations are handled separately by the caller (auto-deleted, not blocked on).
+    def _check_has_no_resources(
+        cls, session: Session, project_name: str, action: str, *, integrations_block: bool = False
+    ) -> dict[str, int]:
+        """Raise 409 if the project has any blocking resources.
 
         Args:
             session: Database session
             project_name: Project name to check
             action: Human-readable action word for the error message ('deleted' or 'renamed')
+            integrations_block: Whether integrations block too, except the member spend limit setting.
+                When False, the caller handles integrations itself.
 
         Returns:
             The full entity-counts dict for project_name (including integrations_count),
@@ -777,8 +783,13 @@ class ProjectService:
         entity_counts = application_repository.get_project_entity_counts_bulk(session, [project_name])
         counts = entity_counts.get(project_name, {})
         blocking_counts = {k: v for k, v in counts.items() if k != "integrations_count"}
-        if sum(blocking_counts.values()) > 0:
-            non_zero = {k: v for k, v in blocking_counts.items() if v > 0}
+        integrations_count = counts.get("integrations_count", 0)
+        if integrations_block and integrations_count > 0:
+            blocking_counts["integrations_count"] = (
+                integrations_count - SettingsService.count_member_spend_limit_settings(session, project_name)
+            )
+        non_zero = {k: v for k, v in blocking_counts.items() if v > 0}
+        if non_zero:
             raise ExtendedHTTPException(
                 code=409,
                 message=cls.ERRORS.HAS_RESOURCES.format(name=project_name, action=action),

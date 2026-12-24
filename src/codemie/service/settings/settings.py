@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from datetime import datetime, UTC
 from typing import Any, List, Optional, Dict, Type, TypeVar, Union
 from urllib.parse import urlparse
+from uuid import uuid4
 
 from codemie_tools.access_management.keycloak.models import KeycloakConfig
 from codemie_tools.cloud.aws.models import AWSConfig
@@ -44,7 +45,9 @@ from codemie_tools.qa.zephyr.models import ZephyrConfig
 from codemie_tools.qa.xray.models import XrayConfig
 from codemie_tools.report_portal.models import ReportPortalConfig
 from codemie_tools.ms_exchange.models import ExchangeToolConfig
+from sqlalchemy import ColumnElement, delete, func, update
 from sqlalchemy.orm import attributes
+from sqlmodel import Session, select
 
 from codemie.configs import logger
 from codemie.core.models import ToolConfig
@@ -1261,17 +1264,57 @@ class SettingsService(BaseSettingsService):
         return enforced
 
     @classmethod
-    def set_enforce_member_spend_limits(cls, project_name: str, enabled: bool) -> None:
-        """Persist the project-wide member spend enforcement flag."""
+    def _member_spend_limit_filters(cls, project_name: str) -> tuple[ColumnElement[bool], ...]:
+        return (
+            Settings.alias == cls.ENFORCE_MEMBER_SPEND_LIMITS_ALIAS,
+            Settings.project_name == project_name,
+            Settings.credential_type == CredentialTypes.ENVIRONMENT_VARS,
+            Settings.setting_type == SettingType.PROJECT,
+        )
+
+    @classmethod
+    def count_member_spend_limit_settings(cls, session: Session, project_name: str) -> int:
+        """Count the stored member spend enforcement flags of the project."""
+        statement = select(func.count(Settings.id)).where(*cls._member_spend_limit_filters(project_name))
+        return session.exec(statement).one()
+
+    @classmethod
+    def rename_member_spend_limit_setting(cls, session: Session, old_name: str, new_name: str) -> None:
+        """Move the member spend enforcement flag to the new project name in the caller's transaction.
+
+        Replaces a leftover flag stored under the new name; without a flag to move, the leftover stays.
+        """
+        if old_name == new_name or not cls.count_member_spend_limit_settings(session, old_name):
+            return
+        session.execute(delete(Settings).where(*cls._member_spend_limit_filters(new_name)))
+        session.execute(
+            update(Settings).where(*cls._member_spend_limit_filters(old_name)).values(project_name=new_name)
+        )
+
+    @classmethod
+    def set_enforce_member_spend_limits(cls, session: Session, project_name: str, enabled: bool) -> None:
+        """Save the project-wide member spend enforcement flag in the caller's transaction (not committed here)."""
         if not project_name:
             return
 
-        cls.upsert_project_setting(
-            project_name=project_name,
-            alias=cls.ENFORCE_MEMBER_SPEND_LIMITS_ALIAS,
-            credential_type=CredentialTypes.ENVIRONMENT_VARS,
-            credential_values=[CredentialValues(key=cls.ENABLED, value=str(enabled).lower())],
+        now = datetime.now()
+        setting = session.exec(select(Settings).where(*cls._member_spend_limit_filters(project_name))).first()
+        if setting is None:
+            setting = Settings(
+                id=str(uuid4()),
+                date=now,
+                project_name=project_name,
+                alias=cls.ENFORCE_MEMBER_SPEND_LIMITS_ALIAS,
+                credential_type=CredentialTypes.ENVIRONMENT_VARS,
+                user_id="system",
+                setting_type=SettingType.PROJECT,
+                is_global=False,
+            )
+        setting.credential_values = cls._encrypt_fields(
+            [CredentialValues(key=cls.ENABLED, value=str(enabled).lower())], force_all=True
         )
+        setting.update_date = now
+        session.add(setting)
 
     @classmethod
     def upsert_project_litellm_creds_by_alias(cls, project_name: str, alias: str, api_key: str) -> None:

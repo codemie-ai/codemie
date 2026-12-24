@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19801_block-project-rename-with-assets",
+  "head": "92d0756978ea020037178c1c7cdd70a7771f36fd",
+  "runner": "poetry",
+  "started_at": "2026-12-24T08:58:45Z",
+  "completed_at": "2026-12-24T09:04:20Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5138,
+      "exit_code": 0,
+      "command": "make ruff",
+      "notes": "Run in the clean checkout /Users/bohdan_maliar/vl-19801-qa at the same commit. Includes make lint-imports; no files reformatted. Also covers the ruff check of the pre-commit hook."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8331,
+      "exit_code": 0,
+      "command": "make build",
+      "notes": "Run in the clean checkout /Users/bohdan_maliar/vl-19801-qa at the same commit."
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1467,
+      "exit_code": 0,
+      "command": "make license-check",
+      "notes": "Run in the clean checkout /Users/bohdan_maliar/vl-19801-qa at the same commit. Also covers the license check of the pre-commit hook."
+    },
+    {
+      "id": "gitleaks",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 34407,
+      "exit_code": 0,
+      "command": "make gitleaks",
+      "notes": "Run in the clean checkout /Users/bohdan_maliar/vl-19801-qa at the same commit. It has no git-ignored local files; the main working tree was not rescanned."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 591048,
+      "exit_code": 1,
+      "command": "TEST_LOCAL_PG_URL=\"\" MM_TEST_PG_URL=<throwaway qa_19801_mm on port 32768> poetry run pytest tests/ -q -p no:cacheprovider ; then docker exec -u 0 -w /q qa-19801 sh -c 'PYTHONPATH=/q/src:/q MM_TEST_PG_URL= python -m pytest -n 4 -q -rs -p no:cacheprovider tests/codemie/rest_api/routers/test_conversation_pagination.py tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py'",
+      "notes": "Native macOS run at 92d0756978 (executed by the caller, log read here): 57537 passed, 1878 skipped, 16 failed. Linux container re-run of the 3 failing files, source hashes equal to the commit: 43 passed, 71 skipped, 0 failed. The 7 PDF export failures (no cairo on macOS) are cleared by the container. FAIL: the 9 live analytics failures are not a no-connection host limit. They connected to a database and failed in the test body: 8 with TypeError (LocalAnalyticsFilter missing required 'scope'), 1 with ValueError (too many values to unpack). The container only skips them (no database there), so it does not clear them. These tests and the analytics source are identical to origin/main, so the branch did not introduce them. An empty TEST_LOCAL_PG_URL falls back to POSTGRES_* defaults, localhost:5432 (inferred from config; log does not print the host): that run probably wrote and deleted test rows in the dev database."
+    },
+    {
+      "id": "pg",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 11136,
+      "exit_code": 0,
+      "command": "HOSTED_TEST_DATABASE_URL=<throwaway qa_19801_hosted on port 32768> make test-pg PG_TESTS=\"tests/external/alembic/test_project_foreign_keys_cascade_migration.py tests/codemie/repository/test_application_repository_entity_counts.py\"",
+      "notes": "31 passed, none skipped, but both files use mocks or compiled SQL and never open HOSTED_TEST_DATABASE_URL: the rename cascade and downgrade of migration f4b27c91d6e3 are not proven on PostgreSQL here."
+    },
+    {
+      "id": "acs",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 133659,
+      "exit_code": 0,
+      "command": "ACS_TEST_PG_URL=<throwaway server on port 32768> make test-acs",
+      "notes": "1449 passed. Its template database runs alembic upgrade head, so the new migration upgrade was applied to PostgreSQL on an empty schema."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if: the user did not request coverage."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 171,
+      "exit_code": 0,
+      "command": "SONAR_BRANCH_NAME=EPMCDME-19801_block-project-rename-with-assets make sonar-local",
+      "notes": "Self-skipped: \"[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.\" SONAR_BRANCH_NAME was set because the checkout is detached (without it: exit 2, branch not determined). To enable: set SONAR_TOKEN. Also the second step of the opt-in pre-push hook."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "Skip if: full verification not in scope; its parts ran as separate gates."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "command": "make test-harness",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1193,
+      "exit_code": 0,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "notes": "Run in the clean checkout /Users/bohdan_maliar/vl-19801-qa at the same commit."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 249,
+      "exit_code": 0,
+      "command": "bash scripts/git-hooks/commit_msg.sh <message file>, for each commit in origin/main..HEAD",
+      "notes": "5 commits checked."
+    },
+    {
+      "id": "gitleaks-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1301,
+      "exit_code": 0,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "notes": "Nothing staged, so nothing scanned: \"0 commits scanned\". Runs for real at commit time; the tree was scanned clean, see gitleaks."
+    },
+    {
+      "id": "ci-pipeline",
+      "source": "ci",
+      "status": "N/A",
+      "command": "external CI contexts ci-pipeline, compliance-report",
+      "notes": ".gitlab-ci.yml only waits for these external contexts; nothing runnable locally, only the MR pipeline settles them."
+    }
+  ],
+  "failures": {
+    "unit": "E  TypeError: LocalAnalyticsFilter.__init__() missing 1 required keyword-only argument: 'scope' (8 tests, test_reader_live_copilot_detail.py)\nE  ValueError: too many values to unpack (expected 1) (test_live_foreground_agent_attribution.py:885)\nE  OSError: no library called \"cairo-2\" was found (7 PDF tests; pass in the container)\nFAILED tests/codemie/repository/cli_analytics/postgres/test_live_foreground_agent_attribution.py::test_a_stop_alone_is_no_agent_call_so_its_span_shows_an_empty_row\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_concise_mode_explicit_false_omits_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_full_mode_keeps_thought_content_end_to_end[pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_keeps_empty_pair_whose_thoughts_were_never_exportable[&include_tool_outputs=true-pdf]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_passes_format_specific_pandoc_args[pdf-expected_args0-absent_args0]\nFAILED tests/codemie/rest_api/routers/test_conversation_pagination.py::test_export_list_table_link_content_survives_concise_filtering_end_to_end[pdf]\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_hook_only_session_detail_matches_the_session_list\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_listing_gate_drops_start_only_and_sub_agent_sessions\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_late_parent_start_flags_the_already_rolled_up_child_as_a_sub_agent\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_aggregates_keep_claude_session_results_and_add_the_session_without_usage\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_model_breakdown_merges_dotted_and_dashed_claude_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_claude_code_subagent_start_does_not_hide_the_session_it_names\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_subagent_with_cost_rows_of_its_own_stays_listed\nFAILED tests/codemie/repository/cli_analytics/postgres/test_reader_live_copilot_detail.py::test_a_hidden_subagent_is_dropped_from_every_session_aggregate_and_still_opens_by_id\n16 failed, 57537 passed, 1878 skipped, 7 xfailed, 976 warnings in 510.19s (0:08:30)"
+  }
+}
