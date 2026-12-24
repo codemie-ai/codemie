@@ -53,9 +53,17 @@ on MRs, the project's merge settings in GitLab, and `scripts/git-hooks/` in this
 | [Jira Ticket Creation Template & Rules](https://kb.epam.com/pages/viewpage.action?pageId=2311461950) | How a ticket is written |
 | [codemie-onboarding README, Development Workflow](https://gitbud.epam.com/epm-cdme/codemie-onboarding/-/blob/main/README.md#development-workflow) | Ticket lifecycle, code freeze, the test harness, when documentation is due |
 | Contributors FAQ and the [CodeMie Contributors Assistant](https://codemie.lab.epam.com/#/assistants/codemie-onboarding-for-developers/start) | Access, environments, anything else; the FAQ is linked under Useful Links in the codemie-onboarding README |
+| [codemie-workspace](https://gitbud.epam.com/epm-cdme/codemie-workspace) | Which CodeMie repository does what and where a change belongs; the `/setup` and `/contribute` skills |
 | `AGENTS.md` and the `.ai-run/guides/` files it lists | How code is written here, for people and agents |
 
 ## 1. Access and local setup
+
+**Recommended: start from the workspace.** Once you have repository access (step 1), clone
+[codemie-workspace](https://gitbud.epam.com/epm-cdme/codemie-workspace), start Claude Code or CodeMie Code in that
+folder and run `/setup`. It clones this repository next to codemie-ui and the other CodeMie repositories, checks your
+tools and starts the local stack. It does not install this repository's dependencies or Git hooks: run the install
+commands of step 4 here before your first commit. Then `/contribute EPMCDME-<n>` walks you through this guide, from the
+ticket to the merge. Without the workspace, follow all the steps below.
 
 1. **Repository access.** Ask the [CodeMie Contributors Assistant](https://codemie.lab.epam.com/#/assistants/codemie-onboarding-for-developers/start)
    for access, naming the repositories (for example codemie, codemie-ui). Clone the repository itself; MRs come from
