@@ -19,6 +19,7 @@ import importlib
 import pytest
 
 from codemie.repository import spend_logs_repository as repository
+from codemie.service.user import user_remap_service
 
 
 def test_the_backend_constants_equal_the_uploaders():
@@ -31,4 +32,5 @@ def test_the_backend_constants_equal_the_uploaders():
 
     assert repository.FEED_STREAM == runner.FEED_STREAM
     assert repository.UPLOAD_STATE_TABLE == sink.POSITION_TABLE
+    assert user_remap_service._SPEND_UPLOAD_LOCK_KEY == sink.LOCK_KEY
     assert uploader_config.DEFAULT_END_MARGIN.total_seconds() == repository.UPLOADER_END_MARGIN_S

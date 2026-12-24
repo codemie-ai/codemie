@@ -1,0 +1,535 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the fix-up diff"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted the recommended actions: fix CR-003 004 005 006 010 014 020 now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the fix-up diff"
+    }
+  ],
+  "reviewed_head": "427d0ece49fbf828224e10e7a7af4957f5fee6ad",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "7 blocking findings of 20 (13 advisory, 0 deferred, 5 dismissed), with decisions needed on the AC7 column guard, the missing PostgreSQL test and spend reverting to the old id. The acceptance lens spent its budget (partial coverage), and with no search tool the hourly-projection triggers, some JSON column types and the cli_analytics columns stay unconfirmed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "data-contract",
+    "one-transaction data rewrite",
+    "row merging and deletion"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 3
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 528,
+      "title": "Uploader can put spend back under old id",
+      "problem": "The remap updates litellm_spend_logs.attr_user_id once. The spend uploader in codemie-enterprise upserts with on_conflict=update by default and rewrites every non-key column, attr_user_id included, when it re-reads its 30-minute overlap or runs a backfill. Rows not yet copied at remap time arrive with whatever id their source carries, and a second remap returns early.",
+      "impact": "The user's per-person spend can be split between the two ids, and moved spend can revert without any error. The plan accepts this (assumption 4); the story does not.",
+      "recommendation": "Decide: persist an old-to-new id mapping that the spend uploader applies (change in codemie-enterprise), or have the product owner accept the residue and record it with an operator repair step.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Limitation approved in the plan; a real fix needs a change in codemie-enterprise",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "tests/codemie/service/user/test_user_remap_service.py",
+      "line": 69,
+      "title": "No test executes remap SQL on PostgreSQL",
+      "problem": "The new merge, delete, upsert and JSONB statements are checked only as text against a MagicMock session; none is parsed or run against the schema, so column types (CAST(... AS jsonb) needs jsonb columns) are unchecked. quality-gates.md requires a PostgreSQL test for PostgreSQL-only SQL; the plan waives it under the mock-only rule.",
+      "impact": "A type, column name, ON CONFLICT target or FK ordering error would abort the whole remap at run time while all tests pass.",
+      "recommendation": "Decide: add a *_pg.py remap test that seeds both ids and run it with make test-pg, or record the waiver and attach the result of the one-off throwaway-database run from the plan (Task 3).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Real-database tests stay in the access control module by user rule; the SQL passed a one-off throwaway-database run",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/user/test_user_remap_service.py",
+      "line": 103,
+      "title": "Added tests lack type annotations",
+      "problem": "code-quality.md 'Types And Imports' says to avoid untyped public functions in new code; the test functions added by this change declare neither parameter nor return types.",
+      "impact": "A documented code-quality rule is only partly met by the new code, which fails the standards review.",
+      "recommendation": "Add '-> None' and parameter types to the test functions this change adds.",
+      "status": "fixed",
+      "fix": {
+        "change": "Added parameter and return annotations to the test functions this branch added",
+        "test": "tests/codemie/service/user/test_user_remap_service.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/user/test_user_remap_service.py",
+      "line": 103,
+      "title": "Rewrite row filters are not asserted",
+      "problem": "No test asserts the WHERE clause of the generic plain-column loop or the CreatedByUser JSONB loop: _updates() matches only the statement prefix and the ownership test checks only the count and parameters.",
+      "impact": "Dropping or breaking either predicate would give every user's assistants, budgets, hosted applications and share links to the remapped id with all tests green.",
+      "recommendation": "Assert the whole statement: 'UPDATE {table} SET {column} = :new_id WHERE {column} = :old_id' for plain columns, and for CreatedByUser columns that it ends with \"WHERE {column}->>'id' = :old_id\".",
+      "status": "fixed",
+      "fix": {
+        "change": "Plain-column updates asserted as whole statements; CreatedByUser updates asserted to end with the old-id filter",
+        "test": "test_plain_id_column_is_moved_to_the_new_id_only_in_the_old_ids_rows, test_created_by_id_is_moved_to_the_new_id_only_in_the_old_ids_rows"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/user/test_user_remap_service.py",
+      "line": 132,
+      "title": "Grant merge join is not asserted",
+      "problem": "The permissions merge test asserts only principal_type in the join predicate, not the resource_type and resource_id match or which alias binds the old and the new id.",
+      "impact": "Losing the resource match would delete every USER grant of the new id and merge levels across unrelated resources; swapping the ids would delete the other row. No assertion would fail.",
+      "recommendation": "For both merge and delete assert 'o.resource_type = n.resource_type AND o.resource_id = n.resource_id' and 'o.principal_id = :old_id AND n.principal_id = :new_id'.",
+      "status": "fixed",
+      "fix": {
+        "change": "Grant merge and delete assert the resource match and which alias binds the old and new id",
+        "test": "test_user_shares_are_merged_then_deduplicated_then_moved"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/user/test_user_remap_service.py",
+      "line": 159,
+      "title": "Merge source columns and filters not asserted",
+      "problem": "The tests assert the ON CONFLICT clauses but not the compute usage upsert's select list and WHERE user_id = :old_id, nor the column and select lists of the hosted state upsert.",
+      "impact": "Without the compute filter all users' used seconds would be added to the remapped user; transposed stored and reserved bytes would corrupt storage quota. Both pass the tests.",
+      "recommendation": "Assert the compute upsert's 'SELECT project, :new_id, month_start, size, seconds FROM codeminions_compute_usage WHERE user_id = :old_id FOR UPDATE' and the full column and select lists of the hosted state upsert.",
+      "status": "fixed",
+      "fix": {
+        "change": "Compute and hosted state upserts assert insert columns, select list and old-id filter",
+        "test": "test_compute_seconds_are_added_before_the_old_rows_are_deleted, test_hosted_state_is_copied_then_sessions_repointed_then_old_state_deleted"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "tests/codemie/service/user/test_user_remap_service.py",
+      "line": 259,
+      "title": "Column guard misses ids in raw JSON",
+      "problem": "AC7 is partly met: the guard finds a column only by its name or by a typed Pydantic model. Raw JSON columns holding user ids (assistant_mcp_servers.options, skill_mcp_servers.options, activity_events.attributes, hosted_application_operations.audit_details and replay_body) are listed by hand and not detected. The plan records this as an accepted limitation (assumption 8).",
+      "impact": "Removing such an entry from both lists, or adding a new column of this kind, leaves the completeness test green and the old id in place after a remap.",
+      "recommendation": "Make the guard cover untyped JSON columns that hold user ids (for example an explicit set the test requires to be listed, or a failure on any unclassified JSONB column), or have the product owner narrow AC7.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Limitation approved in the plan; closing it means maintaining a list of well over a hundred JSON columns",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "docs/superpowers/tasks/2026-12-23-user-remap-missed-user-id-columns/story.md",
+      "line": 62,
+      "title": "Merge must precede access sync rollout",
+      "problem": "The story requires the fix on main before the first deployment starts the synchronization of the new access control system.",
+      "impact": "If the order is missed, rows with the old id can remove the user's rights again; the workaround is to sequence the rollout.",
+      "recommendation": "Who confirms this ordering with the rollout owner, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/hosted_applications/worker.py",
+      "line": 526,
+      "title": "Running validation job loses quota row",
+      "problem": "locked_result loads UserState by the quota_principal_id the job captured earlier. A remap that commits meanwhile deletes that row, so the state is None and receipt() fails on it.",
+      "impact": "Trigger: a remap while the user's validation job is running. That job attempt fails; its transaction does not commit.",
+      "recommendation": "When the state row is missing, reload the attempt's quota_principal_id and lock that row, or remap only when the user has no running job.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 49,
+      "title": "Uploader lock key has no pin test",
+      "problem": "The spend lock key is a second copy of codemie_enterprise sink.LOCK_KEY. The values match, but test_upload_state_constants.py pins the other uploader constants and not this one.",
+      "impact": "Only if the uploader changes its key: the remap would silently stop excluding a running upload.",
+      "recommendation": "Add the lock key to tests/codemie/repository/test_upload_state_constants.py.",
+      "status": "fixed",
+      "fix": {
+        "change": "Pinned the remap's spend lock key to the uploader's sink.LOCK_KEY",
+        "test": "tests/codemie/repository/test_upload_state_constants.py"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 120,
+      "title": "Replay and audit JSON keep old id",
+      "problem": "Actor columns such as hosted_application_operations.actor_id are moved while replay_body and audit_details on the same rows are excluded as history.",
+      "impact": "Reachability unconfirmed: a retried request replayed after a remap could return the old id if its replay body holds one.",
+      "recommendation": "Confirm whether replay_body carries the actor's id; if it does, rewrite it or state that replays may show the old id.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 162,
+      "title": "Embedded created_by.id keeps old id",
+      "problem": "The JSON rewrite replaces only \"user_id\" pairs. created_by.id copies embedded in nested_assistants, toolkits, mcp_servers and options blobs stay on the old id.",
+      "impact": "Reachability unconfirmed: the personal-setting check reads user_id, which is rewritten, and no reader of the embedded created_by.id was found.",
+      "recommendation": "Rewrite embedded created_by.id as well, or record that these snapshots keep it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Stated in the approved plan",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 191,
+      "title": "cli_analytics user id not in either list",
+      "problem": "The removed comment recorded that cli_analytics.user_id is not remapped, and EXCLUDED_ID_COLUMNS has no such entry. The CLI analytics guides key ownership by email; the column itself was not confirmed.",
+      "impact": "Documentation gap only: the remap behaves as before for that store.",
+      "recommendation": "Does cli_analytics hold a CodeMie user id column? If it does, add it to EXCLUDED_ID_COLUMNS with a reason.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 215,
+      "title": "Hourly projection update on remap unverified",
+      "problem": "litellm_spend_hourly.attr_user_id is excluded on the claim that triggers on litellm_spend_logs maintain it; the triggers were not read and no test covers an attr_user_id update.",
+      "impact": "Reachability unconfirmed: if the triggers did not move the aggregate, hourly spend would stay under the old id.",
+      "recommendation": "Check the throwaway-database run for litellm_spend_hourly moving to the new id.",
+      "status": "fixed",
+      "fix": {
+        "change": "No code change: on a throwaway migrated PostgreSQL database the remap moved litellm_spend_hourly to the new id, merged the shared hour, and drift was 0",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 284,
+      "title": "Remap lock order inverts hosted worker's",
+      "problem": "The remap locks attempt and application rows first and the user state row last; the hosted worker's locked_result locks state, then application, version, job and attempt.",
+      "impact": "Trigger: a remap while the same user's validation job commits can deadlock and abort one of the two; rerunning the remap recovers.",
+      "recommendation": "Lock the hosted_application_user_state rows of both ids FOR UPDATE before updating the other hosted tables.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 390,
+      "title": "JSON rewrite scans whole tables",
+      "problem": "strpos over CAST(column AS text) cannot use an index, so each listed JSON column is scanned inside the remap transaction while the user row is locked.",
+      "impact": "Trigger: large tables make this rare admin operation slow; no behavior change.",
+      "recommendation": "Measure on a production-sized copy; narrow the scans if the duration is unacceptable.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 467,
+      "title": "Merged quota keeps old byte limit",
+      "problem": "When both ids have hosted state, byte counters are added but byte_limit is taken from the old id, discarding a higher limit on the new id.",
+      "impact": "Trigger: the new id already has a state row, which is unusual without a users row. The merged usage could then exceed the kept limit.",
+      "recommendation": "Should the old id's limit win, or the higher of the two?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 514,
+      "title": "Older last-opened time can win",
+      "problem": "The new id's last-opened record is deleted in favour of the old id's even when it is more recent.",
+      "impact": "Trigger: both ids opened the same application, which is unusual without a users row for the new id. The timestamp moves backwards.",
+      "recommendation": "Is it intended that the old id's record wins, or should the later last_opened_at be kept?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/user/user_remap_service.py",
+      "line": 527,
+      "title": "Spend lock wait has no timeout",
+      "problem": "pg_advisory_xact_lock waits without a limit for the uploader's session lock while all earlier row locks of the remap are held.",
+      "impact": "Trigger: a long backlog or first history load makes the remap request hang until the upload run ends.",
+      "recommendation": "Set a local lock_timeout and return a retryable error, or take the lock before the row writes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/codemie/service/user/test_user_remap_service.py",
+      "line": 295,
+      "title": "Written-column check accepts WHERE matches",
+      "problem": "test_every_remapped_column_is_written_by_a_statement passes when the column name appears anywhere in the statement, including only in a WHERE clause.",
+      "impact": "Trigger: a future statement that filters on a listed column without setting it would still count as written.",
+      "recommendation": "Match the column in the SET clause or the insert column list only.",
+      "status": "fixed",
+      "fix": {
+        "change": "Written-column check now reads only SET targets or the insert column list",
+        "test": "test_every_remapped_column_is_written_by_a_statement"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: by-name shared assets stay available to the user with the same level",
+      "status": "pass",
+      "notes": "USER rows of permissions.principal_id are moved; level kept."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: only permissions rows of principal type user change",
+      "status": "pass",
+      "notes": "Merge, delete and re-key filter principal_type = 'USER'."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: existing share of the new id does not fail the remap; one row stays with the higher level",
+      "status": "pass",
+      "notes": "Old row takes the higher level; the new id's row is deleted before the re-key."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: same hosted applications and assistants owned after remap, older ones included",
+      "status": "pass",
+      "notes": "hosted_applications.created_by and assistants.creator are listed."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: share_links give the new id as creator and revoker",
+      "status": "pass",
+      "notes": "share_links.created_by and revoked_by are listed."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: every other user id column is changed or excluded with a reason",
+      "status": "pass",
+      "notes": "Both lists exist in the service; see advisories on nested ids and cli_analytics."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: automated test finds each user id column and fails when it is in neither list",
+      "status": "partial",
+      "notes": "Detection is by column name and typed Pydantic JSON; ids in raw JSON columns are not found."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: all changes stay in the remap's one transaction",
+      "status": "pass",
+      "notes": "No new commit; remap_user_flow commits once."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: a second remap with the same ids changes nothing",
+      "status": "pass",
+      "notes": "Missing old row returns early; equal ids return early."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Note: fix on main before access control synchronization starts",
+      "status": "na",
+      "notes": "Process step: merge timing; no code change can meet it."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: repair of users remapped before the fix",
+      "status": "pass",
+      "notes": "No repair, backfill or migration added."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 4 subjects in the review range match 'EPMCDME-####: Description'."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Source follows the guide; new test functions have no parameter or return annotations ('Types And Imports')."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Security guide is absent and no ref was passed; no concrete security issue seen in the changed source."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "7 blocking findings of 20 (13 advisory, 0 deferred, 5 dismissed), with decisions needed on the AC7 column guard, the missing PostgreSQL test and spend reverting to the old id. The acceptance lens spent its budget (partial coverage), and with no search tool the hourly-projection triggers, some JSON column types and the cli_analytics columns stay unconfirmed.",
+    "confidence": "low",
+    "risk_flags": [
+      "data-contract",
+      "one-transaction data rewrite",
+      "row merging and deletion"
+    ]
+  }
+}

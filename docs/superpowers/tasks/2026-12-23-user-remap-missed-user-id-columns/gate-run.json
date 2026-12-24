@@ -1,0 +1,131 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19808_user-remap-missed-user-id-columns",
+  "head": "427d0ece49fbf828224e10e7a7af4957f5fee6ad",
+  "runner": "poetry",
+  "started_at": "2026-12-23T19:12:33Z",
+  "completed_at": "2026-12-23T19:25:42Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2778,
+      "command": "make ruff",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4735,
+      "command": "make build",
+      "exit_code": 0
+    },
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1489,
+      "command": "make license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 31632,
+      "command": "make gitleaks",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 28,
+      "command": "bash scripts/git-hooks/validate_secrets.sh",
+      "exit_code": 0,
+      "notes": "Self-skip: 'codemie-gitleaks: skipped (CODEMIE_PRECOMMIT_ENABLED=false)'. Unset that variable to enable; nothing was staged at run time. The full-tree scan (secrets) passed."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 565625,
+      "command": "make test",
+      "exit_code": 2,
+      "notes": "50 failed, 57377 passed, 1843 skipped, 7 xfailed, 4 collection errors. (1) Caused by this branch, 1 failure: tests/architecture/test_acs_boundary.py::test_real_src_tree_is_clean, rule acs-literal on src/codemie/service/user/user_remap_service.py lines 217-226 (acs_* table names in EXCLUDED_ID_COLUMNS). (2) 33 failures and 4 collection errors in tests/enterprise/workflow_recovery_service: codemie_enterprise.workflow_recovery is missing from the installed codemie-enterprise 2.3.49 (main pins 2.3.54). (3) 7 failures, PDF export in test_conversation_pagination.py: the cairo library is not found on this machine. (4) 8 failures in test_reader_live_copilot_detail.py (LocalAnalyticsFilter missing 'scope') and 1 in test_live_foreground_agent_attribution.py (ValueError), in files the branch does not touch; not reproduced on the base commit. WARNING: this run connected to localhost:5432 (codemie-dev-postgres-1) because some tests default TEST_LOCAL_PG_URL or MM_TEST_PG_URL to it; set both to a throwaway database before any rerun. Full log: gate-unit.local.log"
+    },
+    {
+      "id": "pg-tests",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "HOSTED_TEST_DATABASE_URL=<isolated database> make test-pg PG_TESTS=\"<files>\"",
+      "notes": "Required by the guide (the change adds PostgreSQL-only SQL) but the branch has no PostgreSQL test file for the remap (plan.md decision 9: mock-only, SQL checked once on a throwaway database). The new SQL is unverified by any committed gate."
+    },
+    {
+      "id": "acs-tests",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make test-acs",
+      "notes": "Skip if holds: nothing changed under src/codemie_acs, tests/codemie_acs or migrations, and project policy makes tests explicit-only."
+    },
+    {
+      "id": "coverage",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make coverage",
+      "notes": "Skip if holds: coverage was not requested."
+    },
+    {
+      "id": "sonar",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 155,
+      "command": "make sonar-local",
+      "exit_code": 0,
+      "notes": "Self-skip: '[sonar-local] Skipping Sonar scan because SONAR_TOKEN is not set.' To run: set SONAR_TOKEN and install sonar-scanner (not on PATH). Still owed."
+    },
+    {
+      "id": "verify",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "make verify",
+      "notes": "Skip if holds: not in scope; its parts (ruff, license, gitleaks, tests) ran as separate gates."
+    },
+    {
+      "id": "test-harness",
+      "source": "guide",
+      "status": "SKIPPED",
+      "deferred_to": "feature-verification",
+      "notes": "needs the running app"
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 428,
+      "command": "bash scripts/git-hooks/commit_msg.sh <commit message file>",
+      "exit_code": 0
+    },
+    {
+      "id": "alembic-heads",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 533,
+      "command": "python3 scripts/check_alembic_heads.py --merge-with origin/main",
+      "exit_code": 0
+    },
+    {
+      "id": "ci-external-contexts",
+      "source": "ci",
+      "status": "N/A",
+      "notes": ".gitlab-ci.yml only waits for the external contexts ci-pipeline and compliance-report; they cannot be run locally and only CI settles them. The guide says no pipeline exists, which does not match the repository."
+    }
+  ],
+  "failures": {
+    "unit": "Timestamp: 2026-12-23 21:13:47 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: XrayDatasourceConfig instantiated: chunk_size=1000 chunk_overlap=50 loader_batch_size=50\n\nTimestamp: 2026-12-23 21:13:47 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: SharePointDatasourceConfig instantiated: loader_batch_size=20 loader_timeout=300 chunk_size=2000 chunk_overlap=200 max_file_size_mb=50 max_retries=3 graph_api_version='v1.0' graph_base_url='https://graph.microsoft.com' fetch_timeout_seconds=1800\n\nTimestamp: 2026-12-23 21:13:47 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: SVNDatasourceConfig instantiated: loader_batch_size=250 checkout_timeout_seconds=300 max_file_size_kb=5000\n\nTimestamp: 2026-12-23 21:13:47 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: XWikiDatasourceConfig instantiated: chunk_size=1000 chunk_overlap=50 loader_batch_size=50 loader_max_pages=5000 request_timeout_seconds=30 max_failed_pages_floor=5 max_failed_pages_ratio=0.1\n\nTimestamp: 2026-12-23 21:13:47 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: DatasourceStorageConfig instantiated: embeddings_max_docs_count=20 indexing_bulk_max_chunk_bytes=104857600 indexing_max_retries=2 indexing_error_retry_wait_min_seconds=10 indexing_error_retry_wait_max_seconds=120 indexing_error_retry_wait_multiplier=2 indexing_threads_count=20 processed_documents_threshold=1000 stale_indexing_threshold_seconds=300 stale_indexing_resume_batch_size=5 indexi\n\nTimestamp: 2026-12-23 21:13:50 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: BudgetConfig initiated. Config=/Users/bohdan_maliar/Projects/codemie-dev/codemie-main/config/budgets/budgets-config.yaml. PredefinedBudgets=[PredefinedBudgetConfig(budget_id='default', name='Default Budget', description='Default platform budget for new LiteLLM customers.', soft_budget=50.0, max_budget=100.0, budget_duration='30d', budget_category='platform'), PredefinedBudgetConfig(budget\n\nTimestamp: 2026-12-23 21:13:52 | Level: INFO | UUID: - \nUser ID: - | Conversation ID: -\nTrace ID: - | Span ID: -\nMessage: TokenExchangeService initialized with cache_ttl=600s\n\n\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_no_write_after_stop\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_no_write_after_stop_slow_redis\nFAILED tests/enterprise/workflow_recovery_service/test_bridge_heartbeat.py::test_start_returning_false_logs_reason_and_returns_none\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_list_recovery_candidates_maps_rows_and_running_steps\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_runs_the_service_under_the_passed_generation_without_a_second_claim\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_returns_start_result\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_error_releases_the_slot_and_raises\nFAILED tests/enterprise/workflow_recovery_service/test_port.py::test_resume_locally_calls_are_not_serialised\nERROR tests/enterprise/workflow_recovery_service/test_auth_required_resume_real_redis.py\nERROR tests/enterprise/workflow_recovery_service/test_detector_skips_ownerless_record.py\nERROR tests/enterprise/workflow_recovery_service/test_execution_record_real_redis.py\nERROR tests/enterprise/workflow_recovery_service/test_hooks.py\n= 50 failed, 57377 passed, 1843 skipped, 7 xfailed, 968 warnings, 4 errors in 550.39s (0:09:10) =\nmake: *** [test] Error 1"
+  }
+}
