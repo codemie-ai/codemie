@@ -36,6 +36,7 @@ Detailed project guidance lives under `.ai-run/guides/`, which is the source of 
 | External Services | `.ai-run/guides/integration/external-services.md` | Integration boundaries |
 | Cloud | `.ai-run/guides/integration/cloud-integrations.md` | Cloud provider integrations |
 | LLM Providers | `.ai-run/guides/integration/llm-providers.md` | Model provider configuration |
+| Request Hedging | `.ai-run/guides/integration/request-hedging.md` | Racing a fast-path tool against the agent pipeline: timeout, cancellation, providers |
 | Confluence | `.ai-run/guides/integration/confluence-integration.md` | Confluence integration |
 | Jira | `.ai-run/guides/integration/jira-integration.md` | Jira integration |
 | X-ray | `.ai-run/guides/integration/xray-integration.md` | X-ray integration |
@@ -55,6 +56,8 @@ Detailed project guidance lives under `.ai-run/guides/`, which is the source of 
 | Service Testing | `.ai-run/guides/testing/testing-service-patterns.md` | Service test patterns |
 | Workflows | `.ai-run/guides/workflows/langgraph-workflows.md` | LangGraph workflow patterns |
 | Vulnerability Remediation | `.ai-run/guides/security/README.md` | CVE remediation: order, `/sanity` handoff, traps; routes on to dependencies and images |
+| Dependency Remediation | `.ai-run/guides/security/dependencies.md` | Changing a package to fix a CVE: where it is pinned, lock file, enterprise checkout |
+| Image Remediation | `.ai-run/guides/security/images.md` | A finding in the image, a build stage or an OS package: rebuild and rescan |
 <!-- ai-run-init:guide-imports end -->
 
 ## Task Classifier
@@ -85,6 +88,9 @@ Detailed project guidance lives under `.ai-run/guides/`, which is the source of 
 | Rule | Trigger | Action |
 |---|---|---|
 | Check Guides First | ANY task | Match request to category, load the P0 `.ai-run/guides/` guide before broad code search. |
+| Reuse First | Writing a new helper, client, util or constant | Search `src/` for an existing one and reuse or extend it; write a new one only when none fits. |
+| Untrusted Tool Input | A tool or endpoint takes a URL, file path, token or regular expression | Follow `.ai-run/guides/development/security-patterns.md`, Untrusted Input In Tools. |
+| Backward Compatibility | Changing an API shape, a default, stored data or configuration | Follow `.ai-run/guides/api/endpoint-conventions.md`, Backward Compatibility. |
 | Testing | User asks to write, run, or fix tests | Only then work on tests; load `.ai-run/guides/testing/testing-patterns.md` first. |
 | Git Operations | User asks to commit, push, create MR, or similar | Only then perform git side effects; load `.ai-run/guides/standards/git-workflow.md` first. |
 | Python Environment | Python, Poetry, or tool commands | Load `.ai-run/guides/development/setup-guide.md` or `.ai-run/guides/quality-gates.md` before running. |
@@ -100,7 +106,7 @@ Detailed project guidance lives under `.ai-run/guides/`, which is the source of 
 
 | Rule | Trigger | Action |
 |---|---|---|
-| Sanity Regression | Opening an MR that touches dependencies, the Dockerfile, or security-relevant code | This repository has no pipeline config, so nothing re-checks an MR automatically. The MR description must ask a reviewer to post `/sanity`. |
+| Sanity Regression | Opening an MR that touches dependencies, the Dockerfile, or security-relevant code | The regression (sanity) suite is not re-run automatically, so the MR description must ask a reviewer to post `/sanity`. The gates an MR passes are listed in `CONTRIBUTING.md`. |
 
 ## Commands
 

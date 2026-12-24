@@ -75,9 +75,10 @@ test-acs:
 test-acs-db-stop:
 	@$(ACS_COMPOSE) stop postgres-test
 
-# Fails when the Alembic migration history has more than one head (also against what origin/main brings in).
+# Fails when the Alembic migration history has more than one head (also against what origin/main brings in, when the
+# origin/main ref exists; `git fetch origin` adds it).
 check-alembic:
-	python scripts/check_alembic_heads.py --merge-with origin/main
+	poetry run python scripts/check_alembic_heads.py $$(git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null && echo --merge-with origin/main)
 
 # Fails when poetry.lock does not match pyproject.toml (Poetry's own `poetry check --lock`); fix with `poetry lock`.
 check-deps:
@@ -112,7 +113,7 @@ gitleaks:
 	docker run --rm -v "./:/workspace" ghcr.io/gitleaks/gitleaks:v8.30.1 \
 	    dir --no-banner --verbose --redact --config=/workspace/.gitleaks.toml /workspace
 
-verify: ruff license gitleaks test
+verify: ruff license gitleaks check-alembic test
 
 coverage:
 	poetry run pytest tests/ -W ignore::DeprecationWarning --cov --cov-report=html

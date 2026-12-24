@@ -17,8 +17,9 @@ specific to this repository.
 
 ## Regression run (`/sanity`)
 
-No pipeline in this repository re-checks a merge request — [`../quality-gates.md`](../quality-gates.md)
-§ After merge. The regression suite runs when a human posts a comment on the MR:
+The KRCI review pipeline re-checks every push to an MR that targets main, but it does not run the regression suite —
+[`../quality-gates.md`](../quality-gates.md) § After push. The regression suite runs when a human posts a comment on
+the MR:
 
 ```
 /sanity
@@ -87,7 +88,7 @@ Confirm what `make verify` covers with `grep -n '^verify:' Makefile` rather than
 | Command | What happens |
 |---|---|
 | `make gitleaks` | Runs gitleaks in Docker. Without a container runtime or registry access it fails on the environment — a check that did not run, not a clean scan. Fallback: a locally installed `gitleaks dir --no-banner .`. |
-| `git commit` | The pre-commit hook runs ruff, the license check, the full test suite and `make sonar-local`. Sonar needs Node and a reachable SonarQube; when it is unavailable the commit is blocked by tooling, not by the change. `CODEMIE_PRECOMMIT_ENABLED=false` disables the hook — then run `make verify` explicitly. |
+| `git commit` / `git push` | The pre-commit hook runs ruff and the license check; the full test suite and `make sonar-local` run on `git push` only with `CODEMIE_PREPUSH_ENABLED=true`. Sonar needs Node and a reachable SonarQube; when it is unavailable the push is blocked by tooling, not by the change. Without the opt-in, run `make verify` explicitly. See CONTRIBUTING.md for the full hook table. |
 | Collection errors after pulling | Usually a missing dependency, not broken code. Run `make install` and collect again before diagnosing. |
 
 A gate that could not run is unverified, not passed. Registry failure, stale scanner database,

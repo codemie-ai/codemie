@@ -168,20 +168,14 @@ docker build -t codemie:latest .
 - **Fix license headers**: `make license-fix` - Add missing license headers
 - **Check the Poetry lock**: `make check-deps` - Fails when `poetry.lock` does not match `pyproject.toml` (`poetry check --lock`); fix with `poetry lock`. Also runs first in the KRCI review pipeline (task `changed-checks`) when `pyproject.toml` or `poetry.lock` changes
 - **Scan for secrets**: `make gitleaks` - Run gitleaks in Docker to scan for hardcoded secrets
-- **Run ALL checks + tests** (strictly needed before commit): `make verify` - Runs ruff, license-check, gitleaks, and tests
+- **Run ALL checks + tests** (strictly needed before commit): `make verify` - Runs ruff, license-check, gitleaks, the Alembic heads check, and tests
 - **Run local SonarQube scan**: `make sonar-local` - Generates `coverage.xml`, runs the official `sonar-scanner` using the shared `.sonarlint/connectedMode.json` binding, and prints branch Sonar details automatically if the scan fails
 - **Import AI Katas**: `make import-katas` - Clone and import AI katas from GitHub repository
-- **Run sanity tests**: `make test-harness` - Runs sanity checks via `uvx codemie-test-harness --sanity`
+- **Run sanity tests**: `make test-harness` - Runs sanity checks via `uvx codemie-test-harness --sanity-api`
 
 ### Git Hooks
 
-Three hooks enforce quality gates at different points in the workflow:
-
-| Hook | Trigger | What runs |
-|---|---|---|
-| `pre-commit` | `git commit` (fast) | `ruff format/check` on staged files + Apache 2.0 license header check |
-| `commit-msg` | after writing commit message | Enforces `EPMCDME-<n>:` subject prefix |
-| `pre-push` | `git push` | Always: Alembic migration heads check (`make check-alembic`). Opt-in: full `pytest` (excluding `tests/enterprise/`) + `make sonar-local` |
+What each hook runs, and every gate an MR passes, is in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Install (one-time, after `poetry install`):
 ```bash
@@ -189,27 +183,12 @@ make install-hooks
 # equivalent: poetry run pre-commit install --hook-type pre-commit --hook-type commit-msg --hook-type pre-push
 ```
 
-Hook toggle:
-- `pre-commit` and `commit-msg` run on every commit — no toggle, always active.
-- `pre-push`: the Alembic migration heads check always runs and blocks a push whose migration history has more than one head (the same check runs first in the KRCI review pipeline, task `alembic-heads`, and stops the run when the MR merged with its target branch has more than one head; run it by hand with `make check-alembic`). The heavy part is opt-in (disabled by default to avoid blocking pushes while pre-existing test failures exist on main):
-  - `CODEMIE_PREPUSH_ENABLED=false` (default) — pre-push hook is skipped
-  - `CODEMIE_PREPUSH_ENABLED=true` — enables full pytest + sonar before every push
-  - Add to `.env` (or `.env.local` for personal preference) or export in shell: `export CODEMIE_PREPUSH_ENABLED=true`
-
-Commit flow (fast):
-- `ruff format` + `ruff check --fix` on staged Python
-- If files would change: lists changed files and blocks commit; stage and re-commit
-- If no changes: `ruff check` + license headers; blocks commit on failures
-- commit-msg: subject line must start with `EPMCDME-<n>:`; merge/revert/fixup!/squash! commits are bypassed automatically
-
-Push flow (heavy):
-- `pytest tests/ --ignore=tests/enterprise/` with coverage → `coverage.xml`
-- `make sonar-local` reusing that coverage (no double test run)
-- Nothing red reaches the remote
+Hook toggles:
+- `CODEMIE_PREPUSH_ENABLED=true` - the pre-push hook also runs the full tests and `make sonar-local` (default `false`). Export it in your shell profile; the hook does not read `.env`.
+- `CODEMIE_PRECOMMIT_ENABLED=false` - skips the gitleaks commit hook; use it only when no container engine runs and the change holds no secrets. Do not set it to `true`: the pre-push hook still reads `true` as the old name of `CODEMIE_PREPUSH_ENABLED=true` and runs the full suite.
 
 Manual:
 - Run all hooks: `poetry run pre-commit run --all-files`
-- Skip hooks for a single commit/push: `git commit --no-verify` / `git push --no-verify` (not recommended)
 
 Troubleshooting:
 - core.hooksPath set: `git config --unset-all core.hooksPath`; then `make install-hooks`

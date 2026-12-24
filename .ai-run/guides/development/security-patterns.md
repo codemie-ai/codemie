@@ -35,6 +35,21 @@ never actually sent.
 
 Evidence: strict UTF-8 decode with explicit rejection at `src/codemie/triggers/bindings/gitlab_webhook_security.py:68`.
 
+## Untrusted Input In Tools
+
+A tool or endpoint argument the user or the model supplies is untrusted, even when it comes from an assistant's own
+configuration. Check it before it reaches the file system, the network or the regex engine.
+
+| Input | Avoid | Prefer |
+|---|---|---|
+| File path | Joining it to a root and opening the result | `get_validated_relative_path(root, user_path)`: resolves it and rejects a path outside the root |
+| URL | Requesting any URL the user gives, following redirects | Allow only the scheme and host the integration is configured for; reject loopback, private and link-local addresses after DNS resolution; re-check every redirect or turn redirects off |
+| Regular expression | `re.compile(user_pattern)` on unbounded text | Plain substring matching; when a pattern is required, cap the pattern and the input length and reject nested quantifiers |
+| Token or credential | Logging it, echoing it in an error, putting it in a URL | Pass it in a header; mask it in logs and errors (Secret Handling above) |
+
+Evidence: path check at `src/codemie_tools/data_management/file_system/utils.py:32`. There is no shared URL or regex
+guard yet: write the check in the tool and cover the rejected inputs with a test.
+
 ## Identity Providers
 
 An IdP declares `validates_token = True` only when its tokens are verified before they reach it: by its own signature check (`JwksValidatingIdp`), or by the gateway in front of it (`EnterpriseIdpWrapper`). A provider that trusts a header nothing verified must keep the default `False`.

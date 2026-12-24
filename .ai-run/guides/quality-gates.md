@@ -4,6 +4,8 @@
 
 Use Makefile targets when available; they are the command source of truth for this repo. List the current targets rather than trusting a copy here: `grep -nE '^[a-zA-Z_-]+:' Makefile`.
 
+This guide keeps the commands. The gates an MR passes, in the order it meets them (hooks, local checks, the KRCI review pipeline, the compliance bot's items, autoreview, merge), are listed in [CONTRIBUTING.md](../../CONTRIBUTING.md); where the two differ, CONTRIBUTING.md is right.
+
 ### Lint And Format
 
 **Policy**: Every language present in a change should be covered by a lint gate before delivery. Python is covered below; gaps for other languages (shell, container manifests, config formats) are tracked under EPMCDME-13739 and its sub-tasks.
@@ -55,7 +57,7 @@ Runs `gitleaks protect --staged` via `scripts/git-hooks/validate_secrets.sh`, wi
 
 - **Pass**: gitleaks reports no leaks in the staged diff.
 - **Fail**: A secret is detected in staged changes, or no container engine is available.
-- **Bypass**: `CODEMIE_PRECOMMIT_ENABLED=false` skips both `codemie-pre-commit` and `codemie-gitleaks`. Use only when Docker/Podman is unavailable and the change is verified to contain no secrets — do NOT weaken to warn-and-continue.
+- **Bypass**: `CODEMIE_PRECOMMIT_ENABLED=false` skips `codemie-gitleaks` (`codemie-pre-commit` has no switch). Use only when Docker/Podman is unavailable and the change is verified to contain no secrets — do NOT weaken to warn-and-continue.
 - **Policy**: HIGH priority. Secrets must not enter a local commit.
 
 ### Tests
@@ -124,7 +126,7 @@ Tests of an Alembic migration or of PostgreSQL-only SQL skip themselves unless `
 
 **Run**: `make verify`
 
-**Pass**: Ruff, license, gitleaks, and tests complete successfully. See the `verify` target.
+**Pass**: Ruff, license, gitleaks, the Alembic heads check (`make check-alembic`) and tests complete successfully. See the `verify` target.
 
 **Fail**: The first failing prerequisite determines the next debugging target.
 
@@ -142,29 +144,25 @@ Tests of an Alembic migration or of PostgreSQL-only SQL skip themselves unless `
 
 To run live checks against the changed behavior, follow `.ai-run/guides/testing/local-verification.md`.
 
-> **Required for the MR compliance bot**: paste the copy-pasted terminal summary of `make test-harness` into a `## Test harness` section of the MR description as a code block, following the [MR template](../../.gitlab/merge_request_templates/Default.md) (see [git-workflow.md](standards/git-workflow.md#mr-description)). Screenshots are not accepted. Without this section the `auto_epm-cdme_vcs` bot fails checks 3.1 and 3.2. Prereqs: docker stack up (`docker compose up -d`), superadmin fixtures, `~/.codemie/test-harness.json`; see the setup guide for the ENV=local Bearer-hijack patch.
+> **Required for the MR compliance bot**: paste the copy-pasted terminal summary of `make test-harness` into a `## Test harness` section of the MR description as a code block, following the [MR template](../../.gitlab/merge_request_templates/Default.md) (see [git-workflow.md](standards/git-workflow.md#mr-description)). Screenshots are not accepted. Without this section the `auto_epm-cdme_vcs` compliance bot fails items 4.1 and 4.2. Prereqs: docker stack up (`docker compose up -d`), superadmin fixtures, `~/.codemie/test-harness.json`; see the setup guide for the ENV=local Bearer-hijack patch.
 
 ## Exit codes that mislead
 
 A gate here can fail for reasons unrelated to the change. The table is in
 [`security/README.md`](security/README.md#exit-codes-that-mislead) — `make gitleaks` needing Docker,
-the pre-commit hook running `make sonar-local`, and collection errors caused by a stale environment.
+the opt-in pre-push hook running `make sonar-local`, and collection errors caused by a stale environment.
 
 A gate that could not run is unverified, not passed.
 
-## After merge
+## After push
 
-No pipeline in this repository runs these gates:
+Every push to an MR that targets main runs the KRCI review pipeline (`ci-pipeline`), and the compliance bot reports on the MR; the
+checks they run and the statuses that block a merge are in [CONTRIBUTING.md](../../CONTRIBUTING.md). Neither runs the
+regression suite:
 
-```bash
-ls .gitlab-ci.yml .github/workflows
-```
-
-Two mechanisms partly cover that gap, and neither executes a test:
-
-- The `auto_epm-cdme_vcs` bot reads the MR description for the sections it requires, including the
+- The `auto_epm-cdme_vcs` compliance bot reads the MR description for the sections it requires, including the
   `## Test harness` block above. It checks text only.
-- The regression suite runs when a human posts `/sanity` on the MR.
+- The regression (sanity) suite runs only when a human posts `/sanity` on the MR.
 
 Whatever was not run locally was not run. The `/sanity` request wording is in
 [`security/README.md`](security/README.md) § Regression run.

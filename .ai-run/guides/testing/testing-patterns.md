@@ -23,6 +23,17 @@ Run the narrowest relevant scope unless the user asks for all tests or full veri
 
 Evidence: Makefile test target runs all tests at `Makefile:27`.
 
+## Unstable Tests
+
+A test that fails without a code reason is triaged, never retried into passing: run it alone and on main with the
+same configuration (`local-verification.md`, Triage Of Failures). Failing on main too: say so in the MR with that
+evidence. Failing only on the branch: the change broke it.
+
+| Avoid | Prefer |
+|---|---|
+| `--reruns`, `@pytest.mark.flaky`, a retry loop or a `sleep` added to pass | Fix the race or the shared state the test depends on |
+| One passing rerun taken as evidence | The same run on main and on the branch, side by side |
+
 ## Seam Tests for Policy Helpers
 
 When a helper encapsulates a decision (default vs custom, normalized vs rejected), unit-testing it in isolation is not enough — each callsite needs a test observing what reaches the outer boundary (SDK call, emitted request, constructed object) for each branch. Otherwise a callsite guard duplicating the same check stays silent.

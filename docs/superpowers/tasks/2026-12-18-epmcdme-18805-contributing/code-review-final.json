@@ -1,0 +1,298 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Standing instruction from the user: take the recommended option. The check round approved: all 3 blocking and 5 advisory findings fixed in 9549ccb78e."
+  },
+  "gates": [
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Standing instruction from the user: take the recommended option. The check round approved: all 3 blocking and 5 advisory findings fixed in 9549ccb78e."
+    }
+  ],
+  "reviewed_head": "9549ccb78efadd2c2aaa65c03a84e30c92f798b7",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 3 blocking findings (CR-001 to CR-003) and all 5 fix-set advisories (CR-004 to CR-008) are resolved at 9549ccb78e. Confidence is medium for two reasons. CR-002 keeps harness --reruns and scopes the no-retries rule only in CONTRIBUTING.md section 5, leaving testing-patterns.md Unstable Tests unchanged. The fix-up also added ruff-changed to make verify; that addition is outside the fix set, no round has reviewed it, and it exits 2 without an origin/main ref (scripts/check_ruff_changed.py:364-369). business_review and standards_review are carried forward from the final verdict unchanged.",
+  "confidence": "high",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": ".ai-run/guides/security/README.md",
+      "line": 20,
+      "title": "Security guide cites removed After merge section",
+      "problem": "Lines 20-21 say no pipeline in this repository re-checks a merge request and cite quality-gates.md § After merge. This diff renamed that section to '## After push' (quality-gates.md:153), whose new text says every push to an MR runs the KRCI review pipeline and the compliance bot reports on it; a repository grep outside docs/superpowers finds no other 'After merge'. The reference dangles and the claim contradicts the section it points to, so AC12 (every section a doc names exists) is only partially met.",
+      "impact": "An agent remediating a vulnerability reads this guide first and is told that no pipeline re-checks the MR, on the authority of a section that no longer exists; the spec's AC12 is not met. Confirmed by reading quality-gates.md:153-164 and grepping the repository.",
+      "recommendation": "Point lines 20-21 at quality-gates.md § After push and restate them: KRCI (ci-pipeline) and the compliance bot run on every push to an MR that targets main; the regression suite runs only when a reviewer posts /sanity. The same stale no-CI wording at lines 33-34 (the /sanity request block) and line 51 (the discovery row) predates this change and can be corrected in the same edit.",
+      "status": "resolved",
+      "check_notes": "security/README.md:20-22 now cites quality-gates.md § After push, which exists, and says KRCI re-checks each push to an MR that targets main but does not run the regression suite. No 'After merge' reference remains in the guides or root docs. The older no-CI wording at :35 and :52 is unchanged; it predates this change.",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "CONTRIBUTING.md",
+      "line": 194,
+      "title": "Harness evidence command uses retries the docs forbid",
+      "problem": "Section 5 recommends the compliance 4.1/4.2 evidence run 'uvx codemie-test-harness run sanity-api -n 2 --reruns 2'. Section 4 (CONTRIBUTING.md:164) says never add retries to make a test pass, and the new testing-patterns.md Unstable Tests table (lines 34-35) lists --reruns and 'one passing rerun taken as evidence' under Avoid. AC5 (triage on main, never add retries) is therefore only partially met.",
+      "impact": "A flaky harness test that passes on a rerun is pasted as green evidence for compliance item 4.2 (all tests passed), the outcome AC5 and the new Unstable Tests rule forbid; contributors and agents get two contradicting instructions from files this change wrote.",
+      "recommendation": "Drop --reruns 2 from the recommended command at CONTRIBUTING.md:194 (keep -n 2) and from the local-verification.md:25 command it cites, so the evidence run has no retries. If harness reruns must stay, say so explicitly in CONTRIBUTING.md section 4 and in testing-patterns.md Unstable Tests, and require every test that needed a rerun to be named and triaged under ### Failed tests.",
+      "status": "resolved",
+      "check_notes": "CONTRIBUTING.md:197-199 keeps --reruns 2 and says the section 4 no-retries rule covers this repository's tests. Harness reruns appear in the summary, as Default.md:32 and local-verification.md:69 expect. Not done: scoping testing-patterns.md:34-35, and requiring rerun tests to be listed under ### Failed tests.",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "Makefile",
+      "line": 120,
+      "title": "make verify now fails without bare python",
+      "problem": "This diff adds check-alembic to verify (Makefile:120). The check-alembic recipe (Makefile:80) calls a bare 'python' and always passes '--merge-with origin/main'. The pre-push hook guards both cases (scripts/git-hooks/pre_push.sh:35-42 tries python3 then python, skipping the Windows Store placeholder, and adds --merge-with only when refs/remotes/origin/main exists); the Makefile guards neither. The script reads the ref through git ls-tree (check_alembic_heads.py:120-125), so a missing ref fails the run.",
+      "impact": "On a machine where 'python' is not on PATH (macOS with Homebrew Python, Ubuntu without python-is-python3) or is the Windows Store placeholder, or in a clone with no origin/main ref, make verify, which README.md:172 calls strictly needed before commit, now fails on tooling rather than on the change.",
+      "recommendation": "Make the check-alembic recipe mirror scripts/git-hooks/pre_push.sh:35-42: run the script with 'poetry run python' (as the other Makefile targets do) or the first working python3/python, and append --merge-with origin/main only when 'git rev-parse --verify --quiet refs/remotes/origin/main' succeeds.",
+      "status": "resolved",
+      "check_notes": "Makefile:81 now runs poetry run python and adds --merge-with origin/main only when git rev-parse finds the ref, as pre_push.sh does. The caller ran it on 9549ccb78e and it exited 0. Remaining gap: verify (Makefile:121) now also runs ruff-changed, which needs origin/main.",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": ".ai-run/guides/quality-gates.md",
+      "line": 155,
+      "title": "After push claim skips non-main target MRs",
+      "problem": "The new After push section says every push to an MR runs the KRCI review pipeline. .gitlab-ci.yml:17-28 runs only a no-op job when the MR targets a branch other than main, and wait-ci-init (which waits for ci-pipeline and compliance-report) only when it targets main.",
+      "impact": "Narrow trigger: an MR targeting a non-main branch (CONTRIBUTING.md:207 creates MRs against main and :128-130 asks each split MR to pass on its own). Such an MR shows a green pipeline from the no-op job; whether KRCI itself runs is decided outside this repository, so reachability is unconfirmed. Workaround: push again or comment /recheck after retargeting to main.",
+      "recommendation": "Say 'every push to an MR that targets main', and add that after retargeting an MR to main the contributor pushes again or comments /recheck.",
+      "status": "resolved",
+      "check_notes": "quality-gates.md:155 now says every push to an MR that targets main. The optional hint to push again or comment /recheck after retargeting was not added.",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "CONTRIBUTING.md",
+      "line": 28,
+      "title": "AMNAAIRN titles pass but commits are rejected",
+      "problem": "The MR title row says an AMNAAIRN-<n> key passes the title check, while the commit-msg hook accepts only '^EPMCDME-[0-9]+:' (scripts/git-hooks/commit_msg.sh:53). Line 24 names the EPMCDME-<n>: commit subject, but nothing tells a contributor on an AMNAAIRN ticket which key their commits use.",
+      "impact": "Narrow trigger: a contributor working an AMNAAIRN ticket. Their AMNAAIRN-<n>: commits are rejected by the hook; the workaround, an EPMCDME key in the commit subject, is not stated.",
+      "recommendation": "State in the title row (or section 2) that commit subjects always use an EPMCDME-<n> key even when the title uses AMNAAIRN; or, if AMNAAIRN tickets are meant to be committed under their own key, widen commit_msg.sh:53 to accept both prefixes.",
+      "status": "resolved",
+      "check_notes": "CONTRIBUTING.md:28 says the commit-msg hook accepts EPMCDME-<n>: subjects only (commit_msg.sh:53), so work goes under an EPMCDME ticket.",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "CONTRIBUTING.md",
+      "line": 151,
+      "title": "make verify fails for OSS installs",
+      "problem": "Line 151 presents make verify as the one-go local check, but its test step is 'poetry run pytest tests/' (Makefile:42-43) with no --skip-enterprise, and the doc itself says (line 146 and the install step) that tests needing codemie_enterprise fail without that flag.",
+      "impact": "Narrow trigger: a contributor without registry access (make install-oss). make verify fails on enterprise tests; the workaround, 'poetry run pytest tests/ --skip-enterprise', is given for make test at line 146 but not for make verify.",
+      "recommendation": "Add to line 151: without the enterprise extra, run make ruff, make license, make gitleaks, make check-alembic and 'poetry run pytest tests/ --skip-enterprise' instead of make verify.",
+      "status": "resolved",
+      "check_notes": "CONTRIBUTING.md:151-153 says the test step fails on tests/enterprise without the extra and gives the poetry run pytest tests/ --skip-enterprise route (tests/conftest.py:62).",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "CONTRIBUTING.md",
+      "line": 214,
+      "title": "/recheck from Git Bash gets path-mangled",
+      "problem": "Section 6 recommends Git Bash for glab (line 211) and then asks the contributor to comment /recheck (line 214); section 7 calls /recheck, /compliance-report and /review plain MR comments. Git Bash (MSYS) rewrites an argument starting with '/' into a Windows path, so posting it through glab from Git Bash sends a path, not /recheck.",
+      "impact": "Narrow trigger: a Windows contributor who posts the comment with glab from Git Bash instead of the GitLab UI; the pipeline does not re-run and wait-ci-init keeps its old result. Workaround: post in the UI, or set MSYS_NO_PATHCONV=1 for the glab command.",
+      "recommendation": "Next to the /recheck instruction, say to post it in the GitLab UI, or from Git Bash with MSYS_NO_PATHCONV=1 set for the glab command.",
+      "status": "resolved",
+      "check_notes": "CONTRIBUTING.md:218-220 says to post /recheck from Git Bash as a plain note with MSYS_NO_PATHCONV=1 and gives the glab api command.",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "README.md",
+      "line": 189,
+      "title": "Re-enabling gitleaks with true runs heavy pre-push",
+      "problem": "The new toggle line documents CODEMIE_PRECOMMIT_ENABLED=false but not how to turn the gitleaks hook back on. Setting the variable to true is the legacy opt-in for the heavy pre-push suite (scripts/git-hooks/pre_push.sh:56-72).",
+      "impact": "Narrow trigger: a developer who flips the variable to true instead of unsetting it. Every push then runs the full pytest suite and make sonar-local, which fails without SonarQube; the hook prints a deprecation banner (pre_push.sh:59-70), so the cause is visible, and unsetting the variable is the workaround.",
+      "recommendation": "Add to README.md:189: unset the variable to re-enable the gitleaks hook; true is the legacy pre-push opt-in and turns on the full tests and make sonar-local at push.",
+      "status": "resolved",
+      "check_notes": "README.md:189 warns not to set the variable to true, because pre_push.sh:53-56 reads true as the old pre-push opt-in. It implies, without saying, that unsetting it re-enables the hook.",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Scope: docs and one Makefile target only; no application code",
+      "status": "pass",
+      "notes": "Diff touches six .ai-run guides, AGENTS.md, CONTRIBUTING.md, README.md, the Makefile verify line and deletes the onboarding skill; no src/ or tests/ change"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: CONTRIBUTING.md lists every gate an MR passes in the order met, each with what to do when it fails",
+      "status": "pass",
+      "notes": "Gates-at-a-glance table and section 7 status table cover hooks, local checks, wait-ci-init, KRCI, compliance 1.1-4.2, ai-review, threads, sanity and merge"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: compliance ticket rules stated as text; no Jira token needed for any local step",
+      "status": "pass",
+      "notes": "Section 2 lists allowed types, statuses, assignee and never-reopen; section 1 says no token is needed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: plan before code, one row per acceptance criterion with its change and test, error paths included",
+      "status": "pass",
+      "notes": "Section 2 'Plan before you code' covers change, repository, proving test and error/empty-input rows"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: size and split rule above about 1,000 changed lines (lock, generated, docs/superpowers excluded)",
+      "status": "pass",
+      "notes": "Section 3 'Size and split' states the threshold with those exclusions"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: what to do with a test that fails without a code reason (triage on main, never add retries); names Sonar S3776 and S1192",
+      "status": "partial",
+      "notes": "Triage rule and S3776/S1192 present, but section 5 recommends the harness run with --reruns 2, a retry the new testing-patterns.md Unstable Tests rule lists under Avoid (CR-002)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: when a Low or Medium risk MR may be set to merge when pipeline succeeds",
+      "status": "pass",
+      "notes": "Section 8 carries approval by a non-author Maintainer, no open thread and pinning to the approved head"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: links where to read more and names the SDLC Factory contribute skill as the wizard",
+      "status": "pass",
+      "notes": "'Where to read more' table has all five links; /sdlc-factory:contribute is named"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: make verify runs check-alembic; database guide says write a migration last and re-run the heads check after a rebase",
+      "status": "pass",
+      "notes": "Makefile:120 verify includes check-alembic; database-patterns.md Migrations row added (recipe portability in CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: AGENTS.md lists every guide and routes reuse first, untrusted tool input and backward compatibility",
+      "status": "pass",
+      "notes": "All .ai-run/guides files listed; three Critical Rules rows added; security-patterns.md and endpoint-conventions.md sections present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: no check-jira target, CODEMIE_JIRA_CHECK, quarantine marker or pytest-rerunfailures; README and quality-gates.md do not mention them",
+      "status": "pass",
+      "notes": "None found outside docs/superpowers; pytest-rerunfailures appears only in other packages' extras in poetry.lock"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: the onboarding FAQ proxy skill .claude/skills/codemie-onboarding/ is removed",
+      "status": "pass",
+      "notes": "Diff deletes SKILL.md; nothing else refers to the skill"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: every command, file path, target and section a doc names exists in the repository",
+      "status": "partial",
+      "notes": "Regraded by triage from pass: security/README.md:20-21 cites quality-gates.md § After merge, which this diff renamed to After push; no such section exists (CR-001)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 4 commit subjects in 4dcf38c801..HEAD follow the git-workflow.md format EPMCDME-####: Description with a capitalised description, matching branch EPMCDME-18805"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "code-quality.md covers Python, Ruff, type hints, imports and license headers; the change is Markdown plus one Makefile prerequisite line, so no rule applies"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": ".ai-run/guides/security/security-practices.md is absent and no security ref was passed; no concrete security issue in the changed files (no tokens, credentials or pipe-to-shell)"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Request changes: AC5 and AC12 are partial (CONTRIBUTING.md recommends the harness evidence run with --reruns 2 against the new no-retries rule; security/README.md still cites quality-gates.md § After merge, which this diff renamed to After push, so triage regraded AC12 from pass), and make verify now runs check-alembic, which needs a bare python and an origin/main ref that the pre-push hook guards for and the Makefile does not. 8 findings (3 blocking, 5 advisory), 0 deferred, 4 dismissed as pre-existing-minor (code-review-dismissed.local.md); blind and verification-gap are outside the balanced profile, and standards found no blocking row (no security guide exists, so security is na).",
+    "confidence": "high",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

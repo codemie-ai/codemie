@@ -12,6 +12,18 @@ Keep API schemas near the REST API layer and use Pydantic/SQLModel models consis
 
 Evidence: REST API models live under `src/codemie/rest_api/models/`; budget schemas are imported from `codemie.rest_api.models.budget` by both `src/codemie/rest_api/routers/budget_router.py:25` and `src/codemie/service/budget/budget_service.py:51`.
 
+## Backward Compatibility
+
+Existing callers keep working after a change: the UI, `codemie-sdk`, other services, saved records and deployed
+configuration.
+
+| Avoid | Prefer |
+|---|---|
+| Renaming or removing a request or response field | Add the new field next to the old one; remove the old one in a later release, after its callers moved |
+| Changing a default that stored records or clients rely on | Keep the old default; put new behaviour behind an explicit setting or flag |
+| A migration that rewrites stored data the old code still reads | Additive migration first; backfill and drop in later MRs |
+| Shipping the UI change before the backend | Backend first, tolerant of old clients; then the UI |
+
 ## Router Size
 
 Use handlers or services when endpoint logic grows beyond request validation and delegation.
