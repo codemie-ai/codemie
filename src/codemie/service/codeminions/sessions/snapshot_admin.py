@@ -29,7 +29,8 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
-from codemie.rest_api.models.codeminions import SnapshotRowState
+from codemie.rest_api.models.codeminions import SessionState, SnapshotRowState
+from codemie.service.codeminions.sessions.errors import SnapshotDeleteFailed
 from codemie.service.codeminions.sessions.service import (
     SessionConflict,
     SnapshotNotFound,
@@ -96,7 +97,10 @@ class SnapshotAdminService:
             return SnapshotView.build(row)
         if await delete_stop_tag(self._repo, self._snapshots, row) is None:
             raise SessionConflict(f"Session {row.session_id} changed while its snapshot was being deleted")
-        return SnapshotView.build(await asyncio.to_thread(self._require, snapshot_id))
+        updated = await asyncio.to_thread(self._require, snapshot_id)
+        if updated.state == SnapshotRowState.DELETE_FAILED:
+            raise SnapshotDeleteFailed(f"Snapshot {snapshot_id} deletion failed")
+        return SnapshotView.build(updated)
 
     # --- helpers ----------------------------------------------------------------------------------------------------
 
@@ -118,3 +122,5 @@ class SnapshotAdminService:
         marked = session is not None and session.snapshot_in_progress == row.id
         if row.state == SnapshotRowState.TAKING or marked:
             raise SessionConflict(f"Snapshot {row.id} is being taken")
+        if session is not None and session.state == SessionState.RESUMING:
+            raise SessionConflict(f"Session {row.session_id} is resuming and cannot have its snapshots deleted")

@@ -104,6 +104,7 @@ from codemie.service.codeminions.sessions.session_inserted import after_insert
 from codemie.service.codeminions.sessions.settings_prefixes import check_session_prefixes
 from codemie.service.codeminions.sessions.start_setup import validate_start_setup
 from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON, USER_MESSAGE, FailureReason, revoked_shape
+from codemie.service.codeminions.sessions.wake_policy import allow_wake_or_replace, cleanup_only_scope
 from codemie.service.codeminions.sessions.replace import PolicyStep, ReplaceRequest, apply_egress_policy, delete_actor
 from codemie.service.codeminions.sessions.snapshots import (
     KIND_CHECKPOINT,
@@ -151,6 +152,7 @@ MAX_START_BYTES = 1024 * 1024
 STOP_REASON_ADMIN = "admin"
 # The stop of a revoked session, whoever asks for it: a hard stop with no snapshot (``_hard_stop``).
 STOP_REASON_REVOKED = "revoked"
+_STOPPED_AS_REVOKED = "stopped as revoked"
 # The stop the session owner asks for: from the user API, or for a session whose chat was deleted.
 STOP_REASON_USER = "user"
 _OPERATION_BY_VERB = {"stopped": "stop", "continued": "continue"}
@@ -852,11 +854,18 @@ class CodeMinionsSessionService:
     # --- stop -------------------------------------------------------------------------------------------------------
 
     async def stop(
-        self, session_id: str, stop_reason: str = STOP_REASON_ADMIN, *, after_step: bool = False
+        self,
+        session_id: str,
+        stop_reason: str = STOP_REASON_ADMIN,
+        *,
+        after_step: bool = False,
+        replace_limit: bool = False,
     ) -> SessionView:
         """Dispatch by state: ``starting`` (no snapshot), ``work`` (stop snapshot), ``suspended`` (reuse the suspend
         snapshot, no resume). A revoked session takes the hard stop (no snapshot) from any of those states, with
-        ``stop_reason`` ``revoked`` whatever was asked; its ``resuming`` is given up by the settle in admission.
+        ``stop_reason`` ``revoked`` whatever was asked; its ``resuming`` is given up by the settle in admission, live
+        ``stopping``/``suspending`` markers are preempted without taking or forcing a snapshot, and a ``stopped``
+        revoked session with an open binding deletes its actor inline.
         Other states, a set marker or a lost guarded update answer 409 (``AlreadyStopping`` for a ``stopping``
         session), except a ``starting`` session that settle just failed at the start deadline: that one is already
         ended and returns its view. ``stop_reason`` (``admin``, ``user`` or ``revoked``) is stored on the session.
@@ -868,25 +877,73 @@ class CodeMinionsSessionService:
         ``StopRequested`` and the stop runs once the step ends, with the stored reason."""
         before = await asyncio.to_thread(self._repo.get, session_id)
         if after_step:
-            await self._available_port()  # 503 before the intent is written
-            if before is None:
-                raise SessionNotFound(f"Session {session_id} not found")
-            await asyncio.to_thread(self._repo.request_stop, session_id, stop_reason)
+            await self._record_stop_intent(session_id, before, stop_reason, replace_limit=replace_limit)
         try:
-            session = await self._admissible(
-                session_id, (SessionState.STARTING, SessionState.WORK, SessionState.SUSPENDED), "stopped"
-            )
+            session = await self._admissible_for_stop(session_id)
         except SessionConflict as exc:
             if await asyncio.to_thread(self._failed_from_starting, before):
                 return await asyncio.to_thread(self.get, session_id)
             if after_step and not isinstance(exc, AlreadyStopping):
                 await asyncio.to_thread(self._raise_if_requested, session_id)
             raise
+        revoked_view = await self._stop_revoked_override(session)
+        if revoked_view is not None:
+            await self._close_pending_approvals(session_id, "stopped")
+            return revoked_view
         # The chat Stop keeps the reason recorded first; the admin stop stores its own, as before.
         reason = (session.stop_requested_reason or stop_reason) if after_step else stop_reason
         view = await self._stop_admitted(session, reason)
         await self._close_pending_approvals(session_id, "stopped")
         return view
+
+    async def _record_stop_intent(
+        self,
+        session_id: str,
+        before: CodeMinionsSession | None,
+        stop_reason: str,
+        *,
+        replace_limit: bool = False,
+    ) -> None:
+        await self._available_port()  # 503 before the intent is written
+        if before is None:
+            raise SessionNotFound(f"Session {session_id} not found")
+        await asyncio.to_thread(self._repo.request_stop, session_id, stop_reason, replace_limit=replace_limit)
+
+    async def _stop_revoked_override(self, session: CodeMinionsSession) -> SessionView | None:
+        if not session.revoked:
+            return None
+        if session.state == SessionState.STOPPED:
+            return await self._delete_stopped_open_binding(session.id)
+        if session.state in (SessionState.STOPPING, SessionState.SUSPENDING) or session.step_kind is not None:
+            return await self._preempt_revoked_stop(session)
+        return None
+
+    async def _admissible_for_stop(self, session_id: str) -> CodeMinionsSession:
+        """Admission for ``stop``: allows revoked preemption of live ``stopping``/``suspending`` (or marked ``work``)
+        sessions and inline actor deletion of revoked ``stopped`` sessions with an open binding."""
+        await self._available_port()
+        await asyncio.to_thread(self._require, session_id)
+        await self._snapshots.settle(session_id)
+        session = await asyncio.to_thread(self._require, session_id)
+        if session.revoked:
+            if session.state == SessionState.STOPPED:
+                binding = await asyncio.to_thread(self._repo.open_binding, session_id)
+                if binding is not None:
+                    return session
+                raise refusal(session, None, "stop")
+            if session.state in (SessionState.STOPPING, SessionState.SUSPENDING) or (
+                session.state == SessionState.WORK and session.step_kind is not None
+            ):
+                return session
+        if session.step_kind is not None or session.state not in (
+            SessionState.STARTING,
+            SessionState.WORK,
+            SessionState.SUSPENDED,
+        ):
+            raise refusal(session, None, "stop") or SessionConflict(
+                f"Session {session_id} cannot be stopped from {session.state}"
+            )
+        return session
 
     def _raise_if_requested(self, session_id: str) -> None:
         """``StopRequested`` when the session holds a stop intent and a step is live: the stop runs at its end."""
@@ -962,10 +1019,14 @@ class CodeMinionsSessionService:
         return current is not None and current.state == SessionState.FAILED
 
     async def _stop_admitted(
-        self, session: CodeMinionsSession, stop_reason: str, *, interrupt: bool = True
+        self,
+        session: CodeMinionsSession,
+        stop_reason: str,
+        *,
+        interrupt: bool = True,
     ) -> SessionView:
         if session.revoked:
-            return await self._hard_stop(session, STOP_REASON_REVOKED, "stopped as revoked")
+            return await self._hard_stop(session, STOP_REASON_REVOKED, _STOPPED_AS_REVOKED)
         if session.state == SessionState.STARTING:
             return await self._hard_stop(session, stop_reason, "stopped during setup")
         if session.state == SessionState.WORK:
@@ -973,7 +1034,11 @@ class CodeMinionsSessionService:
         return await self._stop_suspended(session, stop_reason)
 
     async def _stop_from_work(
-        self, session: CodeMinionsSession, stop_reason: str, *, interrupt: bool = True
+        self,
+        session: CodeMinionsSession,
+        stop_reason: str,
+        *,
+        interrupt: bool = True,
     ) -> SessionView:
         """``work -> stopping`` with the pre-stop snapshot: a ``stop`` marker carrying ``session.interrupt`` then
         ``session.checkpoint`` (marker ``host``). ``interrupt`` follows the ``stop_policy`` decision: False for a
@@ -981,8 +1046,24 @@ class CodeMinionsSessionService:
         re-read pending rows. Its ``checkpoint_done`` drives durable suspend -> tag -> resume, then
         the ``session.stop`` step (no marker, no row) whose ``session_stopped`` drives
         the delete -> ``stopped`` (``SnapshotEngine``). The session reads ``stopping`` throughout. A lost actor is
-        replaced first (``_unless_actor_lost``) and the stop runs on the new sandbox."""
-        session = await self._unless_actor_lost(session, "stopped")
+        replaced first (``_unless_actor_lost``) when wake/replace is permitted; otherwise it is stopped directly."""
+        if allow_wake_or_replace():
+            session = await self._unless_actor_lost(session, "stopped")
+        else:
+            binding = await asyncio.to_thread(self._repo.open_binding, session.id)
+            if binding is not None and await self._snapshots.reads_gone(session.id, binding.actor_name):
+                won = await asyncio.to_thread(
+                    self._repo.transition,
+                    session.id,
+                    session.version,
+                    [SessionState.WORK],
+                    SessionState.STOPPING,
+                    stop_reason=stop_reason,
+                )
+                if not won:
+                    raise SessionConflict(f"Session {session.id} changed while stopping")
+                await reread_pending(self._repo, self._runtime.port, session.id)
+                return await self._delete_and_stop(session.id, "stopped with lost actor")
         bg_stop_reason = wire_stop_reason(stop_reason)
         snapshot_id = await asyncio.to_thread(
             self._begin_snapshot,
@@ -1036,9 +1117,94 @@ class CodeMinionsSessionService:
             raise SessionConflict(f"Session {session.id} changed while stopping")
 
         await reread_pending(self._repo, self._runtime.port, session.id)
-        # No marker and the sandbox is deleted next: a best-effort direct send that writes no outbox row.
-        await self._send_unrecorded(session.id, KIND_STOP, {})
+        if allow_wake_or_replace():
+            # No marker and the sandbox is deleted next: a best-effort direct send that writes no outbox row.
+            await self._send_unrecorded(session.id, KIND_STOP, {})
         return await self._delete_and_stop(session.id, how)
+
+    async def _preempt_revoked_stop(self, session: CodeMinionsSession) -> SessionView:
+        """Preempt a live ``stopping``/``suspending`` (or marked ``work``) step on a revoked session without taking
+        or forcing a snapshot: clear the marker, delete the actor and move to ``stopped``."""
+        step = await asyncio.to_thread(self._snapshots.step_of, session)
+        if session.state == SessionState.STOPPING:
+            if step is not None:
+                row_state = SnapshotRowState.DELETED if step.kind == KIND_STOP else SnapshotRowState.FAILED
+                await asyncio.to_thread(
+                    self._snapshots.end_step, session.id, step, row_state, None, SessionState.STOPPING
+                )
+            return await self._delete_and_stop(session.id, _STOPPED_AS_REVOKED)
+        if session.state == SessionState.SUSPENDING:
+            if step is not None:
+                await asyncio.to_thread(
+                    self._snapshots.end_step, session.id, step, SnapshotRowState.FAILED, None, SessionState.SUSPENDED
+                )
+            return await self._finish_preempted_revoked_stop(session.id)
+        if step is not None:
+            await asyncio.to_thread(
+                self._snapshots.end_step, session.id, step, SnapshotRowState.FAILED, None, session.state
+            )
+        return await self._finish_preempted_revoked_stop(session.id)
+
+    async def _finish_preempted_revoked_stop(self, session_id: str) -> SessionView:
+        from codemie.service.codeminions.sessions.states import allowed
+
+        current = await asyncio.to_thread(self._require, session_id)
+        if current.state == SessionState.STOPPED:
+            return await self._delete_stopped_open_binding(current.id)
+        if current.state == SessionState.STOPPING:
+            return await self._delete_and_stop(current.id, _STOPPED_AS_REVOKED)
+        if not allowed(SessionState(current.state), SessionState.STOPPING):
+            raise SessionConflict(f"Session {current.id} moved to {current.state} while revoking")
+        return await self._hard_stop(current, STOP_REASON_REVOKED, _STOPPED_AS_REVOKED)
+
+    async def settle_for_admin_stop(self, session_id: str, *, allow_wake: bool = True) -> None:
+        """Public admin facade: verify provider availability and settle a live stopping session."""
+        await self._available_port()
+        if allow_wake:
+            await self._snapshots.settle(session_id)
+        else:
+            with cleanup_only_scope():
+                await self._snapshots.settle(session_id)
+
+    async def retry_actor_delete(self, session_id: str, *, state: str) -> None:
+        """Public admin facade: retry actor deletion on unmarked stopping or terminal+open-binding sessions."""
+        await self._available_port()
+        if state == SessionState.STOPPING.value:
+            await self._delete_and_stop(session_id, "stopped by admin")
+        else:
+            await self._delete_stopped_open_binding(session_id)
+
+    async def stop_for_admin(
+        self,
+        session_id: str,
+        *,
+        stop_reason: str = STOP_REASON_ADMIN,
+        after_step: bool = False,
+        allow_wake: bool = True,
+        replace_limit: bool = False,
+    ) -> SessionView:
+        """Public admin facade: stop a session, optionally suppressing wake/replace."""
+        if allow_wake:
+            return await self.stop(
+                session_id,
+                stop_reason=stop_reason,
+                after_step=after_step,
+                replace_limit=replace_limit,
+            )
+        with cleanup_only_scope():
+            return await self.stop(
+                session_id,
+                stop_reason=stop_reason,
+                after_step=after_step,
+                replace_limit=replace_limit,
+            )
+
+    async def _delete_stopped_open_binding(self, session_id: str) -> SessionView:
+        """Delete the leftover actor of a ``stopped`` session with an open binding and end that binding inline."""
+        binding = await asyncio.to_thread(self._repo.open_binding, session_id)
+        if binding is not None and await self._delete_actor(session_id, binding.actor_name, binding.actor_uid):
+            await asyncio.to_thread(self._repo.end_binding_by_id, binding.id)
+        return await asyncio.to_thread(self.get, session_id)
 
     async def _delete_and_stop(self, session_id: str, how: str) -> SessionView:
         """Delete the bound actor (``NotFound`` counts as deleted), re-read the ``uncertain`` and ``pending`` rows so

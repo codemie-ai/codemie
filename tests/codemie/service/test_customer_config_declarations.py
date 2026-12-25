@@ -312,3 +312,17 @@ def test_public_host_groups_field_states_the_format_and_the_empty_rule():
     assert "Public host groups" in text
     assert "id | label | host1, host2" in text
     assert "Empty means use the file" in text
+
+
+def test_codeminions_declaration_exposes_admin_link_and_disable_behavior_note():
+    from codemie.service.customer_config_declarations import SettingLink
+
+    assert CODEMINIONS.link == SettingLink(
+        label="Manage sessions and snapshots",
+        path="/settings/administration/codeminions",
+    )
+    assert CODEMINIONS.description is not None
+    assert "existing sessions" in CODEMINIONS.description.lower()
+    for decl in DECLARATIONS:
+        if decl is not CODEMINIONS:
+            assert decl.link is None

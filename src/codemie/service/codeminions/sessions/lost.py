@@ -49,6 +49,7 @@ from codemie.service.codeminions.sessions.user_kinds import FailureReason
 from codemie.service.codeminions.channel.outbox import STOP_KIND
 from codemie.service.codeminions.sessions.replace import ReplaceRequest
 from codemie.service.codeminions.sessions.states import allowed
+from codemie.service.codeminions.sessions.wake_policy import allow_wake_or_replace
 
 if TYPE_CHECKING:
     from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
@@ -110,7 +111,7 @@ class ActorLoss:
         session, source = await asyncio.to_thread(self._read_for_replace, session_id, context)
         if session is None:
             return
-        if source is None or not _replaceable(session):
+        if source is None or not _replaceable(session) or not allow_wake_or_replace():
             await asyncio.to_thread(self._lost_fail, session)
             return
         if not await asyncio.to_thread(self._to_resuming, session, source):

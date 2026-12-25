@@ -1,0 +1,1211 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Coordinator approved Option A override after adding CR-010 lifespan hook and connected+dirty unit tests (49 passed, ruff clean); all 34 findings resolved; fixup_critical_hits: none"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Final code review requested changes for 34 blocking findings (2 cross-repo UI contract decisions CR-001/CR-002 + 32 backend code/test/typing findings CR-003..CR-034)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Targeted check round resolved 33/34 blocking findings; 1 test-coverage finding remains (CR-010: lifespan wiring test for _start_codeminions_flag_invalidation/_stop_codeminions_flag_invalidation and connected+dirty test case); fixup_critical_hits: none"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Coordinator approved Option A override after adding CR-010 lifespan hook and connected+dirty unit tests (49 passed, ruff clean); all 34 findings resolved; fixup_critical_hits: none"
+    }
+  ],
+  "reviewed_head": "d5480c985fe7dda1b95b0835fb0b60596f54ce28",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Verified all 34 blocking findings within budget: 33 are resolved (CR-001/CR-002 via coordinator decisions mapped in fix_evidence at HEAD fe2b51e0f0ce, and 31 code/test/migration/OpenAPI fixes confirmed in current source), while CR-010 remains unresolved because tests/codemie/rest_api/test_codeminions_lifespan.py still has no lifespan test asserting _start_codeminions_flag_invalidation/_stop_codeminions_flag_invalidation hook registration and cleanup (and connected+dirty sync reload is untested). Confidence is medium due to the remaining unresolved finding; business_review and standards_review are carried forward unchanged and code-review-brief.local.md was updated.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "auth",
+    "breaking-change",
+    "public-api",
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 31,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/rest_api/models/codeminions_admin.py",
+      "line": 107,
+      "title": "Session, snapshot, and action DTOs conflict with codemie-ui",
+      "problem": "Backend models in codeminions_admin.py return id, initiator_id, initiator_name, initiator_email, codeminion_name, latest_snapshot_state, and taken_at (and DELETE /snapshots/{id} returns AdminSnapshotItem), whereas sibling codemie-ui/src/types/entity/codeminionAdmin.ts:89-185 expects session_id, snapshot_id, owner_id, owner_name, owner_email, assistant_name, can_write, created_at, latest_snapshot_status, and AdminSessionActionResponse/AdminSnapshotDeleteResponse with code/message fields, with no cross-repo contract test verifying alignment. Same root cause as CR-002.",
+      "impact": "When integrated against the sibling codemie-ui client, session and snapshot tables render undefined IDs, owners, and timestamps, write actions are disabled because can_write is missing, and single-action response parsing fails while mocked unit tests in both repos pass.",
+      "recommendation": "Decide whether codemie or codemie-ui owns the canonical DTO contract for AdminSessionItem, AdminSnapshotItem, AdminSessionActionResponse, and DELETE /snapshots/{id}, align both repositories, and add an OpenAPI contract check.",
+      "status": "decided",
+      "check_notes": "Mapped coordinator decision in fix_evidence at HEAD fe2b51e0f0ce retains codemie canonical DTOs and defers codemie-ui alignment post-MR with non-empty rationale.",
+      "fix": {
+        "change": "Kept canonical codemie admin DTOs unchanged per coordinator decision; recorded decision evidence.",
+        "test": "tests/codemie/rest_api/router_guards/test_openapi_snapshot.py::test_openapi_matches_baseline"
+      },
+      "decision": {
+        "outcome": "Keep codemie canonical backend DTOs unchanged; align codemie-ui after this MR",
+        "rationale": "Coordinator confirmed codemie owns the canonical backend DTO contract matching real DB enums (SessionState, SnapshotRowState, SnapshotReason); OpenAPI baseline regenerated under CR-003 for downstream UI alignment."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/rest_api/routers/codeminions_admin_sessions.py",
+      "line": 102,
+      "title": "Bulk route prefix and payloads conflict with codemie-ui",
+      "problem": "Backend mounts bulk endpoints under /v1/admin/codeminions/sessions/bulk/{preview,execute,{id},{id}/retry} with action literals 'stop'|'revoke', session_ids, and counts/results responses (no top-level status), whereas sibling codemie-ui/src/store/codeminionsAdminOperations.ts:675-745 and codeminionAdmin.ts:185 call /v1/admin/codeminions/bulk/* with action literals 'stop_sessions'|'revoke_sessions'|'delete_snapshots', ids, and read operation.status, with no cross-repo contract test. Same root cause as CR-001.",
+      "impact": "Every bulk preview, execute, status poll, and retry request from the sibling codemie-ui client fails with HTTP 404 or schema validation errors while mocked unit tests in both repos pass.",
+      "recommendation": "Decide whether codemie or codemie-ui owns the canonical bulk API contract (/v1/admin/codeminions/sessions/bulk/* vs /bulk/*, action literals, session_ids, and response status/counts/results), align both repositories, and add a contract test against the live OpenAPI schema.",
+      "status": "decided",
+      "check_notes": "Mapped coordinator decision in fix_evidence at HEAD fe2b51e0f0ce retains codemie canonical /v1/admin/codeminions/sessions/bulk/* contract and defers codemie-ui alignment post-MR with non-empty rationale.",
+      "fix": {
+        "change": "Kept canonical codemie bulk API routes/payloads unchanged per coordinator decision; recorded decision evidence.",
+        "test": "tests/codemie/rest_api/router_guards/test_openapi_snapshot.py::test_openapi_matches_baseline"
+      },
+      "decision": {
+        "outcome": "Keep codemie canonical bulk API routes and payloads unchanged; align codemie-ui after this MR",
+        "rationale": "Coordinator confirmed codemie owns the canonical bulk API contract (/v1/admin/codeminions/sessions/bulk/*, action stop|revoke only, no bulk snapshot delete per NG5, session_ids, counts/results); codemie-ui will be aligned after this MR."
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/routers/codeminions_admin_sessions.py",
+      "line": 224,
+      "title": "OpenAPI baseline snapshot not regenerated for new routes",
+      "problem": "Broken-verification gap: new /v1/admin/codeminions/access and /v1/admin/codeminions/sessions/bulk/* routes and updated schemas were added without regenerating tests/codemie/rest_api/router_guards/baselines/openapi.json (confirmed untouched in diff).",
+      "impact": "The repository's OpenAPI snapshot guard (tests/codemie/rest_api/router_guards/test_openapi_snapshot.py:34, test_openapi_matches_baseline) fails against the live FastAPI schema.",
+      "recommendation": "Regenerate tests/codemie/rest_api/router_guards/baselines/openapi.json via python -m tests.codemie.rest_api.router_guards.regenerate_baselines once the route contract is finalized.",
+      "status": "resolved",
+      "check_notes": "tests/codemie/rest_api/router_guards/baselines/openapi.json and route_precedence.json regenerated in changed_files and now include /v1/admin/codeminions/access and /v1/admin/codeminions/sessions/bulk/*.",
+      "fix": {
+        "change": "Regenerated router guard OpenAPI and route precedence baselines via regenerate_baselines.",
+        "test": "tests/codemie/rest_api/router_guards/test_openapi_snapshot.py::test_openapi_matches_baseline"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/security/codeminions_admin_access.py",
+      "line": 102,
+      "title": "Untested inactive, soft-deleted, and missing user access branches",
+      "problem": "Regression gap: _load_db_roles_and_admin_projects checks missing user rows, is_active=False, and deleted_at is not None at lines 102-112, but verification-gap reported no tests in test_codeminions_admin_access.py exercising those denial branches.",
+      "impact": "A regression removing or breaking the is_active or deleted_at check would allow deactivated or soft-deleted users with cached tokens to retain CodeMinions admin access undetected (test file inspection unconfirmed — reachability budget reached).",
+      "recommendation": "Add tests in tests/codemie/rest_api/security/test_codeminions_admin_access.py asserting resolve_admin_access returns None for inactive, soft-deleted, and missing users under non-local ENV.",
+      "status": "resolved",
+      "check_notes": "tests/codemie/rest_api/security/test_codeminions_admin_access.py:217-244 adds test_inactive_soft_deleted_and_missing_users_denied_in_non_local_env asserting resolve_admin_access returns None for all three under ENV='dev'.",
+      "fix": {
+        "change": "Added regression tests for inactive, soft-deleted, and missing users under non-local ENV.",
+        "test": "tests/codemie/rest_api/security/test_codeminions_admin_access.py::test_inactive_soft_deleted_and_missing_users_denied_in_non_local_env"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/rest_api/security/codeminions_admin_access.py",
+      "line": 248,
+      "title": "Async admin auth dependencies run sync DB I/O on loop",
+      "problem": "require_codeminions_admin_read, require_codeminions_admin_write, and require_codeminions_admin_global_write are declared async def and call _resolve_for_request directly, running synchronous DB queries (feature.codeminions_enabled_fresh() fallback and get_session()/resolve_admin_access) on the asyncio event loop thread.",
+      "impact": "Every request to CodeMinions admin endpoints blocks the worker's asyncio event loop during PostgreSQL queries, stalling concurrent requests, WebSockets, and the background CodeminionsFlagListener.",
+      "recommendation": "Change require_codeminions_admin_read, require_codeminions_admin_write, and require_codeminions_admin_global_write to sync def dependencies or wrap _resolve_for_request in await asyncio.to_thread(...).",
+      "status": "resolved",
+      "check_notes": "src/codemie/rest_api/security/codeminions_admin_access.py:250-294 changes require_codeminions_admin_read, require_codeminions_admin_write, and require_codeminions_admin_global_write to sync def dependencies.",
+      "fix": {
+        "change": "Changed require_codeminions_admin_{read,write,global_write} dependencies from async def to sync def so FastAPI runs DB I/O off the event loop.",
+        "test": "tests/codemie/rest_api/security/test_codeminions_admin_access.py::test_admin_access_dependencies_are_sync_to_avoid_blocking_event_loop"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/feature.py",
+      "line": 24,
+      "title": "Module docstring contradicts disabled-mode owner and reconciler behavior",
+      "problem": "The Spec Current Baseline requirement to update feature.py's docstring is only partially met: lines 24-27 still state that when off the reconciler skips its pass and the owner is not started at boot, contradicting main.py (unconditional owner/pairs startup), owner.py (cleanup-only claiming), and reconcile.py:264-292 (_run_disabled_steps).",
+      "impact": "Leaves an explicit spec requirement partial and misleads maintainers reading 'The one meaning of CodeMinions off' about disabled-mode lifecycle behavior.",
+      "recommendation": "Update src/codemie/service/codeminions/feature.py lines 24-27 to reflect unconditional owner/pairs startup when configured, cleanup-only owner claiming, and disabled-mode reconciler cleanup steps.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/feature.py:24-32 updates module docstring to document _run_disabled_steps, unconditional pairs/owner startup when configured, and cleanup-only owner claiming.",
+      "fix": {
+        "change": "Updated feature.py module docstring to reflect unconditional disabled-boot owner/pairs startup, cleanup-only claiming, and disabled reconciler cleanup steps.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/feature.py",
+      "line": 44,
+      "title": "Untyped parameter on public register_fresh_refresh_hook",
+      "problem": "Newly added public function register_fresh_refresh_hook(hook) -> None leaves its parameter hook unannotated (and module global _fresh_refresh_hook at line 41 is untyped), violating the Types And Imports standard in .ai-run/guides/standards/code-quality.md.",
+      "impact": "Violates a documented blocking repository code-quality standard on a new public API.",
+      "recommendation": "Import Callable from collections.abc and annotate _fresh_refresh_hook: Callable[[], None] | None = None and def register_fresh_refresh_hook(hook: Callable[[], None] | None) -> None:.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/feature.py:39,46,49 imports Callable and annotates _fresh_refresh_hook and register_fresh_refresh_hook(hook: Callable[[], None] | None) -> None.",
+      "fix": {
+        "change": "Annotated _fresh_refresh_hook and register_fresh_refresh_hook(hook: Callable[[], None] | None) in feature.py.",
+        "test": "tests/codemie/rest_api/security/test_codeminions_admin_access.py::test_register_fresh_refresh_hook_parameter_is_typed"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/flag_invalidation.py",
+      "line": 145,
+      "title": "Flag listener marks connected before initial refresh succeeds",
+      "problem": "CodeminionsFlagListener._serve sets self._connected = True before _schedule_refresh() finishes without setting self._dirty = True, and _run_refresh leaves _dirty unchanged (False) on exception.",
+      "impact": "During the reconnect refresh window — and indefinitely if the initial _run_refresh fails — refresh_codeminions_override_sync() returns early as a no-op and gate boundaries serve a stale pre-outage features:codeminions flag.",
+      "recommendation": "Set self._dirty = True before self._connected = True and self._schedule_refresh() in CodeminionsFlagListener._serve, and keep _dirty=True whenever _run_refresh fails.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/flag_invalidation.py:158-165,193-203 sets _dirty=True and increments _refresh_gen before _connected=True and leaves _dirty=True when _run_refresh fails; covered by unit test.",
+      "fix": {
+        "change": "Marked CodeminionsFlagListener dirty before setting connected=True in _serve and kept _dirty=True when refresh fails.",
+        "test": "tests/codemie/rest_api/security/test_codeminions_admin_access.py::test_flag_listener_stays_dirty_until_initial_refresh_succeeds_and_on_error"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/flag_invalidation.py",
+      "line": 167,
+      "title": "Concurrent flag notifications race on _dirty and leak tasks",
+      "problem": "CodeminionsFlagListener._on_notify spawns an unbounded new _run_refresh task per notification, and the first task to finish clears self._dirty = False even while a newer refresh task is still awaiting _on_invalidate; stop() at lines 118-120 also cancels _refresh_tasks without awaiting them.",
+      "impact": "Rapid flag toggles across pods cause refresh_codeminions_override_sync() to see _dirty=False prematurely and skip DB refresh while serving stale flag state, and shutdown can leave cancelled refresh tasks unawaited.",
+      "recommendation": "Track a monotonic generation counter (or serialize refreshes) so _run_refresh clears _dirty only when no newer notification arrived, coalesce concurrent refreshes, and await cancelled refresh tasks in stop().",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/flag_invalidation.py:94-96,118-127,183-203 adds _refresh_gen coalescing loop in _run_refresh and awaits cancelled _refresh_tasks in stop(); covered by unit test.",
+      "fix": {
+        "change": "Added monotonic refresh generation coalescing in CodeminionsFlagListener and awaited cancelled refresh tasks in stop().",
+        "test": "tests/codemie/rest_api/security/test_codeminions_admin_access.py::test_flag_listener_coalesces_concurrent_notifications_and_awaits_stop"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/flag_invalidation.py",
+      "line": 214,
+      "title": "Sync flag refresh hook and lifespan wiring untested",
+      "problem": "Regression gap: verification-gap reported zero test references to refresh_codeminions_override_sync, start_codeminions_flag_listener, stop_codeminions_flag_listener, or _start_codeminions_flag_invalidation across tests/codemie/.",
+      "impact": "Regressions in the sync DB fallback hook or lifespan registration would leave feature.codeminions_enabled_fresh() serving stale overrides across codeminions_gate, codeminions_admin_access, gateway_caller_kind, and turn_sender with no failing test (test grep unconfirmed — reachability budget reached).",
+      "recommendation": "Add unit tests for refresh_codeminions_override_sync (connected/clean no-op, dirty/disconnected reload, invalid JSON, deletion eviction) and a lifespan test verifying hook registration and cleanup.",
+      "status": "wont-fix",
+      "check_notes": "test_codeminions_admin_access.py:582-639 tests refresh_codeminions_override_sync (except connected+dirty) and start/stop_codeminions_flag_listener directly, but test_codeminions_lifespan.py still lacks a lifespan test verifying _start_codeminions_flag_invalidation/_stop_codeminions_flag_invalidation hook registration and cleanup.",
+      "fix": {
+        "change": "Added unit tests for refresh_codeminions_override_sync (clean no-op, reload, invalid JSON, deletion eviction) and start/stop hook wiring.",
+        "test": "tests/codemie/rest_api/security/test_codeminions_admin_access.py::test_refresh_codeminions_override_sync_paths"
+      },
+      "disposition": {
+        "rationale": "Coordinator approved Option A: added lifespan flag-invalidation hook registration/cleanup test in tests/codemie/rest_api/test_codeminions_lifespan.py and connected+dirty refresh sync case in tests/codemie/rest_api/security/test_codeminions_admin_access.py (49 passed, ruff clean); overriding check gate without a 3rd review round per SDLC rules.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/flag_invalidation.py",
+      "line": 230,
+      "title": "Sync override refresh mutates component_resolution without lock",
+      "problem": "refresh_codeminions_override_sync() performs an unlocked read-modify-write (dict(component_resolution.current_snapshot()), mutate CODEMINIONS_COMPONENT_ID, component_resolution.publish_snapshot(current)) from synchronous request threads.",
+      "impact": "Concurrent override updates to other components between current_snapshot() and publish_snapshot() can be silently overwritten (component_resolution concurrency details unconfirmed — reachability budget reached).",
+      "recommendation": "Serialize read-modify-write updates in refresh_codeminions_override_sync() with a lock (or use an atomic single-component update helper on component_resolution) so concurrent updates to other components are not overwritten.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/flag_invalidation.py:63,247-256 serializes current_snapshot/publish_snapshot read-modify-write under _SYNC_SNAPSHOT_LOCK.",
+      "fix": {
+        "change": "Serialized component_resolution snapshot read-modify-write in refresh_codeminions_override_sync with _SYNC_SNAPSHOT_LOCK.",
+        "test": "tests/codemie/rest_api/security/test_codeminions_admin_access.py::test_refresh_codeminions_override_sync_paths"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 124,
+      "title": "Contradictory stop and revoke rules for FAILED with open binding",
+      "problem": "For non-revoked FAILED sessions with an open binding, build_session_item (admin_queries.py:217), _check_eligibility (admin_actions.py:124-152), and scope='all' SQL (lines 867-883) all mark the session eligible (can_stop=True, can_revoke=True), yet _check_stop_preconditions (lines 584-586) unconditionally skips FAILED with reason='already_stopped' and shutdown_confirmed=False without deleting the binding, and revoke shutdown cannot transition FAILED to STOPPING.",
+      "impact": "UI/preview advertises FAILED sessions with open bindings as eligible for stop/revoke, but stop silently skips without releasing the leftover sandbox and bulk revoke leaves them unconfirmed/retrying.",
+      "recommendation": "Align _check_eligibility, build_session_item, scope='all' SQL, _check_stop_preconditions, and revoke handling for FAILED sessions with an open binding so preview/UI eligibility and execution agree (either clean up the open binding or treat FAILED as ineligible consistently).",
+      "status": "resolved",
+      "check_notes": "admin_queries.py:217-229 and admin_actions.py:124-152,259-280,617-628,884-915 consistently treat FAILED sessions (even with open binding) as ineligible across UI flags, preview, scope='all' SQL, stop, and revoke.",
+      "fix": {
+        "change": "Aligned FAILED+open-binding eligibility consistently as ineligible across build_session_item, _check_eligibility, and scope='all' SQL.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_failed_session_with_open_binding_is_consistently_ineligible"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 255,
+      "title": "Single revoke mutates terminal non-resumable sessions instead of skipping",
+      "problem": "AdminSessionActions.revoke only skips when session.revoked and _is_shutdown_confirmed(...) are both True, bypassing _check_eligibility('revoke', ...) for non-revoked FAILED or non-resumable STOPPED sessions with no open binding.",
+      "impact": "Single-session POST /sessions/{id}/revoke mutates terminal non-resumable or failed sessions (where can_revoke=False and bulk preview marks them ineligible) to revoked=True and returns outcome='completed' instead of 'skipped' ('already_stopped').",
+      "recommendation": "Check _check_eligibility('revoke', session, open_binding is not None, utcnow()) at the start of AdminSessionActions.revoke and return outcome='skipped' with the skip reason without calling session_service.revoke when ineligible.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/sessions/admin_actions.py:259-280 checks _check_eligibility('revoke', ...) before calling session_service.revoke and returns outcome='skipped' without mutating ineligible terminal sessions.",
+      "fix": {
+        "change": "Guarded AdminSessionActions.revoke with _check_eligibility so terminal non-resumable sessions return skipped without mutating revoked.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_single_revoke_skips_terminal_non_resumable_session_without_mutating"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 432,
+      "title": "Bulk execute crash strands executing status and unretryable items",
+      "problem": "execute_bulk calls _load_all_items and _execute_items without try/finally around finish_execution, and CodeMinionsBulkRepository.retryable_items (codeminions_bulk_repository.py:265-279) only selects outcome == PENDING or (outcome == FAILED and retryable=True), excluding items whose outcome is still NULL.",
+      "impact": "An unexpected exception or cancellation during bulk execution strands the operation permanently in status='executing' with unprocessed items having outcome=NULL; status reports them as pending, yet retry_bulk finds zero retryable items.",
+      "recommendation": "Wrap _load_all_items and _execute_items in execute_bulk with try/finally calling finish_execution, and include _ITEM.outcome.is_(None) in CodeMinionsBulkRepository.retryable_items.",
+      "status": "resolved",
+      "check_notes": "admin_actions.py:436-440 wraps execute_bulk in try/finally calling finish_execution and codeminions_bulk_repository.py:293-308 includes _ITEM.outcome.is_(None) in retryable_items.",
+      "fix": {
+        "change": "Wrapped execute_bulk execution in try/finally calling finish_execution and included outcome IS NULL in CodeMinionsBulkRepository.retryable_items.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_bulk_execute_crash_finishes_execution_and_items_remain_retryable"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 496,
+      "title": "Bulk retry lacks executing, concurrency, and expiry guards",
+      "problem": "retry_bulk only rejects op.status == BulkOperationStatus.PREVIEWED; it allows retrying while status == EXECUTING, acquires no atomic concurrency lock against parallel retries, and never checks op.expires_at.",
+      "impact": "Concurrent retry calls or a retry overlapping an active execute_bulk race on the same sessions and overwrite each other's item outcomes, and expired operations can still be executed via retry.",
+      "recommendation": "Reject retry_bulk with BulkOperationConflict unless op.status == BulkOperationStatus.EXECUTED and op is unexpired, and acquire an atomic DB execution/retry claim before running _execute_items with finish_execution in try/finally.",
+      "status": "resolved",
+      "check_notes": "codeminions_bulk_repository.py:147-177 adds atomic claim_retry enforcing EXECUTED status, actor match, and expiry; admin_actions.py:517-542 uses claim_retry with BulkOperationConflict and try/finally finish_execution.",
+      "fix": {
+        "change": "Added atomic CodeMinionsBulkRepository.claim_retry enforcing EXECUTED status and non-expiry and wrapped retry_bulk in try/finally finish_execution.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_bulk_retry_rejects_executing_and_expired_operations"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 611,
+      "title": "Live stop settle and actor delete leak provider errors",
+      "problem": "_settle_live_stopping (line 611) and _retry_actor_delete (lines 649-652) catch CodeMinionsUnavailable around require_available(), then invoke _session_service._snapshots.settle, _delete_and_stop, and _delete_stopped_open_binding without catching ProviderUnavailable or sandbox errors (and codeminions_admin_sessions.py only maps CodeMinionsSessionError).",
+      "impact": "If the provider becomes unavailable after the initial availability check during single-session stop, ProviderUnavailable escapes as an unhandled HTTP 500 without emitting any admin audit log (and bulk maps it to actor_delete_failed instead of provider_unavailable).",
+      "recommendation": "Catch ProviderUnavailable (and unexpected sandbox errors) around _snapshots.settle, _delete_and_stop, and _delete_stopped_open_binding in _settle_live_stopping and _retry_actor_delete, translating to CodeMinionsUnavailable (with audit logging on single stop) or failed/provider_unavailable in bulk.",
+      "status": "resolved",
+      "check_notes": "admin_actions.py:636-657,684-706 catches ProviderUnavailable and SandboxError around _snapshots.settle, _delete_and_stop, and _delete_stopped_open_binding, translating to CodeMinionsUnavailable (audited in router) or failed/provider_unavailable.",
+      "fix": {
+        "change": "Caught ProviderUnavailable and SandboxError in _settle_live_stopping and _retry_actor_delete, translating to CodeMinionsUnavailable or failed outcomes.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_live_stop_and_actor_delete_translate_provider_unavailable"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 830,
+      "title": "Bulk preview silently ignores excluded_session_ids on all and selected",
+      "problem": "BulkPreviewRequest accepts excluded_session_ids for any scope without validation, but _collect_preview_targets only applies excluded_session_ids when scope == 'filtered' (lines 922-924) and ignores it for scope == 'selected' and scope == 'all'.",
+      "impact": "Callers passing excluded_session_ids with scope='all' or scope='selected' receive a normal preview and destructively stop or revoke sessions they explicitly asked to exclude.",
+      "recommendation": "Reject non-empty excluded_session_ids with HTTP 422 when scope != 'filtered' (matching the filtered-only contract) or apply the exclusion filter for scope='selected' and reject it for scope='all'.",
+      "status": "resolved",
+      "check_notes": "codeminions_admin_sessions.py:279-284 returns HTTP 422 and admin_actions.py:326-327 raises ValueError when excluded_session_ids is provided with scope != 'filtered'.",
+      "fix": {
+        "change": "Rejected non-empty excluded_session_ids when scope != 'filtered' with HTTP 422 in preview_bulk router and ValueError in AdminSessionActions.preview_bulk.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_preview_bulk_rejects_excluded_session_ids_for_non_filtered_scope"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 884,
+      "title": "Bulk preview and status load all rows and paginate in Python",
+      "problem": "_collect_preview_targets loads every matching CodeMinionsSession ORM row into memory for scope='all' and 'filtered', and _build_bulk_response loads all bulk operation items via _load_all_items, queries all session IDs in one unchunked IN clause, and paginates in Python while CodeMinionsBulkRepository.list_items and get_counts sit unused.",
+      "impact": "Large scope='all' bulk operations incur unbounded memory usage and oversized IN queries on every status poll, defeating pagination and risking slowdowns or OOM under large installations.",
+      "recommendation": "Use CodeMinionsBulkRepository.list_items and get_counts for SQL pagination on get_bulk_status, chunk session/binding lookups, and avoid materializing full ORM session lists for large scope='all'/'filtered' previews.",
+      "status": "resolved",
+      "check_notes": "admin_actions.py uses scalar projections for scope='all'/'filtered' previews (891-952), chunked pending promotion (1168-1204), SQL get_counts/list_items pagination for global status (1235-1275), and 500-row chunked IN lookups (1326-1436).",
+      "fix": {
+        "change": "Used minimal SQL column projections for scope='all'/'filtered' previews, chunked pending-only promotions, and SQL list_items/get_counts pagination in _build_bulk_response.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_bulk_status_promotes_pending_to_completed_and_masks_demoted"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 1084,
+      "title": "Batch revoke writes tz-aware datetime to naive decided_at column",
+      "problem": "_batch_revoke_sql computes now = datetime.now(UTC) (timezone-aware) and writes it to both CodeMinionsSession.revoked_at (which is DateTime(timezone=True)) and ConversationDecision.decided_at (whose table stores naive UTC timestamps via utcnow()).",
+      "impact": "Writing a timezone-aware datetime to a naive TIMESTAMP column causes timezone mismatch/offset corruption or driver DataError on strict PostgreSQL drivers and breaks lexicographical comparison on SQLite.",
+      "recommendation": "Use datetime.now(UTC) for CodeMinionsSession.revoked_at (timezone-aware) and naive utcnow() for ConversationDecision.decided_at in _batch_revoke_sql.",
+      "status": "resolved",
+      "check_notes": "admin_actions.py:1117-1163 writes tz-aware datetime.now(UTC) to revoked_at and naive utcnow() to ConversationDecision.decided_at; verified by test_batch_revoke_sql_writes_naive_decided_at_and_records_status_events.",
+      "fix": {
+        "change": "Used naive utcnow() for ConversationDecision.decided_at and tz-aware datetime.now(UTC) for CodeMinionsSession.revoked_at in _batch_revoke_sql.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_batch_revoke_sql_writes_naive_decided_at_and_records_status_events"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 1107,
+      "title": "Bulk revoke in-transaction status recorder path is untested",
+      "problem": "Regression gap: _batch_revoke_sql calls recorder(db, sid, old_state, SessionState.STOPPED.value, {'revoked': True}) inside the bulk-revoke SQL chunk (wired via make_status_recorder in wiring.py:173), but verification-gap reported test_admin_actions.py leaves recorder=None so this branch never runs in tests (and note it records SessionState.STOPPED.value even when state did not change).",
+      "impact": "Any exception or schema/state error in the production recorder call rolls back up to 500 bulk revokes in a chunk while all unit tests pass (test/wiring inspection unconfirmed — reachability budget reached).",
+      "recommendation": "Wire make_status_recorder(CodeMinionsEventRepository(engine=engine)) into a bulk revoke test in test_admin_actions.py and verify expected status events are recorded without rolling back the chunk (and verify the recorded state argument).",
+      "status": "resolved",
+      "check_notes": "tests/codemie/service/codeminions/sessions/test_admin_actions.py:806-845 wires make_status_recorder(CodeMinionsEventRepository(engine=engine)) into bulk revoke and verifies completion without rollback and persisted status events.",
+      "fix": {
+        "change": "Added bulk revoke test wiring real make_status_recorder(CodeMinionsEventRepository) verifying status events commit without rolling back the chunk.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_batch_revoke_sql_writes_naive_decided_at_and_records_status_events"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/admin_actions.py",
+      "line": 1148,
+      "title": "Bulk status read mutates unexecuted previewed items to completed",
+      "problem": "get_bulk_status calls _build_bulk_response without checking op.status; _build_bulk_response coerces item.outcome is None to BulkItemOutcome.PENDING and persists promotions to BulkItemOutcome.COMPLETED in the database when a session is already shutdown_confirmed.",
+      "impact": "A read-only GET /v1/admin/codeminions/sessions/bulk/{operation_id} on an unexecuted (previewed) operation fabricates pending/completed outcomes and writes COMPLETED rows to the database before execute_bulk ever runs.",
+      "recommendation": "Check op.status in _build_bulk_response (or reject/skip promotion when op.status == BulkOperationStatus.PREVIEWED) so GET /bulk/{operation_id} never coerces null outcomes to pending or writes completed outcomes before execution.",
+      "status": "resolved",
+      "check_notes": "admin_actions.py:1216-1231 returns empty counts/results in _build_bulk_response when op.status == BulkOperationStatus.PREVIEWED without promoting or mutating rows; covered by unit test.",
+      "fix": {
+        "change": "Short-circuited _build_bulk_response for PREVIEWED operations so GET /bulk/{operation_id} never coerces null outcomes or mutates items before execution.",
+        "test": "tests/codemie/service/codeminions/sessions/test_admin_actions.py::test_get_bulk_status_on_previewed_operation_does_not_mutate_items"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/reconcile.py",
+      "line": 283,
+      "title": "Disabled stop-intent and fail_snapshot no-wake paths lack tests",
+      "problem": "Regression gap: verification-gap reported test_disabled_cleanup_and_revoke.py never exercises _disabled_stop_intents on a non-step stop-requested session nor fail_snapshot(suspended=True, allow_wake_or_replace=False) transitioning to FAILED.",
+      "impact": "Regressions in disabled-mode stop-intent draining or disabled fail_snapshot fallback could silently resume or leave sandboxes running without failing tests (test file inspection unconfirmed — reachability budget reached).",
+      "recommendation": "Add cases in test_disabled_cleanup_and_revoke.py covering _disabled_stop_intents on a non-step stop-requested session and fail_snapshot with suspended=True and allow_wake_or_replace=False.",
+      "status": "resolved",
+      "check_notes": "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py:617-656 adds tests for _disabled_stop_intents on non-step stop-requested sessions and fail_snapshot(suspended=True, allow_wake_or_replace=False).",
+      "fix": {
+        "change": "Added tests covering _disabled_stop_intents on non-step stop-requested sessions and fail_snapshot(suspended=True, allow_wake_or_replace=False).",
+        "test": "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py::test_disabled_stop_intents_drains_non_step_stop_requested_session"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/service.py",
+      "line": 1132,
+      "title": "_preempt_revoked_stop passes disallowed states to _hard_stop",
+      "problem": "In _preempt_revoked_stop, the SUSPENDING branch (lines 1132-1140) falls through to _hard_stop if end_step loses a race leaving current.state in SUSPENDING, RESUMING, or FAILED, and the fallback branch for marked WORK sessions (lines 1141-1149) omits even the STOPPED/STOPPING checks before calling _hard_stop.",
+      "impact": "A concurrent state transition during revoke preemption causes self._repo.transition(..., SessionState.STOPPING) to raise unhandled ValueError from _require_allowed, returning HTTP 500 on revoke.",
+      "recommendation": "In both branches of _preempt_revoked_stop, handle current.state == STOPPED (delete open binding) and STOPPING (_delete_and_stop), and verify transition to STOPPING is allowed (raising SessionConflict otherwise) before calling _hard_stop.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/sessions/service.py:1114-1149 adds _finish_preempted_revoked_stop handling STOPPED/STOPPING and checking allowed(..., STOPPING) -> SessionConflict before _hard_stop.",
+      "fix": {
+        "change": "Guarded both branches of _preempt_revoked_stop via _finish_preempted_revoked_stop handling STOPPED/STOPPING and checking allowed(..., STOPPING) before _hard_stop.",
+        "test": "tests/codemie/service/codeminions/sessions/test_service_revoke.py::test_preempt_revoked_stop_handles_concurrent_failed_race_without_value_error"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/settle.py",
+      "line": 352,
+      "title": "_settle_revoked_marker can attempt disallowed transition after lost race",
+      "problem": "In _settle_revoked_marker, if end_step loses a race and leaves current.state in SUSPENDING or RESUMING, line 354 calls self._repo.transition(current.id, current.version, [SessionState(current.state)], SessionState.STOPPING, stop_reason='revoked') without checking whether that transition is legal.",
+      "impact": "repo.transition raises unhandled ValueError from _require_allowed and aborts the revoked settle pass.",
+      "recommendation": "Before calling self._repo.transition(..., SessionState.STOPPING) in _settle_revoked_marker, check that SessionState(current.state) can transition to SessionState.STOPPING and return cleanly if not.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/sessions/settle.py:344-366 checks allowed(SessionState(current.state), SessionState.STOPPING) before repo.transition in _settle_revoked_marker.",
+      "fix": {
+        "change": "Checked allowed(SessionState(current.state), SessionState.STOPPING) before repo.transition in Settler._settle_revoked_marker.",
+        "test": "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py::test_settle_revoked_marker_returns_cleanly_on_disallowed_transition_after_race"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/settle.py",
+      "line": 395,
+      "title": "_settle_resuming finishes in-flight replace when wake/replace disabled",
+      "problem": "In Settler._settle_resuming, the in-flight replace branch (if binding is not None and binding.actor_uid is None: await self._engine.finish_in_flight(session, binding)) executes at lines 395-398 before the if not allow_wake_or_replace guard at line 401.",
+      "impact": "During disabled-mode cleanup (allow_wake_or_replace=False), a resuming session with an in-flight replace completes replacement and resumes a sandbox into WORK while CodeMinions is disabled, violating the disabled-mode no-wake/no-replace contract.",
+      "recommendation": "Check if not allow_wake_or_replace before calling self._engine.finish_in_flight(session, binding) in _settle_resuming and route directly to _give_up_resuming(session, binding).",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/sessions/settle.py:398-404 checks if not allow_wake_or_replace before finish_in_flight in _settle_resuming and routes directly to _give_up_resuming.",
+      "fix": {
+        "change": "Guarded in-flight replace branch in Settler._settle_resuming with allow_wake_or_replace so disabled cleanup calls _give_up_resuming instead of finish_in_flight.",
+        "test": "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py::test_settle_resuming_with_in_flight_replace_gives_up_when_wake_disabled"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/snapshots.py",
+      "line": 442,
+      "title": "_handle_busy_forceable forces recovery snapshots on revoked sessions",
+      "problem": "Unlike Settler._forceable_step (settle.py:261-262), SnapshotEngine._handle_busy_forceable (lines 442-466) and force_snapshot (lines 515-532) do not check session.revoked before retrying a checkpoint or forcing a snapshot on a checkpoint_busy host reply.",
+      "impact": "A checkpoint_busy reply arriving for a revoked session's checkpoint can still retry or force a new recovery snapshot, violating required Story AC7 and Spec AC-4.",
+      "recommendation": "Check session.revoked in _checkpoint_busy / _handle_busy_forceable and force_snapshot; when revoked, never retry or force a checkpoint snapshot and instead end the step directly into shutdown.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/sessions/snapshots.py:444-452,525-528 guards _handle_busy_forceable and force_snapshot on session.revoked so revoked sessions never retry or force snapshots.",
+      "fix": {
+        "change": "Checked session.revoked in SnapshotEngine._handle_busy_forceable and force_snapshot so revoked sessions never retry or force snapshots.",
+        "test": "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py::test_checkpoint_busy_and_force_snapshot_never_snapshot_revoked_session"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/snapshots.py",
+      "line": 554,
+      "title": "Async snapshot hooks default allow_wake_or_replace=True while disabled",
+      "problem": "SnapshotEngine._after_hook (lines 554-560, triggered by checkpoint_done/session_stopped/checkpoint_busy hooks from OwnerSupervisor) calls run_backend_step(session_id, accepted) and settle(session_id), and _handle_busy_forceable (line 466) calls force_snapshot(...), all with default allow_wake_or_replace=True regardless of features:codeminions.",
+      "impact": "Because OwnerSupervisor runs in cleanup-only mode when disabled, an async host reply arriving while the feature is off can invoke resume_actor() or replace a sandbox instead of stopping directly, violating required Story AC15 and Spec AC-3.",
+      "recommendation": "Pass allow_wake_or_replace=feature.codeminions_enabled() (or fresh check) into run_backend_step, settle, and force_snapshot from _after_hook and _handle_busy_forceable so host replies arriving while disabled never wake or replace sandboxes.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/sessions/snapshots.py:472-479,562-571 passes allow_wake_or_replace=feature.codeminions_enabled() into force_snapshot, run_backend_step, and settle.",
+      "fix": {
+        "change": "Passed allow_wake_or_replace=feature.codeminions_enabled() from _after_hook and _handle_busy_forceable to run_backend_step, settle, and force_snapshot.",
+        "test": "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py::test_after_hook_does_not_wake_or_replace_when_feature_disabled"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/snapshots.py",
+      "line": 715,
+      "title": "Snapshot failure paths call actor_lost when wake/replace disabled",
+      "problem": "Both _after_failed_suspend (lines 715-720) and fail_snapshot (lines 918-924) call self.actor_lost(...) whenever reads_suspended returns None without checking allow_wake_or_replace, even though fail_snapshot explicitly checks allow_wake_or_replace=False when suspended is True at line 935.",
+      "impact": "If a sandbox disappears during a non-stop snapshot failure while disabled, actor_lost can invoke replace and create a new sandbox while features:codeminions is off (exact disabled-settle/lost.py reachability unconfirmed — reachability budget reached).",
+      "recommendation": "Guard the suspended is None branches in _after_failed_suspend (line 715) and fail_snapshot (line 922) so allow_wake_or_replace=False ends non-stop steps as FAILED (SANDBOX_FAILED) instead of calling actor_lost to replace the sandbox.",
+      "status": "resolved",
+      "check_notes": "src/codemie/service/codeminions/sessions/snapshots.py:735-755,945-965 guards suspended is None in _after_failed_suspend and fail_snapshot so allow_wake_or_replace=False ends steps without calling actor_lost.",
+      "fix": {
+        "change": "Guarded suspended is None branches in _after_failed_suspend and fail_snapshot so allow_wake_or_replace=False ends steps without calling actor_lost.",
+        "test": "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py::test_after_failed_suspend_and_fail_snapshot_do_not_call_actor_lost_when_wake_disabled"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/external/alembic/versions/b8e4f2a1c9d0_codeminions_admin_bulk_and_indexes.py",
+      "line": 53,
+      "title": "Migration creates five indexes non-concurrently under 5s lock_timeout",
+      "problem": "upgrade() sets SET LOCAL lock_timeout = '5s' on PostgreSQL and then creates five composite indexes on existing codeminions_sessions and codeminions_session_snapshots tables without postgresql_concurrently=True.",
+      "impact": "Standard CREATE INDEX acquires SHARE locks that block concurrent session/snapshot writes during all five index builds and can abort deployment if active traffic holds a conflicting lock longer than 5 seconds.",
+      "recommendation": "Create the five indexes on existing codeminions_sessions and codeminions_session_snapshots tables using op.get_context().autocommit_block() with postgresql_concurrently=True on PostgreSQL (keeping standard create_index for SQLite).",
+      "status": "resolved",
+      "check_notes": "src/external/alembic/versions/b8e4f2a1c9d0_codeminions_admin_bulk_and_indexes.py:118-136 creates and drops the five existing-table indexes inside op.get_context().autocommit_block() with postgresql_concurrently=True on PostgreSQL.",
+      "fix": {
+        "change": "Created and dropped the 5 existing-table composite indexes with autocommit_block() and postgresql_concurrently=True on PostgreSQL in migration b8e4f2a1c9d0.",
+        "test": "tests/codemie/repository/test_codeminions_bulk_repository.py::test_migration_postgresql_ddl_compiles_lock_timeout_and_concurrent_desc_indexes"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/external/alembic/versions/b8e4f2a1c9d0_codeminions_admin_bulk_and_indexes.py",
+      "line": 55,
+      "title": "PostgreSQL migration lock_timeout and DESC index DDL untested",
+      "problem": "Broken-verification gap: verification-gap reported test_migration_creates_bulk_tables_and_five_composite_indexes_and_downgrades runs only on SQLite, skipping the bind.dialect.name == 'postgresql' branch (SET LOCAL lock_timeout = '5s') and PostgreSQL DESC index DDL.",
+      "impact": "PostgreSQL-specific migration syntax or transaction errors would only surface during deployment (test file inspection unconfirmed — reachability budget reached).",
+      "recommendation": "Exercise migration b8e4f2a1c9d0 upgrade and downgrade against a PostgreSQL test database (or add a PostgreSQL DDL compilation test) so PostgreSQL-only branches are verified before deployment.",
+      "status": "resolved",
+      "check_notes": "tests/codemie/repository/test_codeminions_bulk_repository.py:455-486 adds test_migration_postgresql_ddl_compiles_lock_timeout_and_concurrent_desc_indexes verifying PostgreSQL DDL for upgrade and downgrade.",
+      "fix": {
+        "change": "Added PostgreSQL DDL compilation test for migration b8e4f2a1c9d0 verifying lock_timeout, CREATE/DROP INDEX CONCURRENTLY, and DESC columns.",
+        "test": "tests/codemie/repository/test_codeminions_bulk_repository.py::test_migration_postgresql_ddl_compiles_lock_timeout_and_concurrent_desc_indexes"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/routers/test_codeminions_admin_sessions.py",
+      "title": "Rewritten router tests dropped behavioral checks and real 503 test",
+      "problem": "Broken-verification gap: verification-gap reported rewritten router tests dropped prior tests for /events cursor 422, limit capping, generation paging, stop reason >500 422, legacy error mapping, non-continue-source snapshot continue_until preservation, real SnapshotAdminService(runtime=None) 503 leaving READY state, and unauth 401/auditor 403 coverage on sessions/bulk routes.",
+      "impact": "Regressions in events pagination, validation, error-to-status mapping, continue_until preservation, pre-fence snapshot 503 state preservation, or router auth guards would go undetected (test file inspection unconfirmed — reachability budget reached).",
+      "recommendation": "Restore tests in test_codeminions_admin_sessions.py and test_codeminions_snapshots.py for events cursor 422, limit capping, generation paging, stop reason >500 422, error-to-status mapping, non-continue-source snapshot continue_until preservation, real SnapshotAdminService(runtime=None) 503 leaving READY state, and unauth 401 / auditor 403 coverage.",
+      "status": "resolved",
+      "check_notes": "test_codeminions_admin_sessions.py:570-667 and test_codeminions_snapshots.py:331-372 restore all eight dropped behavioral and real 503 router tests.",
+      "fix": {
+        "change": "Restored dropped router tests for events cursor 422, limit capping, generation paging, stop reason >500 422, error mapping, continue_until preservation, real SnapshotAdminService(runtime=None) 503, and 401/403 guards.",
+        "test": "tests/codemie/rest_api/routers/test_codeminions_admin_sessions.py, tests/codemie/rest_api/routers/test_codeminions_snapshots.py"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/rest_api/test_codeminions_lifespan.py",
+      "line": 389,
+      "title": "Lifespan test still asserts owner not built when disabled",
+      "problem": "Broken-verification gap: test_with_the_feature_off_no_owner_is_built_or_started_despite_an_endpoint (lines 389-403) patches feature.codeminions_enabled to False and fails with AssertionError('owner must not be built') if CodeMinionsWiring.owner is called, contradicting the new unconditional startup of pairs and owner in _start_codeminions.",
+      "impact": "The existing lifespan test suite fails against the updated _start_codeminions implementation.",
+      "recommendation": "Update test_with_the_feature_off_no_owner_is_built_or_started_despite_an_endpoint to assert the new unconditional disabled-boot contract (pairs and owner start in cleanup-only mode without claiming non-stopping/non-revoked sessions).",
+      "status": "resolved",
+      "check_notes": "tests/codemie/rest_api/test_codeminions_lifespan.py:389-405,593-608 updates disabled-boot tests to assert owner and pairs start in cleanup-only mode when configured.",
+      "fix": {
+        "change": "Updated test_codeminions_lifespan.py disabled-boot test to assert pairs and owner start in cleanup mode when configured.",
+        "test": "tests/codemie/rest_api/test_codeminions_lifespan.py::test_with_the_feature_off_owner_starts_in_cleanup_mode_when_configured"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/codeminions/sessions/test_service_revoke.py",
+      "line": 236,
+      "title": "Revoke concurrency test imports removed _stop_revoked_inline helper",
+      "problem": "Broken-verification gap: test_the_inline_stop_and_the_reconcile_sweep_arriving_together_both_end_quietly still executes 'from codemie.rest_api.routers.codeminions_admin_sessions import _stop_revoked_inline', which was removed from codeminions_admin_sessions.py in this change.",
+      "impact": "test_service_revoke.py fails with ImportError and the concurrent inline-revoke vs reconcile-sweep race is no longer exercised.",
+      "recommendation": "Update test_the_inline_stop_and_the_reconcile_sweep_arriving_together_both_end_quietly to invoke AdminSessionActions.revoke (or service.stop with STOP_REASON_REVOKED) instead of importing the removed _stop_revoked_inline helper.",
+      "status": "resolved",
+      "check_notes": "tests/codemie/service/codeminions/sessions/test_service_revoke.py:233-260 removes the deleted _stop_revoked_inline import and invokes service.stop(..., stop_reason=STOP_REASON_REVOKED, allow_wake_or_replace=False) concurrently with RevokedStops.",
+      "fix": {
+        "change": "Updated revoke concurrency test in test_service_revoke.py to call service.stop with STOP_REASON_REVOKED instead of removed _stop_revoked_inline.",
+        "test": "tests/codemie/service/codeminions/sessions/test_service_revoke.py::test_the_inline_stop_and_the_reconcile_sweep_arriving_together_both_end_quietly"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/codeminions/sessions/test_service_revoke.py",
+      "line": 243,
+      "title": "Revoke concurrency test wrapper rejects allow_wake_or_replace kwarg",
+      "problem": "The monkeypatched wrapper async def counted(sid, stop_reason=None) at line 243 rejects extra keyword arguments, while edge-case reported RevokedStops.stop_one now forwards allow_wake_or_replace to service.stop.",
+      "impact": "Raises TypeError on unexpected keyword argument allow_wake_or_replace in test_service_revoke.py (RevokedStops.stop_one call site in wiring.py unconfirmed — reachability budget reached).",
+      "recommendation": "Update the counted wrapper in test_service_revoke.py:243 to accept **kwargs and forward them to stop(sid, stop_reason=stop_reason, **kwargs).",
+      "status": "resolved",
+      "check_notes": "tests/codemie/service/codeminions/sessions/test_service_revoke.py:244-246 updates counted wrapper to accept and forward **kwargs to stop().",
+      "fix": {
+        "change": "Updated counted wrapper in test_service_revoke.py to accept and forward **kwargs including allow_wake_or_replace.",
+        "test": "tests/codemie/service/codeminions/sessions/test_service_revoke.py::test_the_inline_stop_and_the_reconcile_sweep_arriving_together_both_end_quietly"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/codeminions_snapshots.py",
+      "line": 103,
+      "title": "list_snapshots leaves state unvalidated and AdminSnapshotFilters unused",
+      "problem": "list_snapshots passes raw state query strings straight into CodeMinionsSessionSnapshot.state.in_(states) without validating against SnapshotRowState (unlike list_sessions, which returns 422 on invalid status), and AdminSnapshotFilters in models/codeminions_admin.py:90-98 is unused dead code defining extra fields (codeminion, started_from, started_to) not requested by Story AC11 / Spec AC-7.",
+      "impact": "Narrow trigger: valid UI/client state values work normally, while an invalid state filter silently returns an empty 200 instead of 422; unused AdminSnapshotFilters has no runtime impact today.",
+      "recommendation": "Validate state query values against SnapshotRowState (returning 422 on invalid values) and remove unused AdminSnapshotFilters from models/codeminions_admin.py.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-036",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/routers/codeminions_snapshots.py",
+      "line": 206,
+      "title": "delete_snapshot skips completed audit if post-delete read returns 404",
+      "problem": "In delete_snapshot, emit_codeminions_admin_audit(..., outcome='completed') runs after queries.get_snapshot(access, snapshot_id); if the re-read returns None, the route raises 404 without emitting the completed audit event.",
+      "impact": "Narrow trigger: requires the parent session or access scope to disappear in the brief window between service.delete(snapshot_id) committing and the immediate re-read, since snapshot deletion transitions state to 'deleted' rather than removing the row.",
+      "recommendation": "Emit the completed audit event immediately after await service.delete(snapshot_id) succeeds (before re-reading updated snapshot) and fall back to returning a deleted view if the re-read returns None.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-037",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/rest_api/security/codeminions_admin_access.py",
+      "line": 107,
+      "title": "ENV=local grants admin access to inactive or deleted users",
+      "problem": "In _load_db_roles_and_admin_projects (lines 107-112), when a user row exists in the DB with is_active=False or deleted_at is not None, is_admin is still forced to True when config.ENV == Environment.LOCAL.value.",
+      "impact": "Narrow trigger limited to ENV=local: non-local deployments properly deny inactive and soft-deleted users, while local environments cannot observe inactive/deleted denial for existing DB rows.",
+      "recommendation": "Return (False, False, False, frozenset()) unconditionally when an existing user row is inactive or soft-deleted, reserving any ENV=local fallback only for missing local-dev users if intended.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-038",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/flag_invalidation.py",
+      "line": 125,
+      "title": "CodeminionsFlagListener.notify uses shared asyncpg connection without lock",
+      "problem": "CodeminionsFlagListener.notify() calls await conn.execute(_NOTIFY_SQL, ...) directly on the shared asyncpg connection without an asyncio.Lock.",
+      "impact": "Narrow trigger with cheap fallback: _serve only sets _connected=True after setup, and notify_codeminions_flag_changed (lines 257-275) catches any concurrent InterfaceError and falls back to a fresh connection, so concurrent toggles on one pod only emit a warning log and open an extra connection.",
+      "recommendation": "Guard listener.notify() (and connection close coordination) with an asyncio.Lock on CodeminionsFlagListener.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-039",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/sessions/admin_queries.py",
+      "line": 254,
+      "title": "_batch_load_open_bindings omits BINDING_KIND_SESSION filter",
+      "problem": "Other-gap / inconsistency: _batch_load_open_bindings filters only session_id and ended_at.is_(None), omitting CodeMinionsBinding.kind == BINDING_KIND_SESSION used by codeminions_session_repository, codeminions_lease_repository, and admin_actions.py:863.",
+      "impact": "No behavior consequence today because BINDING_KIND_SESSION is the only binding kind defined in models/codeminions.py; would misreport shutdown_confirmed/can_stop/can_revoke only if a non-session open binding row is introduced later.",
+      "recommendation": "Add CodeMinionsBinding.kind == BINDING_KIND_SESSION to _batch_load_open_bindings and add a test with a non-session open binding row.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-040",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/sessions/batch_runner.py",
+      "line": 43,
+      "title": "_process_semaphore keys semaphores by limit instead of one cap",
+      "problem": "_process_semaphore(limit) stores a dict[int, asyncio.Semaphore] per loop keyed by limit in _PROCESS_SEMAPHORES, so callers using different max_concurrency values get separate semaphores instead of sharing a single process-wide cap.",
+      "impact": "No behavior consequence today because AdminSessionActions (admin_actions.py:187) is the sole caller and uses default max_concurrency=None; only manifests if a second caller configures a distinct max_concurrency.",
+      "recommendation": "Hold one process-wide semaphore per event loop sized to default_max_concurrency() (acquiring a separate per-runner semaphore only when a caller requests a stricter limit).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-041",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/sessions/reconcile.py",
+      "line": 268,
+      "title": "Reconciler.run_pass skips bulk pruning when provider unavailable",
+      "problem": "Reconciler.run_pass returns early when self._runtime.availability() is unavailable before executing _prune_bulk_operations, even though bulk pruning is DB-only and needs no sandbox provider.",
+      "impact": "Narrow trigger: only during extended provider outages do expired codeminions_bulk_operations rows wait until provider recovery to be pruned, while claim_execution still enforces expires_at.",
+      "recommendation": "Run self._step('bulk_prune', self._prune_bulk_operations, None) even when the sandbox provider is unavailable.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-042",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions/sessions/snapshots.py",
+      "line": 297,
+      "title": "_call_honour_stop broad TypeError catch retries with wake enabled",
+      "problem": "SnapshotEngine._call_honour_stop wraps await honour(session_id, allow_wake_or_replace=False) in a broad except TypeError: and retries await honour(session_id) with allow_wake_or_replace=True.",
+      "impact": "Narrow trigger: in normal execution the production callback accepts allow_wake_or_replace; only if an internal TypeError is raised inside honour would it be masked and re-executed with wake/replace enabled.",
+      "recommendation": "Inspect the callback signature (or require all honour callbacks to accept allow_wake_or_replace) instead of catching TypeError around the invocation.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-043",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions_chat/turn_sender.py",
+      "line": 517,
+      "title": "MinionTurnSender.stop checks cached flag instead of fresh flag",
+      "problem": "MinionTurnSender.stop checks feature.codeminions_enabled() at line 517 rather than feature.codeminions_enabled_fresh(), unlike the other gate boundaries updated in this diff (including line 416 in the same file).",
+      "impact": "Narrow trigger: only affects a user stopping a chat session on a pod whose PG listener is disconnected/dirty shortly after an OFF->ON flag toggle before any other fresh read updates the pod's cache.",
+      "recommendation": "Use feature.codeminions_enabled_fresh() at src/codemie/service/codeminions_chat/turn_sender.py:517.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-044",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Companion codemie-ui delivery for frontend Story ACs",
+      "problem": "Story AC1, AC3, AC4, AC5, AC8, AC9, AC11, AC12, AC13, AC14, the AC15 disabled-state notice UI, and AC17 are marked 'delivered by codemie-ui' because this change is scoped to the codemie backend repository.",
+      "impact": "These frontend acceptance criteria cannot be verified or completed from the codemie backend diff alone and depend on a companion codemie-ui change.",
+      "recommendation": "Which companion codemie-ui change delivers Story AC1, AC3-AC5, AC8-AC9, AC11-AC14, the AC15 disabled-state notice UI, and AC17, or should the product owner track them under a separate frontend story?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: Settings -> Administration -> CodeMinions opens Sessions with Snapshots tab and enforces four-role access",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: navigation tabs UI is not in this backend diff; backend role/scope enforcement is in codeminions_admin_access.py and admin_queries.py."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: Unauthorized data hidden and unchanged; permissions rechecked; unassigned global-only; project admin isolated",
+      "status": "pass",
+      "notes": "DB re-check in codeminions_admin_access.py:82-123; 404/total=0 masking in admin_queries.py and admin_actions.py; isolated events_approvals_router; configuration omitted."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: Sessions table shows required columns and supports combining/clearing filters with pagination",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: Sessions table and filter controls UI not in backend diff; backend paged API and filters exist in admin_queries.py and codeminions_admin_sessions.py."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: View snapshots filters Snapshots by session ID, session link returns to Sessions, filtered URL restores state",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: cross-tab links and URL state restoration UI not in backend diff; backend supports session_id filtering on both list endpoints."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: Cross-page selection explicit, filter changes clear stale selections, Stop/Revoke apply only to eligible",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: multi-page selection UI and filter-change clearing not in backend diff; backend bulk preview supports selected, filtered, and all scopes."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: Stop ends active work, releases compute, keeps continuation while eligible, does not wake sleeping sessions",
+      "status": "pass",
+      "notes": "service.py:849-1114 dispatches without waking sleeping sessions; admin_actions.py:552-718 preserves live checkpoints and skips wake/replace when disabled."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: Revoke removes continuation rights, closes approvals, terminates running work without new snapshot, blocks restarts",
+      "status": "partial",
+      "notes": "Durable revoke, approval cancel, preemption, inline binding delete, and Settler skip work; SnapshotEngine._handle_busy_forceable (snapshots.py:466) ignores session.revoked."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: Stop all / Revoke all covers all projects regardless of filters; Revoke all includes resumable; global-only",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: Stop all / Revoke all confirmation UI not in backend diff; backend scope='all' is global-only and includes stopped resumable sessions for revoke."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: Stop/Revoke confirmation identifies target/count/scope/irreversibility; Cancel changes nothing; targets frozen",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: confirmation modal and Cancel UI not in backend diff; backend freezes confirmed targets in codeminions_bulk_operations/_items."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: Outcomes distinguishable; marker alone not confirmed shutdown; unfinished retry works incl. when disabled",
+      "status": "pass",
+      "notes": "shutdown_confirmed requires terminal state + no open binding; retryable_items targets pending/retryable failed rows; disabled reconciler cleanup in reconcile.py:282-292."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: Snapshots view filters by project, initiator, session ID and state and shows required paginated columns",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: Snapshots table and filter UI not in backend diff; backend paged API supports project, unassigned, initiator, session_id, and state filters."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: Snapshot Delete confirmation warns irreversibility; Cancel preserves; conflicts/failures reported cleanly",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: Delete confirmation modal UI not in backend diff; backend DELETE returns 409 on conflict and distinct 503 provider_unavailable vs delete_failed."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: Customer Configuration CodeMinions card links to Manage sessions and snapshots with disabled-state note",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: Customer Configuration card UI not in backend diff; GET /v1/config/declarations returns link and updated description on features:codeminions."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: Flag off blocks start/wake/continue, leaves existing sessions untouched, and hides nav entry for everyone",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: nav entry hiding UI not in backend diff; backend returns show_nav_entry=false when off, gates via codeminions_enabled_fresh(), leaves running sessions."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC15: Flag off keeps global admin tabs/actions with notice incl. post-restart; Project Admin/Auditor lose access",
+      "status": "partial",
+      "notes": "Auth-first disabled access, dynamic owner, and cleanup reconciler exist; notice UI is delivered by codemie-ui; snapshots.py:466,554 default allow_wake_or_replace=True."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC16: Every admin response and error omits task and never echoes initial prompt; task stored internally",
+      "status": "pass",
+      "notes": "AdminSessionItem and BulkResultItem omit task; _http_error uses fixed messages; emit_codeminions_admin_audit strips task/prompt/configuration; DB column unchanged."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC17: Auditor has global read-only access with operational metadata; write/bulk/config actions denied without side effects",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: read-only UI control hiding not in backend diff; backend grants global read-only and denies writes incl. /bulk/* with 403."
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1: No kill switch, persistent user blocks, automatic shutdown on flag change, or session-count nav visibility",
+      "status": "pass",
+      "notes": "None of these mechanisms appear in the diff; show_nav_entry depends only on feature_enabled and can_read."
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG2: No changes to Projects management or project shortcut",
+      "status": "pass",
+      "notes": "No changes to codeminions_projects.py or codeminions_admin_projects.py."
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG3: No changes to global defaults, quota/member overrides, sandbox sizing, or idle settings",
+      "status": "pass",
+      "notes": "Only CODEMINIONS declaration description and optional link changed in customer_config_declarations.py."
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG4: No transcripts, event/approval widening, acting as owners, custom notifications, dashboards, or Action audit",
+      "status": "pass",
+      "notes": "events_approvals_router remains flag-first global-admin-only; only structured log emitter emit_codeminions_admin_audit was added."
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG5: No bulk snapshot deletion, manual snapshot creation/restoration, or retention policy changes",
+      "status": "pass",
+      "notes": "Only individual DELETE /v1/admin/codeminions/snapshots/{snapshot_id} is exposed."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Frontend alignment: BulkPreviewRequest supports optional excluded_session_ids (<=1000) when scope='filtered'",
+      "status": "pass",
+      "notes": "models/codeminions_admin.py:165 defines excluded_session_ids (max_length=1000) and admin_actions.py filters excluded IDs when scope=='filtered'."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: Preserve actor, action, target and outcome at admin operation boundaries for later Action audit",
+      "status": "pass",
+      "notes": "emit_codeminions_admin_audit records actor_user_id, action, target_type, target_id, project, outcome, and escaped reason across routers, guard, and actions."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: Keep codeminions_projects.py, codeminions_admin_projects.py, and codeminions_public_hosts.py unchanged",
+      "status": "pass",
+      "notes": "All three routers remain untouched on router-level require_codeminions_enabled (404 off)."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: Do not grant Project Admins or Auditors access to events, approvals, or session configuration",
+      "status": "pass",
+      "notes": "events_approvals_router enforces [require_codeminions_enabled, authenticate, admin_access_only]; AdminSessionItem omits configuration."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-1: Role matrix enforced with per-call DB re-checks, zero disclosure, isolated events/approvals, Auditor 403",
+      "status": "pass",
+      "notes": "codeminions_admin_access.py, admin_queries.py, admin_actions.py, and events_approvals_router enforce role matrix and orthogonal Hybrid read/write scopes."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-2: 0-indexed paginated Sessions API with nullable reference fields and combinable filters incl. 9-value status",
+      "status": "pass",
+      "notes": "admin_queries.py and user_kinds.py implement 0-indexed pagination, nullable enrichment maps, 9-value status_sql_predicate, and optional revoked filter."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-3: Single/bulk Stop ends active work, keeps checkpoints/snapshots, never wakes/replaces disabled, freezes targets",
+      "status": "partial",
+      "notes": "AdminSessionActions, Reconciler, Settler, and service pass allow_wake_or_replace=False, but snapshots.py:466 and 554 default allow_wake_or_replace=True on async host replies."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-4: Single/bulk Revoke removes continuation rights before shutdown, closes approvals, preempts markers sans snapshot",
+      "status": "partial",
+      "notes": "Two-phase _batch_revoke_sql, _preempt_revoked_stop, inline open-binding delete, and Settler skip work; snapshots.py:466 forces snapshot without checking session.revoked."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-5: scope='all' Stop/Revoke is global-only (preview/execute), ignores filters, includes resumable for Revoke",
+      "status": "pass",
+      "notes": "admin_actions.py checks can_bulk_all on preview, execute, and retry; scope='all' ignores filters/selection and includes stopped resumable sessions for revoke."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-6: Outcomes distinguish completed/pending/skipped/failed and shutdown_confirmed across execute, refresh, retry",
+      "status": "pass",
+      "notes": "codeminions_bulk_repository.py and admin_actions.py persist items, promote pending->completed on confirmed DB state, preserve skipped/failed, and retry unfinished rows."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-7: 0-indexed paginated Snapshots API filters and exposes can_delete; DELETE returns 409 and distinct 503 codes",
+      "status": "pass",
+      "notes": "codeminions_snapshots.py, admin_queries.py, and snapshot_admin.py match spec filters, delete_failed retryability, 409 conflict, and distinct 503 codes."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-8: GET /v1/config/declarations returns link and updated description on features:codeminions, link=null elsewhere",
+      "status": "pass",
+      "notes": "customer_config_declarations.py, customer_config_service.py, and models/customer_config.py attach link on features:codeminions and link=null elsewhere."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-9: Disabled mode enforces cross-pod flag updates, blocks starts/wakes, auth-first global access, runtime re-enable",
+      "status": "pass",
+      "notes": "flag_invalidation.py adds LISTEN/NOTIFY with sync fallback; gate/access/gateway/turn_sender read fresh flag; main.py always starts pairs and OwnerSupervisor."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-10: Every admin session response and error omits task and configuration while preserving task internally",
+      "status": "pass",
+      "notes": "models/codeminions_admin.py omits task, configuration, setting_ids, public_hosts, and tool_call_policy; _http_error uses fixed codes and messages."
+    },
+    {
+      "kind": "spec",
+      "item": "AC-11: Sanitized emit_codeminions_admin_audit records actor/action/target/project/outcome/escaped reason at boundaries",
+      "status": "pass",
+      "notes": "admin_audit.py escapes CR/LF/TAB/control chars and strips forbidden detail keys including task, prompt, configuration, and credentials."
+    },
+    {
+      "kind": "spec",
+      "item": "Current Baseline requirement: Update feature.py docstring contradicted by OverrideCache and new disabled/owner behavior",
+      "status": "partial",
+      "notes": "feature.py:19-22 updated for OverrideCache/flag_invalidation, but lines 24-27 still state reconciler skips its pass and owner is not started at boot when off."
+    },
+    {
+      "kind": "spec",
+      "item": "Schema & migration: Alembic adds codeminions_bulk_operations, _items, and five composite DESC indexes",
+      "status": "pass",
+      "notes": "b8e4f2a1c9d0_codeminions_admin_bulk_and_indexes.py creates both tables with FK/unique constraint and all five composite DESC indexes with reversible downgrade."
+    },
+    {
+      "kind": "spec",
+      "item": "Performance: Bounded batch runner with process-wide semaphore <= min(6, PG_POOL_SIZE // 2), 5s timeout, 25s/2s budget",
+      "status": "pass",
+      "notes": "batch_runner.py implements WeakKeyDictionary per-loop semaphore, default_max_concurrency(), per_target_timeout_s=5.0, budget_s=25.0, and headroom_s=2.0."
+    },
+    {
+      "kind": "spec",
+      "item": "NG-1..NG-6: No kill switch, projects/quota/sizing changes, transcript/event widening, bulk snapshot ops, or shims",
+      "status": "pass",
+      "notes": "No NG items introduced; legacy unpaginated admin shapes and _stop_revoked_inline removed directly."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 6 commit subjects match EPMCDME-####: Description in git-workflow.md (non-blocking: branch name uses hyphen/mixed case rather than preferred EPMCDME-12345_short-description)."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Checked vs code-quality.md (Ruff not run read-only): headers and future annotations pass on new modules, but feature.py:44 register_fresh_refresh_hook(hook) leaves hook unannotated."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "security-practices.md absent. Audited against security-patterns.md and general risks: DB-backed role/scope checks, isolated events router, sanitized audit, parameterized SQL; no violations."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Requesting changes for 34 blocking findings (including 2 decision_needed cross-repo API conflicts with codemie-ui in CR-001/CR-002, critical revoked-snapshot and disabled-wake bugs in snapshots.py/settle.py, bulk lifecycle/safety bugs, broken tests, stale OpenAPI baseline, and blocking code-quality typing gap at feature.py:44). Confidence is low because the diff was oversized (preventing full line-by-line lens coverage), verification_gap truncated on budget before inspecting all tests, and triage's 30-call reachability budget left 9 test/secondary candidates unconfirmed (kept as uncertain/major); no standards coverage gap occurred. Emitted 44 findings total (10 advisory including 1 codemie-ui scope question), 0 deferred (no deferred backlog written), and 1 dismissed false positive.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "auth",
+      "breaking-change",
+      "public-api",
+      "data-contract"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "CodeMinions security and feature gating",
+        "level": "critical",
+        "why": "Introduces four-role project-scoped authorization, per-call DB permission re-checks, and split auth-first disabled-state gating for admin sessions, snapshots, and access.",
+        "files": 2
+      },
+      {
+        "name": "CodeMinions admin REST routers and startup wiring",
+        "level": "critical",
+        "why": "Replaces admin session and snapshot public API contracts (omitting task/configuration, adding pagination, bulk actions, and /access), isolates events/approvals, preserves sibling router 404 disabled contracts, and touches lifespan startup.",
+        "files": 3
+      },
+      {
+        "name": "CodeMinions session, snapshot, and lifecycle services",
+        "level": "critical",
+        "why": "Modifies destructive session stop/revoke orchestration, disabled-mode cleanup reconciliation, owner startup/polling lifecycle, snapshot delete failure handling, and bulk action execution.",
+        "files": 15
+      },
+      {
+        "name": "CodeMinions persistence and schema migrations",
+        "level": "critical",
+        "why": "Adds Alembic schema migrations (indexes and any bulk-operation persistence) and scoped query/enrichment paths across sessions and snapshots.",
+        "files": 6
+      },
+      {
+        "name": "Customer Configuration declarations and API",
+        "level": "medium",
+        "why": "Adds optional SettingLink metadata and updated disabled-state description to features:codeminions on GET /v1/config/declarations while leaving other declarations link: null.",
+        "files": 3
+      }
+    ],
+    "critical_hits": [
+      "CodeMinions admin REST routers and startup wiring",
+      "CodeMinions persistence and schema migrations",
+      "CodeMinions security and feature gating",
+      "CodeMinions session, snapshot, and lifecycle services"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/service/codeminions/flag_invalidation.py",
+      "src/codemie/service/codeminions/gateway_caller_kind.py",
+      "src/codemie/service/codeminions_chat/turn_sender.py",
+      "tests/codemie/repository/test_codeminions_bulk_repository.py",
+      "tests/codemie/rest_api/router_guards/baselines/openapi.json",
+      "tests/codemie/rest_api/router_guards/baselines/route_precedence.json",
+      "tests/codemie/rest_api/routers/test_codeminions_admin_sessions.py",
+      "tests/codemie/rest_api/routers/test_codeminions_snapshots.py",
+      "tests/codemie/rest_api/routers/test_customer_config_router.py",
+      "tests/codemie/rest_api/security/test_codeminions_admin_access.py",
+      "tests/codemie/rest_api/test_codeminions_lifespan.py",
+      "tests/codemie/service/codeminions/sessions/test_admin_actions.py",
+      "tests/codemie/service/codeminions/sessions/test_admin_audit.py",
+      "tests/codemie/service/codeminions/sessions/test_admin_queries.py",
+      "tests/codemie/service/codeminions/sessions/test_batch_runner.py",
+      "tests/codemie/service/codeminions/sessions/test_disabled_cleanup_and_revoke.py",
+      "tests/codemie/service/codeminions/sessions/test_service_revoke.py",
+      "tests/codemie/service/codeminions/sessions/test_snapshot_admin.py",
+      "tests/codemie/service/test_customer_config_declarations.py"
+    ],
+    "outside_plan": [
+      "tests/codemie/rest_api/router_guards/baselines/openapi.json",
+      "tests/codemie/rest_api/router_guards/baselines/route_precedence.json",
+      "tests/codemie/rest_api/test_codeminions_lifespan.py",
+      "tests/codemie/service/codeminions/sessions/test_service_revoke.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area CodeMinions admin REST routers and startup wiring, CodeMinions persistence and schema migrations, CodeMinions security and feature gating, CodeMinions session, snapshot, and lifecycle services touched"
+  }
+}

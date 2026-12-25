@@ -37,6 +37,7 @@ from codemie.clients.postgres import PostgresClient
 from codemie.configs import config
 from codemie.configs.logger import logger
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository
+from codemie.repository.codeminions_bulk_repository import CodeMinionsBulkRepository
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_lease_repository import CodeMinionsLeaseRepository
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
@@ -52,6 +53,9 @@ from codemie.service.codeminions.channel.poller import PollerDeps
 from codemie.service.codeminions.channel.routing import EventRouter
 from codemie.service.codeminions.gateway_summary import GatewaySummaries
 from codemie.service.codeminions.quota.admission import gate as admission_gate
+from codemie.service.codeminions.sessions.admin_actions import AdminSessionActions
+from codemie.service.codeminions.sessions.admin_queries import AdminQueryService
+from codemie.service.codeminions.sessions.batch_runner import BoundedBatchRunner
 from codemie.service.codeminions.sessions.errors import CodeMinionsUnavailable, SessionConflict, SessionNotFound
 from codemie.service.codeminions.sessions.events import make_status_recorder
 from codemie.service.codeminions.sessions.egress import EgressNotConfigured, egress_policy_from_config
@@ -227,6 +231,27 @@ class CodeMinionsWiring:
     def snapshot_admin(self) -> SnapshotAdminService:
         return SnapshotAdminService(self.sessions, self.runtime, self.snapshots)
 
+    def bulk_repo(self) -> CodeMinionsBulkRepository:
+        return CodeMinionsBulkRepository(self.sessions.engine)
+
+    def admin_queries(self) -> AdminQueryService:
+        return AdminQueryService(self.database_engine())
+
+    def batch_runner(self) -> BoundedBatchRunner:
+        return BoundedBatchRunner()
+
+    def admin_actions(self) -> AdminSessionActions:
+        return AdminSessionActions(
+            engine=self.database_engine(),
+            sessions=self.sessions,
+            session_service=self.session_service(),
+            bulk_repo=self.bulk_repo(),
+            queries=self.admin_queries(),
+            batch_runner=self.batch_runner(),
+            approvals=self.approvals,
+            runtime=self.runtime,
+        )
+
     def approval_notices(self) -> ApprovalNotices:
         return ApprovalNotices(self.sessions, self.host, self._resume, engine=self.engine)
 
@@ -252,7 +277,7 @@ class CodeMinionsWiring:
             logger.error(f"CodeMinions {slot} slot is empty with the feature on; the reconciler skips that step")
         return None
 
-    def reconciler(self) -> Reconciler:
+    def reconciler(self, *, bulk_repo: CodeMinionsBulkRepository | None = None) -> Reconciler:
         steps = ChannelSteps(
             self.sessions,
             self.runtime,
@@ -271,6 +296,7 @@ class CodeMinionsWiring:
             idle_suspend=self.session_service().suspend,
             limit_stop=self._honour_stop,
             pending_answers=self._pending_answers,
+            bulk_repo=bulk_repo if bulk_repo is not None else CodeMinionsBulkRepository(self.sessions.engine),
         )
 
     async def _apply_answers(self, session_id: str) -> None:
@@ -358,6 +384,18 @@ def session_messages(runtime: CodeMinionsRuntime | None) -> SessionMessages:
 
 def snapshot_admin(runtime: CodeMinionsRuntime | None) -> SnapshotAdminService:
     return wiring_for(runtime).snapshot_admin()
+
+
+def bulk_repo(runtime: CodeMinionsRuntime | None) -> CodeMinionsBulkRepository:
+    return wiring_for(runtime).bulk_repo()
+
+
+def admin_queries(runtime: CodeMinionsRuntime | None) -> AdminQueryService:
+    return wiring_for(runtime).admin_queries()
+
+
+def admin_actions(runtime: CodeMinionsRuntime | None) -> AdminSessionActions:
+    return wiring_for(runtime).admin_actions()
 
 
 def reconciler(runtime: CodeMinionsRuntime | None) -> Reconciler:

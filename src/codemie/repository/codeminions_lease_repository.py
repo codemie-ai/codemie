@@ -209,16 +209,26 @@ def _served(current: int) -> ColumnElement[bool]:
     return or_(_CURRENT.contract_version.is_(None), _CURRENT.contract_version <= current)
 
 
-def _free(db: Session, statement: Select | SelectOfScalar, current: int) -> Select | SelectOfScalar:
+def _free(
+    db: Session,
+    statement: Select | SelectOfScalar,
+    current: int,
+    *,
+    cleanup_only: bool = False,
+) -> Select | SelectOfScalar:
     """``statement`` narrowed to pollable sessions with an open binding at a version this build serves (``current``:
-    this build's ``contract.current()``) and no live lease."""
-    return (
+    this build's ``contract.current()``) and no live lease. When ``cleanup_only`` is True (feature disabled), only
+    ``stopping`` or ``revoked`` sessions are eligible."""
+    query = (
         statement.select_from(_S)
         .outerjoin(_L, _L.session_id == _S.id)
         .outerjoin(_CURRENT, _CURRENT.id == current_binding_id(_S.id))
         .where(_S.state.in_(POLLABLE_STATES), _has_open_binding(), _served(current))
         .where(or_(_L.session_id.is_(None), _L.expires_at < db_now(_dialect(db))))
     )
+    if cleanup_only:
+        query = query.where(or_(_S.state == SessionState.STOPPING, _S.revoked.is_(True)))
+    return query
 
 
 class CodeMinionsLeaseRepository:
@@ -228,16 +238,19 @@ class CodeMinionsLeaseRepository:
         # None means the application engine (``get_session`` default); the renew loop passes a dedicated one.
         self._engine = engine
 
-    def claim(self, owner: str, limit: int, ttl: float, *, current: int) -> list[OwnerLease]:
+    def claim(
+        self, owner: str, limit: int, ttl: float, *, current: int, cleanup_only: bool = False
+    ) -> list[OwnerLease]:
         """Take up to ``limit`` pollable sessions nobody holds and return the leases newly acquired by this call.
 
         A session is free when it has no lease row or its lease has expired (an expired lease of ``owner`` itself is
         re-acquired, at a new epoch, and counted), and its current binding is not at a contract version above
-        ``current`` (this build's ``contract.current()``). Leases ``owner`` already holds live are neither touched nor
-        returned: ask ``held`` for the full set.
+        ``current`` (this build's ``contract.current()``). When ``cleanup_only`` is True, only ``stopping`` or
+        ``revoked`` sessions are claimed. Leases ``owner`` already holds live are neither touched nor returned: ask
+        ``held`` for the full set.
         """
         with get_session(self._engine) as db:
-            candidates = self._free_session_ids(db, limit, current)
+            candidates = self._free_session_ids(db, limit, current, cleanup_only=cleanup_only)
             won = [session_id for session_id in candidates if self._acquire(db, owner, session_id, ttl)]
             leases = self._leases(db, owner, won)
             db.commit()
@@ -289,11 +302,11 @@ class CodeMinionsLeaseRepository:
             )
             return [OwnerLease(*row) for row in db.exec(statement).all()]
 
-    def free_count(self, *, current: int) -> int:
+    def free_count(self, *, current: int, cleanup_only: bool = False) -> int:
         """How many pollable sessions with a tokened open binding at a version up to ``current`` nobody holds a live
         lease on (RUN-7 capacity)."""
         with get_session(self._engine) as db:
-            return db.exec(_free(db, select(func.count(_S.id)), current)).one()
+            return db.exec(_free(db, select(func.count(_S.id)), current, cleanup_only=cleanup_only)).one()
 
     @staticmethod
     def _leases(db: Session, owner: str, session_ids: list[str]) -> list[OwnerLease]:
@@ -307,9 +320,9 @@ class CodeMinionsLeaseRepository:
         return [rows[session_id] for session_id in session_ids if session_id in rows]
 
     @staticmethod
-    def _free_session_ids(db: Session, limit: int, current: int) -> list[str]:
+    def _free_session_ids(db: Session, limit: int, current: int, *, cleanup_only: bool = False) -> list[str]:
         statement = (
-            _free(db, select(_S.id), current)
+            _free(db, select(_S.id), current, cleanup_only=cleanup_only)
             .order_by(_S.id)  # one global order, so concurrent claims lock rows in the same order
             .limit(limit)
         )

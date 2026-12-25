@@ -308,5 +308,20 @@
     "earlier": "/v1/hosted-applications/users",
     "later": "/v1/hosted-applications/{app_id}",
     "method": "GET"
+  },
+  {
+    "earlier": "/v1/admin/codeminions/sessions/{session_id}/events",
+    "later": "/v1/admin/codeminions/sessions/bulk/{operation_id}",
+    "method": "GET"
+  },
+  {
+    "earlier": "/v1/admin/codeminions/sessions/{session_id}/approvals",
+    "later": "/v1/admin/codeminions/sessions/bulk/{operation_id}",
+    "method": "GET"
+  },
+  {
+    "earlier": "/v1/admin/codeminions/sessions/bulk",
+    "later": "/v1/admin/codeminions/sessions/{session_id}",
+    "method": "GET"
   }
 ]

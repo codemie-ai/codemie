@@ -21,6 +21,7 @@ default, field by field for the fields its declaration exposes. Consumers keep c
 
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import re
@@ -28,6 +29,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import bleach
 import yaml
@@ -58,6 +60,10 @@ from codemie.service.customer_config_declarations import (
     SettingDeclaration,
     by_component_id,
     by_key,
+)
+from codemie.service.customer_config_invalidation import (
+    is_invalidation_healthy,
+    notify_customer_config_changed,
 )
 from codemie.service.dynamic_config_service import DynamicConfigService
 from codemie.service.usage_attribution.constants import USAGE_ATTRIBUTION_COMPONENT_ID
@@ -97,13 +103,15 @@ class OverrideCache:
         """Mark the snapshot stale while keeping it as the degradation fallback."""
         self._expires_at = 0.0
 
-    async def get(self) -> Overrides:
+    async def get(self, *, raise_on_error: bool = False) -> Overrides:
         if self._loaded and time.monotonic() < self._expires_at:
             return component_resolution.current_snapshot()
 
         try:
             overrides = await _load_overrides()
         except Exception as error:
+            if raise_on_error:
+                raise
             if self._loaded:
                 logger.warning(f"Failed to load customer config overrides, serving last snapshot. {error=}")
                 return component_resolution.current_snapshot()
@@ -118,20 +126,81 @@ class OverrideCache:
 
 override_cache = OverrideCache(ttl_seconds=config.CUSTOMER_CONFIG_CACHE_TTL_SECONDS)
 
+_FRESH_COALESCE_WINDOW_S = 2.0
+_async_fresh_locks: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = WeakKeyDictionary()
+_last_fresh_async_at: float = 0.0
+_sync_fresh_lock = threading.Lock()
+_last_fresh_sync_at: float = 0.0
 
-async def refresh_overrides() -> None:
+
+def reset_fresh_coalesce_state() -> None:
+    """Reset single-flight fresh-read timestamps (primarily for tests)."""
+    global _last_fresh_async_at, _last_fresh_sync_at  # noqa: PLW0603 - module-level coalescing state
+    _last_fresh_async_at = 0.0
+    _last_fresh_sync_at = 0.0
+
+
+def _get_async_fresh_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _async_fresh_locks.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _async_fresh_locks[loop] = lock
+    return lock
+
+
+async def refresh_overrides(*, raise_on_error: bool = False) -> None:
     """Reload the override snapshot, keeping the last good one if the source is unreachable.
 
     ``expire_now`` marks the snapshot stale without dropping it, so a failed reload degrades
-    to the last known good values rather than to YAML.
+    to the last known good values rather than to YAML. When ``raise_on_error=True`` (used by
+    the cross-pod invalidation listener), DB failures propagate so retry backoff stays active.
     """
     override_cache.expire_now()
-    await override_cache.get()
+    await override_cache.get(raise_on_error=raise_on_error)
 
 
-async def _load_overrides() -> Overrides:
-    rows = await DynamicConfigService.alist_by_key_prefix(KEY_PREFIX)
+async def ensure_fresh_overrides_async() -> None:
+    """Single-flight coalesced async refresh when cross-pod LISTEN/NOTIFY is unavailable or dirty."""
+    global _last_fresh_async_at  # noqa: PLW0603 - module-level coalescing timestamp
+    if is_invalidation_healthy():
+        return
+    if time.monotonic() - _last_fresh_async_at < _FRESH_COALESCE_WINDOW_S:
+        return
+    async with _get_async_fresh_lock():
+        if is_invalidation_healthy():
+            return
+        if time.monotonic() - _last_fresh_async_at < _FRESH_COALESCE_WINDOW_S:
+            return
+        await refresh_overrides()
+        _last_fresh_async_at = time.monotonic()
 
+
+def ensure_fresh_overrides_sync() -> None:
+    """Single-flight coalesced sync refresh when cross-pod LISTEN/NOTIFY is unavailable or dirty."""
+    global _last_fresh_sync_at  # noqa: PLW0603 - module-level coalescing timestamp
+    if is_invalidation_healthy():
+        return
+    if time.monotonic() - _last_fresh_sync_at < _FRESH_COALESCE_WINDOW_S:
+        return
+    with _sync_fresh_lock:
+        if is_invalidation_healthy():
+            return
+        if time.monotonic() - _last_fresh_sync_at < _FRESH_COALESCE_WINDOW_S:
+            return
+        try:
+            rows = DynamicConfigService.list_by_key_prefix(KEY_PREFIX)
+        except Exception as error:
+            logger.debug(f"Customer config sync fallback refresh skipped: {type(error).__name__}")
+            return
+        overrides = _build_overrides(rows)
+        component_resolution.publish_snapshot(overrides)
+        override_cache._loaded = True  # noqa: SLF001 - synchronized snapshot publication
+        override_cache._expires_at = time.monotonic() + override_cache.ttl_seconds  # noqa: SLF001
+        _last_fresh_sync_at = time.monotonic()
+
+
+def _build_overrides(rows: list[Any]) -> Overrides:
     overrides: Overrides = {}
     for row in rows:
         declaration = by_key(row.key)
@@ -144,6 +213,11 @@ async def _load_overrides() -> Overrides:
             overrides[declaration.component_id] = parsed
 
     return overrides
+
+
+async def _load_overrides() -> Overrides:
+    rows = await DynamicConfigService.alist_by_key_prefix(KEY_PREFIX)
+    return _build_overrides(rows)
 
 
 def _parse_override(key: str, raw_value: str, declaration: SettingDeclaration) -> dict | None:
@@ -491,6 +565,7 @@ async def save_setting(component_id: str, payload: dict, actor: User) -> dict:
         updated_by=actor.id,
     )
     await refresh_overrides()
+    await notify_customer_config_changed(component_id)
 
     await _audit(CustomerConfigEvent.SETTING_UPDATED, declaration, actor, previous, settings)
     logger.info(f"Customer config setting updated: {component_id=}, actor={actor.id}")
@@ -513,6 +588,7 @@ async def reset_setting(component_id: str, actor: User) -> None:
         return
 
     await refresh_overrides()
+    await notify_customer_config_changed(component_id)
 
     await _audit(CustomerConfigEvent.SETTING_RESET, declaration, actor, previous, None)
     logger.info(f"Customer config setting reset: {component_id=}, actor={actor.id}")
@@ -586,6 +662,9 @@ async def list_settings() -> list[dict]:
                 "component_id": declaration.component_id,
                 "label": declaration.label,
                 "description": declaration.description,
+                "link": {"label": declaration.link.label, "path": declaration.link.path}
+                if declaration.link is not None
+                else None,
                 "overridden": override is not None,
                 "value": resolved,
                 "fields": [field.model_dump(exclude={"validator"}) for field in declaration.fields],

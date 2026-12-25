@@ -35,10 +35,16 @@ class FieldDeclarationResponse(BaseModel):
     markup: Markup = Markup.PLAIN
 
 
+class SettingLinkResponse(BaseModel):
+    label: str
+    path: str
+
+
 class SettingDeclarationResponse(BaseModel):
     component_id: str
     label: str
     description: str | None = None
+    link: SettingLinkResponse | None = None
     overridden: bool
     value: dict[str, Any]
     fields: list[FieldDeclarationResponse]

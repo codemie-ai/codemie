@@ -201,7 +201,7 @@ class _Live:
 
 def _sandbox(verifier: SandboxIdentityVerifier, identity: VerifiedIdentity) -> SandboxIdentity | Deny:
     """Which sandbox the verified identity is, by the configured provider's verifier; a Deny when the kind is off."""
-    if not feature.codeminions_enabled():
+    if not feature.codeminions_enabled_fresh():
         return Deny(DenyReason.INVALID_CALLER, "caller kind unavailable")
     return verifier.identify(identity)
 

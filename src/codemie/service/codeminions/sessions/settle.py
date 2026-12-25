@@ -94,6 +94,7 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from codemie.service.codeminions.sessions.user_kinds import FailureReason
+from codemie.service.codeminions.sessions.wake_policy import allow_wake_or_replace
 from codemie.service.codeminions.channel.outbox import STOP_KIND
 from codemie.service.codeminions.sandbox.errors import NotFound, SandboxError
 from codemie.service.codeminions.sandbox.values import Readiness
@@ -231,7 +232,12 @@ class Settler:
         forced = await asyncio.to_thread(self._forceable_step, session)
         if forced is not None:
             # 4g D3: the expired stop or pause checkpoint is forced, not failed; a lost guard is a no-op.
-            return await self._engine.force_snapshot(session_id, forced, forced.message_id, since=cutoffs.step)
+            return await self._engine.force_snapshot(
+                session_id,
+                forced,
+                forced.message_id,
+                since=cutoffs.step,
+            )
         if session.state == SessionState.WORK and session.step_kind is None:
             # No take_over: a work session has no step to take over, and its candidate write would re-stamp the row.
             return await self._settle_without_hello(session, cutoffs.start)
@@ -249,8 +255,11 @@ class Settler:
 
     def _forceable_step(self, session: CodeMinionsSession) -> Step | None:
         """The session's checkpoint step in phase ``host`` whose row's reason is in ``FORCE_REASONS`` (the pre-stop
-        ``stop`` or the ``suspend`` checkpoint), else None. Such a step is forced past its deadline, never taken
-        over: ``force_backend`` requires phase ``host``, which ``take_over`` would already have left."""
+        ``stop`` or the ``suspend`` checkpoint), else None. Revoked sessions never force snapshots: they are taken
+        over and ended directly. Such a step is forced past its deadline, never taken over: ``force_backend`` requires
+        phase ``host``, which ``take_over`` would already have left."""
+        if session.revoked:
+            return None
         if session.snapshot_step != SnapshotStep.HOST or session.snapshot_in_progress is None:
             return None
         if session.step_kind == STOP_KIND or session.state not in (SessionState.STOPPING, SessionState.SUSPENDING):
@@ -287,9 +296,17 @@ class Settler:
     # --- marker -----------------------------------------------------------------------------------------------------
 
     async def _settle_marker(self, session: CodeMinionsSession, step: Step) -> None:
+        if session.revoked:
+            await self._settle_revoked_marker(session, step)
+            return
         row = step.row
         if session.snapshot_step == SnapshotStep.HOST:
-            await self._engine.fail_snapshot(session.id, step, SnapshotRowState.FAILED, suspended=None)
+            await self._engine.fail_snapshot(
+                session.id,
+                step,
+                SnapshotRowState.FAILED,
+                suspended=None,
+            )
             return
 
         row_state, uid = await self._read_tag(session.id, row.tag_name)
@@ -301,9 +318,48 @@ class Settler:
             return
         if row_state in _FAILED_ROW_STATES:
             # Failure table (AR-2) over the reason's own end: a failed pre-stop snapshot ends without a window.
-            await self._engine.fail_snapshot(session.id, step, row_state, uid, suspended=suspended)
+            await self._engine.fail_snapshot(
+                session.id,
+                step,
+                row_state,
+                uid,
+                suspended=suspended,
+            )
             return
-        await self._engine.finish_snapshot(session.id, step, row_state, uid, suspended=bool(suspended))
+        await self._engine.finish_snapshot(
+            session.id,
+            step,
+            row_state,
+            uid,
+            suspended=bool(suspended),
+        )
+
+    async def _settle_revoked_marker(self, session: CodeMinionsSession, step: Step) -> None:
+        """A revoked session's expired marker is never forced, resumed or snapshotted: clear the marker, delete the
+        actor and end ``stopped``."""
+        from codemie.service.codeminions.sessions.states import allowed
+
+        if session.state == SessionState.STOPPING:
+            await self._engine.finish_stop_row(session.id, step, SnapshotRowState.FAILED, None)
+            return
+        to_state = SessionState.SUSPENDED if session.state == SessionState.SUSPENDING else session.state
+        await asyncio.to_thread(self._engine.end_step, session.id, step, SnapshotRowState.FAILED, None, to_state)
+        current = await asyncio.to_thread(self._repo.get, session.id)
+        if current is None or current.state in (SessionState.STOPPED, SessionState.FAILED):
+            return
+        if current.state != SessionState.STOPPING:
+            if not allowed(SessionState(current.state), SessionState.STOPPING):
+                return
+            if not await asyncio.to_thread(
+                self._repo.transition,
+                current.id,
+                current.version,
+                [SessionState(current.state)],
+                SessionState.STOPPING,
+                stop_reason="revoked",
+            ):
+                return
+        await self._settle_stopping(current)
 
     async def _read_tag(self, session_id: str, tag_name: str) -> tuple[str, str | None]:
         try:
@@ -317,22 +373,50 @@ class Settler:
 
     # --- resuming, stopping and starting without a marker -----------------------------------------------------------
 
-    async def _settle_resuming(self, session: CodeMinionsSession, giveup: datetime | None = None) -> None:
+    @staticmethod
+    def _resuming_past_giveup(session: CodeMinionsSession, giveup: datetime | None) -> bool:
+        since = session.resuming_since or session.state_since
+        return giveup is not None and since is not None and since < giveup
+
+    async def _settle_resuming(
+        self,
+        session: CodeMinionsSession,
+        giveup: datetime | None = None,
+    ) -> None:
         """Settle an expired ``resuming`` session. Past ``giveup`` (the resume deadline) it gives up instead: see
         ``_give_up_resuming``. The clock is ``resuming_since``, the one deadline column ``take_over`` never re-stamps
         (it re-stamps ``state_since`` on every pass); a legacy row without it falls back to ``state_since`` as read
         before this take-over."""
         binding = await asyncio.to_thread(self._repo.open_binding, session.id)
-        since = session.resuming_since or session.state_since
-        if giveup is not None and since is not None and since < giveup:
+        if self._resuming_past_giveup(session, giveup):
             await self._give_up_resuming(session, binding)
             return
         if binding is not None and binding.actor_uid is None:
-            # A replace in flight (a continue has no older open binding): finish it under the new name.
-            await self._engine.finish_in_flight(session, binding)
+            await self._settle_in_flight_replace(session, binding)
             return
+        await self._settle_bound_resuming(session, binding)
+
+    async def _settle_in_flight_replace(
+        self,
+        session: CodeMinionsSession,
+        binding: CodeMinionsBinding,
+    ) -> None:
+        if not allow_wake_or_replace():
+            await self._give_up_resuming(session, binding)
+            return
+        # A replace in flight (a continue has no older open binding): finish it under the new name.
+        await self._engine.finish_in_flight(session, binding)
+
+    async def _settle_bound_resuming(
+        self,
+        session: CodeMinionsSession,
+        binding: CodeMinionsBinding | None,
+    ) -> None:
         actor_name = await asyncio.to_thread(self._actor_name, session.id)
         suspended = await self._engine.reads_suspended(session.id, actor_name) if actor_name else None
+        if not allow_wake_or_replace() and (suspended is None or suspended):
+            await self._give_up_resuming(session, binding)
+            return
         outcome = ResumeOutcome.GONE if suspended is None else ResumeOutcome.RESUMED
         if suspended:
             outcome = await self._engine.resume_actor(session.id, actor_name)

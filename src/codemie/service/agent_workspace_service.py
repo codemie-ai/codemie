@@ -228,7 +228,7 @@ class AgentWorkspaceService:
         """The workspace as the API shows it (EPMCDME-18557, decisions 2 and 4): ``source`` is ``sandbox`` when the
         conversation has a minion session, and ``supports_files`` is the session binding's capability."""
         # With CodeMinions off the panel's writes are local, so the workspace shows as a chat one that takes files.
-        on = feature.codeminions_enabled()
+        on = feature.codeminions_enabled_fresh()
         sandboxed = on and bool(CodeMinionsSessionRepository().list(conversation_id=workspace.conversation_id))
         return AgentWorkspaceResponse.from_model(
             workspace,
@@ -605,7 +605,7 @@ class AgentWorkspaceService:
 
     @staticmethod
     def _refuse_panel_write_if_unsupported(workspace: AgentWorkspace) -> None:
-        if feature.codeminions_enabled():
+        if feature.codeminions_enabled_fresh():
             refuse_panel_file_write_if_unsupported(workspace.conversation_id)
 
     def _panel_write(
@@ -713,7 +713,7 @@ class AgentWorkspaceService:
     def _sandbox_writes(self, workspace_id: str) -> bool:
         """Whether the workspace's panel writes go through the sandbox: a sandbox-backed workspace while CodeMinions is
         on. With the feature off the minion's files are kept as local records, as the rest of the chat's."""
-        return feature.codeminions_enabled() and self._is_sandbox_backed(workspace_id)
+        return feature.codeminions_enabled_fresh() and self._is_sandbox_backed(workspace_id)
 
     def _is_sandbox_backed(self, workspace_id: str) -> bool:
         """A workspace whose conversation has a CodeMinion session: its files reach the sandbox through delivery."""

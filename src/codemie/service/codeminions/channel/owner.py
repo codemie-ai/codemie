@@ -70,6 +70,7 @@ from codemie.configs.logger import logger
 from codemie.core.lease import LeaseGrant
 from codemie.core.thread_context import ContextExecutor
 from codemie.repository.codeminions_lease_repository import CodeMinionsLeaseRepository, OwnerLease, OwnerToken
+from codemie.service.codeminions import feature
 from codemie.service.codeminions.channel.client import ChannelTiming
 from codemie.service.codeminions.channel.poller import PollerDeps, SessionPoller
 
@@ -264,13 +265,27 @@ class OwnerSupervisor:
             if lease.session_id not in self._tasks and grant is not None and not grant.expired(self._clock):
                 self._start_poller(lease.session_id)
 
-    async def _claim(self, room: int) -> list[str]:
+    async def _claim(self, room: int) -> list[OwnerLease]:
         sent = self._clock()
+        cleanup_only = not await feature.codeminions_enabled_fresh_async()
 
         def claim() -> list[OwnerLease]:
             # A session whose current binding a newer build wrote (above this build's current()) is not claimed.
             # current() reads the contract index file, so it runs in the worker thread too.
-            return self._leases.claim(self._owner_id, room, self._params.ttl_s, current=contract_module.current())
+            if cleanup_only:
+                return self._leases.claim(
+                    self._owner_id,
+                    room,
+                    self._params.ttl_s,
+                    current=contract_module.current(),
+                    cleanup_only=True,
+                )
+            return self._leases.claim(
+                self._owner_id,
+                room,
+                self._params.ttl_s,
+                current=contract_module.current(),
+            )
 
         won = await asyncio.to_thread(claim)
         for lease in won:
@@ -289,7 +304,13 @@ class OwnerSupervisor:
         self._epochs[lease.session_id] = max(self._epochs.get(lease.session_id, 0), lease.epoch)
 
     async def _warn_unowned(self) -> None:
-        remaining = await asyncio.to_thread(lambda: self._leases.free_count(current=contract_module.current()))
+        cleanup_only = not await feature.codeminions_enabled_fresh_async()
+        if cleanup_only:
+            remaining = await asyncio.to_thread(
+                lambda: self._leases.free_count(current=contract_module.current(), cleanup_only=True)
+            )
+        else:
+            remaining = await asyncio.to_thread(lambda: self._leases.free_count(current=contract_module.current()))
         if remaining:
             held = len(self._tasks)
             logger.warning(

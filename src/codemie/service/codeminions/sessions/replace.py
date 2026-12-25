@@ -63,6 +63,7 @@ from codemie.configs.logger import logger
 from codemie.repository.codeminions_session_repository import BindActor
 from codemie.rest_api.models.codeminions import SessionState, SnapshotReason, utcnow
 from codemie.service.codeminions.sessions.user_kinds import FailureReason
+from codemie.service.codeminions.sessions.wake_policy import allow_wake_or_replace
 from codemie.service.codeminions.channel import tokens
 from codemie.service.codeminions.channel.outbox import agent_message
 from codemie.service.codeminions.sessions.egress import EgressNotConfigured, egress_policy_from_config
@@ -170,6 +171,9 @@ class Replacer:
     async def replace(self, session_id: str, request: ReplaceRequest) -> ReplaceOutcome:
         """New binding -> create from ``request.source`` -> policy step -> resume -> bind write -> ``work`` +
         ``hello`` -> delete a crashed old actor. The session must already be ``resuming``."""
+        if not allow_wake_or_replace():
+            logger.info(f"CodeMinions session {session_id} replace suppressed while wake/replace is disabled")
+            return ReplaceOutcome.FAILED
         old, binding = await asyncio.to_thread(self._open_new_binding, session_id, request)
         logger.info(f"CodeMinions session {session_id} replacing with actor {binding.actor_name}")
         source = request.source

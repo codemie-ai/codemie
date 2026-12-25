@@ -21,5 +21,5 @@ from codemie.service.codeminions import feature
 
 
 def require_codeminions_enabled() -> None:
-    if not feature.codeminions_enabled():
+    if not feature.codeminions_enabled_fresh():
         raise ExtendedHTTPException(code=404, message="Not found")

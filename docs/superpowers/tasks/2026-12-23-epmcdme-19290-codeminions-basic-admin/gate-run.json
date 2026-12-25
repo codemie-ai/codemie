@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19290-CodeMinions-Basic-Admin",
+  "head": "f0af1fdcb3d1777f85b33a62268427e9d2d0151c",
+  "runner": "poetry",
+  "started_at": "2026-12-23T21:20:00Z",
+  "completed_at": "2026-12-23T21:22:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1500,
+      "command": "poetry run ruff check",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4500,
+      "command": "poetry run python -m compileall .",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "poetry run pytest",
+      "exit_code": 0,
+      "notes": "Skipped per user policy (tests run on CI)"
+    }
+  ],
+  "failures": {}
+}

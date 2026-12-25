@@ -159,6 +159,22 @@ class ProjectNotEnabled(CodeMinionsSessionError):
     reason = "project_not_enabled"
 
 
+def _revoked_stop_allowed(session: CodeMinionsSession, binding: CodeMinionsBinding | None) -> bool:
+    return session.state in (SessionState.STOPPING, SessionState.SUSPENDING) or (
+        session.state == SessionState.STOPPED and binding is not None
+    )
+
+
+def _starting_unclaimed_message(
+    session: CodeMinionsSession, binding: CodeMinionsBinding | None, operation: Operation
+) -> bool:
+    return (
+        operation == "message"
+        and session.state == SessionState.STARTING
+        and (binding is None or binding.claimed_at is None)
+    )
+
+
 def refusal(  # noqa: PLR0911  # one early return per distinct outcome
     session: CodeMinionsSession, binding: CodeMinionsBinding | None, operation: Operation
 ) -> SessionConflict | RetentionOver | None:
@@ -172,15 +188,13 @@ def refusal(  # noqa: PLR0911  # one early return per distinct outcome
         return SessionRevoked(f"Session {sid} is revoked")
     if operation == "continue":
         return _continue_refusal(session)
+    if session.revoked and operation == "stop" and _revoked_stop_allowed(session, binding):
+        return None
     if session.state == SessionState.STOPPING:
         return AlreadyStopping(f"Session {sid} has a snapshot in progress")
     if session.step_kind is not None or session.state in _LIVE_STATES:
         return Busy(f"Session {sid} has a snapshot in progress")
-    if (
-        operation == "message"
-        and session.state == SessionState.STARTING
-        and (binding is None or binding.claimed_at is None)
-    ):
+    if _starting_unclaimed_message(session, binding, operation):
         return Busy(f"Session {sid} has not started yet")
     if session.state == SessionState.FAILED:
         return Failed(f"Session {sid} failed")

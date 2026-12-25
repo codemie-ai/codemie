@@ -83,6 +83,7 @@ def sandbox_workspace():
         patch("codemie.service.agent_workspace_service.refuse_panel_file_write_if_unsupported"),
     ):
         feature.codeminions_enabled.return_value = True
+        feature.codeminions_enabled_fresh.return_value = True
         sessions.return_value.list.return_value = [MagicMock(id="session-1")]
         yield
 
@@ -151,6 +152,7 @@ class TestUploadOverADeletedRowRevivesIt:
 
         with patch("codemie.service.agent_workspace_service.feature") as feature:
             feature.codeminions_enabled.return_value = False
+            feature.codeminions_enabled_fresh.return_value = False
             service.panel_upsert_text_file(WORKSPACE_ID, PATH, "again", _user())
 
         saved = service.repository.save_file.call_args.args[0]
@@ -167,6 +169,7 @@ class TestUploadOverADeletedRowRevivesIt:
 
         with patch("codemie.service.agent_workspace_service.feature") as feature:
             feature.codeminions_enabled.return_value = False
+            feature.codeminions_enabled_fresh.return_value = False
             service.panel_upsert_text_file(WORKSPACE_ID, PATH, "again", _user())
 
         saved = service.repository.save_file.call_args.args[0]
@@ -194,6 +197,7 @@ class TestAttachmentWithCodeMinionsOff:
             patch.object(service, "_queue_put_for_sandbox", return_value=local) as queue,
         ):
             feature.codeminions_enabled.return_value = False
+            feature.codeminions_enabled_fresh.return_value = False
             service.sync_uploaded_files(CONVERSATION_ID, ["encoded-url"], _user())
 
         assert upsert.call_args.kwargs["stage"] is False
@@ -224,6 +228,7 @@ class TestWorkspaceResponseWithCodeminionsOff:
             patch("codemie.service.agent_workspace_service.sandbox_takes_files", return_value=False),
         ):
             feature.codeminions_enabled.return_value = False
+            feature.codeminions_enabled_fresh.return_value = False
             sessions.return_value.list.return_value = [MagicMock()]
             workspace = SimpleNamespace(conversation_id=CONVERSATION_ID)
             with patch("codemie.service.agent_workspace_service.AgentWorkspaceResponse") as response:

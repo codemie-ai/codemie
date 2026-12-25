@@ -12,62 +12,82 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Admin endpoints of CodeMinions sessions under ``/v1/admin/codeminions`` (C135: read, stop and revoke only).
+"""Admin endpoints for CodeMinions access, sessions, bulk actions, and isolated events/approvals.
 
-Dependency order is the contract: the flag gate answers 404 before authentication runs, so unauthenticated calls with
-the flag off get 404 too; then authenticate, then the admin check (403). The router only validates, delegates to
-``CodeMinionsSessionService`` and maps its typed errors to HTTP; messages carry ids and reasons, never secrets.
-
-The host channel has no transport in this slice: ``service.codeminions.wiring`` supplies a logging-only one.
+Three routers live here:
+- ``access_router`` (``/v1/admin/codeminions``): auth-first multi-role ``GET /access``.
+- ``router`` (``/v1/admin/codeminions/sessions``): auth-first multi-role paged sessions, single stop/revoke,
+  and bulk preview/execute/status/retry.
+- ``events_approvals_router`` (``/v1/admin/codeminions/sessions``): structurally isolated flag-first,
+  global-admin-only ``/{session_id}/events`` and ``/{session_id}/approvals``.
 """
 
 from __future__ import annotations
 
-import asyncio
+from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, Query
 
-from codemie.configs.logger import logger
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.rest_api.models.codeminions import ApprovalState
-from codemie.rest_api.security.authentication import admin_access_only, authenticate
+from codemie.rest_api.models.codeminions_admin import (
+    AdminAccessResponse,
+    AdminOutcome,
+    AdminSessionActionRequest,
+    AdminSessionActionResponse,
+    AdminSessionItem,
+    AdminSessionListResponse,
+    BulkExecuteRequest,
+    BulkOperationListResponse,
+    BulkOperationResponse,
+    BulkPreviewRequest,
+    BulkPreviewResponse,
+    BulkRetryRequest,
+)
+from codemie.rest_api.routers.codeminions_admin_errors import map_codeminions_admin_http_error
+from codemie.rest_api.security.codeminions_admin_access import (
+    AdminAccessContext,
+    require_codeminions_admin_read,
+    require_codeminions_admin_write,
+    require_codeminions_fresh_global_admin,
+)
 from codemie.rest_api.security.codeminions_gate import require_codeminions_enabled
 from codemie.service.codeminions import wiring
 from codemie.service.codeminions.approvals import ApprovalService, ApprovalView
+from codemie.service.codeminions.channel.outbox import STOP_KIND
 from codemie.service.codeminions.runtime import CodeMinionsRuntime, codeminions_runtime
-from codemie.service.codeminions.sessions.messages import (
-    EventPage,
-    InvalidCursor,
-    MessageInvalid,
-    MessageTooBig,
-    SessionMessages,
-)
-from codemie.service.codeminions.sessions.refusals import RetentionOver
+from codemie.service.codeminions.sessions.admin_actions import AdminSessionActions
+from codemie.service.codeminions.sessions.admin_audit import emit_codeminions_admin_audit
+from codemie.service.codeminions.sessions.admin_queries import AdminQueryService
+from codemie.service.codeminions.sessions.errors import BulkOperationNotFound
+from codemie.service.codeminions.sessions.messages import EventPage, SessionMessages
 from codemie.service.codeminions.sessions.service import (
     CodeMinionsSessionError,
     CodeMinionsSessionService,
     CodeMinionsUnavailable,
-    InvalidStartSetup,
-    SessionConflict,
-    SessionNotFound,
-    SessionTooLarge,
-    SessionView,
-    SnapshotNotFound,
-    STOP_REASON_REVOKED,
+)
+from codemie.service.codeminions.sessions.user_kinds import ADMIN_STATUS_VALUES
+
+_VALID_STATUSES = frozenset(ADMIN_STATUS_VALUES)
+
+access_router = APIRouter(
+    tags=["CodeMinions"],
+    prefix="/v1/admin/codeminions",
 )
 
-REVOKE_STOP_TIMEOUT_S = 5
-
-router = APIRouter(
+events_approvals_router = APIRouter(
     tags=["CodeMinions"],
     prefix="/v1/admin/codeminions/sessions",
     dependencies=[
         Depends(require_codeminions_enabled),
-        Depends(authenticate),
-        Depends(admin_access_only),
+        Depends(require_codeminions_fresh_global_admin),
     ],
+)
+
+router = APIRouter(
+    tags=["CodeMinions"],
+    prefix="/v1/admin/codeminions/sessions",
 )
 
 
@@ -76,9 +96,6 @@ def session_service(
 ) -> CodeMinionsSessionService:
     """Overridable in tests through ``app.dependency_overrides``."""
     return wiring.session_service(runtime)
-
-
-SessionServiceDep = Annotated[CodeMinionsSessionService, Depends(session_service)]
 
 
 def approval_service(
@@ -103,108 +120,292 @@ def session_messages(
 SessionMessagesDep = Annotated[SessionMessages, Depends(session_messages)]
 
 
-class StopRequest(BaseModel):
-    """Optional audit note of an admin stop or revoke; written to the log line only."""
+def admin_queries_service(
+    runtime: Annotated[CodeMinionsRuntime | None, Depends(codeminions_runtime)],
+) -> AdminQueryService:
+    """Overridable in tests through ``app.dependency_overrides``."""
+    return wiring.admin_queries(runtime)
 
-    reason: str | None = Field(default=None, max_length=500)
+
+AdminQueriesDep = Annotated[AdminQueryService, Depends(admin_queries_service)]
 
 
-_STATUS_BY_ERROR: tuple[tuple[type[CodeMinionsSessionError], int], ...] = (
-    (SessionNotFound, 404),
-    (SnapshotNotFound, 404),
-    (SessionConflict, 409),
-    (RetentionOver, 410),
-    (SessionTooLarge, 422),
-    (InvalidStartSetup, 422),
-    (MessageTooBig, 413),
-    (MessageInvalid, 422),
-    (InvalidCursor, 422),
-)
-_DEFAULT_MESSAGES = {
-    410: "Session can no longer be continued",
-    404: "Session not found",
-    409: "Session state conflict",
-    422: "Request is too large or invalid",
-}
+def admin_actions_service(
+    runtime: Annotated[CodeMinionsRuntime | None, Depends(codeminions_runtime)],
+) -> AdminSessionActions:
+    """Overridable in tests through ``app.dependency_overrides``."""
+    return wiring.admin_actions(runtime)
+
+
+AdminActionsDep = Annotated[AdminSessionActions, Depends(admin_actions_service)]
+
+AdminReadDep = Annotated[AdminAccessContext, Depends(require_codeminions_admin_read)]
+AdminWriteDep = Annotated[AdminAccessContext, Depends(require_codeminions_admin_write)]
 
 
 def _http_error(exc: CodeMinionsSessionError) -> ExtendedHTTPException:
-    if isinstance(exc, CodeMinionsUnavailable):
-        return ExtendedHTTPException(code=503, message=f"CodeMinions is unavailable: {exc.detail}")
-    for error_type, code in _STATUS_BY_ERROR:
-        if isinstance(exc, error_type):
-            return ExtendedHTTPException(code=code, message=str(exc) or _DEFAULT_MESSAGES.get(code, "Request refused"))
-    return ExtendedHTTPException(code=500, message="CodeMinions request failed")
+    return map_codeminions_admin_http_error(exc)
+
+
+def _validate_statuses(statuses: list[str] | None) -> None:
+    if not statuses:
+        return
+    invalid = [s for s in statuses if s not in _VALID_STATUSES]
+    if invalid:
+        raise ExtendedHTTPException(
+            code=422,
+            message="Invalid status filter",
+            details={"code": "invalid_status"},
+        )
+
+
+# ---------------------------------------------------------------------------
+# Access route
+# ---------------------------------------------------------------------------
+
+
+@access_router.get("/access")
+def get_access(access: AdminReadDep, queries: AdminQueriesDep) -> AdminAccessResponse:
+    return queries.get_access(access)
+
+
+# ---------------------------------------------------------------------------
+# Auth-first sessions and bulk routes (/bulk/* declared before /{session_id})
+# ---------------------------------------------------------------------------
 
 
 @router.get("")
-def list_sessions(service: SessionServiceDep) -> list[SessionView]:
+def list_sessions(  # noqa: PLR0913
+    access: AdminReadDep,
+    queries: AdminQueriesDep,
+    page: Annotated[int, Query(ge=0)] = 0,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 20,
+    project: str | None = None,
+    unassigned: bool | None = None,
+    initiator: str | None = None,
+    codeminion: str | None = None,
+    status: Annotated[list[str] | None, Query()] = None,
+    revoked: bool | None = None,
+    started_from: datetime | None = None,
+    started_to: datetime | None = None,
+    session_id: str | None = None,
+) -> AdminSessionListResponse:
+    _validate_statuses(status)
+    return queries.list_sessions(
+        access,
+        page=page,
+        per_page=per_page,
+        project=project,
+        unassigned=unassigned,
+        initiator=initiator,
+        codeminion=codeminion,
+        statuses=status,
+        revoked=revoked,
+        started_from=started_from,
+        started_to=started_to,
+        session_id=session_id,
+    )
+
+
+@router.get("/bulk")
+async def list_bulk_operations(
+    access: AdminWriteDep,
+    actions: AdminActionsDep,
+    active: bool = True,
+) -> BulkOperationListResponse:
     try:
-        return service.list()
+        return await actions.list_bulk_operations(access, active_only=active)
+    except CodeMinionsSessionError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/bulk/preview")
+async def preview_bulk(
+    access: AdminWriteDep,
+    actions: AdminActionsDep,
+    body: BulkPreviewRequest,
+) -> BulkPreviewResponse:
+    if body.scope == "selected" and not body.session_ids:
+        raise ExtendedHTTPException(
+            code=422,
+            message="session_ids is required when scope is 'selected'",
+            details={"code": "invalid_bulk_request"},
+        )
+    if body.scope != "filtered" and body.excluded_session_ids:
+        raise ExtendedHTTPException(
+            code=422,
+            message="excluded_session_ids is only supported when scope is 'filtered'",
+            details={"code": "invalid_bulk_request"},
+        )
+    if body.filters is not None:
+        _validate_statuses(body.filters.statuses)
+    try:
+        return await actions.preview_bulk(
+            access,
+            action=body.action,
+            scope=body.scope,
+            session_ids=body.session_ids,
+            excluded_session_ids=body.excluded_session_ids,
+            filters=body.filters,
+        )
+    except CodeMinionsSessionError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/bulk/execute")
+async def execute_bulk(
+    access: AdminWriteDep,
+    actions: AdminActionsDep,
+    body: BulkExecuteRequest,
+    page: Annotated[int, Query(ge=0)] = 0,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> BulkOperationResponse:
+    try:
+        return await actions.execute_bulk(
+            access,
+            operation_id=body.operation_id,
+            reason=body.reason,
+            page=page,
+            per_page=per_page,
+        )
+    except CodeMinionsSessionError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.get("/bulk/{operation_id}")
+async def get_bulk_status(
+    operation_id: str,
+    access: AdminWriteDep,
+    actions: AdminActionsDep,
+    page: Annotated[int, Query(ge=0)] = 0,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 100,
+    outcome: AdminOutcome | None = None,
+) -> BulkOperationResponse:
+    try:
+        return await actions.get_bulk_status(
+            access,
+            operation_id=operation_id,
+            page=page,
+            per_page=per_page,
+            outcome=outcome,
+        )
+    except BulkOperationNotFound as exc:
+        emit_codeminions_admin_audit(
+            actor_user_id=access.user_id,
+            actor_email=access.actor_email,
+            actor_display_name=access.actor_display_name,
+            action="bulk.status",
+            target_type="bulk_operation",
+            target_id=operation_id,
+            outcome="denied",
+            reason="not_accessible",
+        )
+        raise _http_error(exc) from exc
+    except CodeMinionsSessionError as exc:
+        raise _http_error(exc) from exc
+
+
+@router.post("/bulk/{operation_id}/retry")
+async def retry_bulk(
+    operation_id: str,
+    access: AdminWriteDep,
+    actions: AdminActionsDep,
+    body: BulkRetryRequest | None = None,
+    page: Annotated[int, Query(ge=0)] = 0,
+    per_page: Annotated[int, Query(ge=1, le=100)] = 100,
+) -> BulkOperationResponse:
+    try:
+        return await actions.retry_bulk(
+            access,
+            operation_id=operation_id,
+            reason=body.reason if body else None,
+            page=page,
+            per_page=per_page,
+        )
     except CodeMinionsSessionError as exc:
         raise _http_error(exc) from exc
 
 
 @router.get("/{session_id}")
-def get_session(session_id: str, service: SessionServiceDep) -> SessionView:
-    try:
-        return service.get(session_id)
-    except CodeMinionsSessionError as exc:
-        raise _http_error(exc) from exc
+def get_session(
+    session_id: str,
+    access: AdminReadDep,
+    queries: AdminQueriesDep,
+) -> AdminSessionItem:
+    item = queries.get_session(access, session_id)
+    if item is None:
+        emit_codeminions_admin_audit(
+            actor_user_id=access.user_id,
+            actor_email=access.actor_email,
+            actor_display_name=access.actor_display_name,
+            action="session.get",
+            target_type="session",
+            target_id=session_id,
+            outcome="denied",
+            reason="not_accessible",
+        )
+        raise ExtendedHTTPException(code=404, message="Session not found", details={"code": "not_found"})
+    return item
 
 
 @router.post("/{session_id}/stop")
 async def stop_session(
     session_id: str,
-    request: Request,
-    service: SessionServiceDep,
-    body: StopRequest | None = None,
-) -> SessionView:
+    access: AdminWriteDep,
+    actions: AdminActionsDep,
+    body: AdminSessionActionRequest | None = None,
+) -> AdminSessionActionResponse:
     reason = body.reason if body else None
     try:
-        view = await service.stop(session_id)
+        return await actions.stop(access, session_id, reason=reason)
+    except CodeMinionsUnavailable as exc:
+        emit_codeminions_admin_audit(
+            actor_user_id=access.user_id,
+            actor_email=access.actor_email,
+            actor_display_name=access.actor_display_name,
+            action=STOP_KIND,
+            target_type="session",
+            target_id=session_id,
+            outcome="failed",
+            reason="provider_unavailable",
+        )
+        raise _http_error(exc) from exc
     except CodeMinionsSessionError as exc:
         raise _http_error(exc) from exc
-    logger.info(f"CodeMinions admin stop: session={session_id} admin={request.state.user.id} reason={reason!r}")
-    return view
 
 
 @router.post("/{session_id}/revoke")
 async def revoke_session(
     session_id: str,
-    request: Request,
-    service: SessionServiceDep,
-    body: StopRequest | None = None,
-) -> SessionView:
+    access: AdminWriteDep,
+    actions: AdminActionsDep,
+    body: AdminSessionActionRequest | None = None,
+) -> AdminSessionActionResponse:
     reason = body.reason if body else None
     try:
-        await service.revoke(session_id)
-    except CodeMinionsSessionError as exc:
-        raise _http_error(exc) from exc
-    logger.info(f"CodeMinions admin revoke: session={session_id} admin={request.state.user.id} reason={reason!r}")
-    await _stop_revoked_inline(service, session_id)
-    try:
-        return service.get(session_id)
-    except CodeMinionsSessionError as exc:
-        raise _http_error(exc) from exc
-
-
-async def _stop_revoked_inline(service: CodeMinionsSessionService, session_id: str) -> None:
-    """Best effort, bounded stop of a just-revoked session; the reconcile sweep retries whatever fails here."""
-    try:
-        async with asyncio.timeout(REVOKE_STOP_TIMEOUT_S):
-            await service.stop(session_id, stop_reason=STOP_REASON_REVOKED)
-    except TimeoutError:
-        logger.warning(f"CodeMinions revoke inline stop timed out: session={session_id}; reconcile will retry")
-    # the revoke is already durable, so the route must not fail here
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            f"CodeMinions revoke inline stop failed: session={session_id} error={type(exc).__name__}; "
-            "reconcile will retry"
+        return await actions.revoke(access, session_id, reason=reason)
+    except CodeMinionsUnavailable as exc:
+        emit_codeminions_admin_audit(
+            actor_user_id=access.user_id,
+            actor_email=access.actor_email,
+            actor_display_name=access.actor_display_name,
+            action="session.revoke",
+            target_type="session",
+            target_id=session_id,
+            outcome="failed",
+            reason="provider_unavailable",
         )
+        raise _http_error(exc) from exc
+    except CodeMinionsSessionError as exc:
+        raise _http_error(exc) from exc
 
 
-@router.get("/{session_id}/events")
+# ---------------------------------------------------------------------------
+# Structurally isolated flag-first, global-admin-only events & approvals
+# ---------------------------------------------------------------------------
+
+
+@events_approvals_router.get("/{session_id}/events")
 def list_events(
     session_id: str,
     service: SessionMessagesDep,
@@ -217,7 +418,7 @@ def list_events(
         raise _http_error(exc) from exc
 
 
-@router.get("/{session_id}/approvals")
+@events_approvals_router.get("/{session_id}/approvals")
 def list_approvals(
     session_id: str,
     service: ApprovalServiceDep,

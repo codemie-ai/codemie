@@ -2044,3 +2044,43 @@ def test_releasing_a_first_task_marks_the_configuration_and_replaces_the_task_wi
     assert after.configuration["files_released"] is True
     assert (after.task, after.version) == ("task with files", before.version)
     assert not repo.release_first_task("no-such-session")
+
+
+def test_request_stop_explicit_replaces_limit_reason_and_limit_never_overwrites_explicit(repo, engine):
+    from codemie.service.codeminions.sessions.snapshots import SnapshotEngine
+    from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON
+
+    session = _in_work(repo, engine)
+    t1 = utcnow() - timedelta(minutes=5)
+    t2 = utcnow() - timedelta(minutes=1)
+    t3 = utcnow()
+
+    # (a) Record LIMIT_REASON; default replace_limit=False preserves the EPMCDME-19131 first-reason-holds contract.
+    assert repo.request_stop(session.id, LIMIT_REASON, at=t1) is True
+    with_limit = repo.get(session.id)
+    assert with_limit.stop_requested_reason == LIMIT_REASON
+    assert with_limit.stop_requested_at == t1
+    assert SnapshotEngine._has_pending_stop_or_revoke(with_limit) is False
+
+    assert repo.request_stop(session.id, "admin", at=t2) is False
+    still_limit = repo.get(session.id)
+    assert still_limit.stop_requested_reason == LIMIT_REASON
+    assert still_limit.stop_requested_at == t1
+
+    # (b) Explicit replace_limit=True atomically replaces LIMIT_REASON while preserving the initial clock.
+    assert repo.request_stop(session.id, "admin", at=t2, replace_limit=True) is True
+    with_admin = repo.get(session.id)
+    assert with_admin.stop_requested_reason == "admin"
+    assert with_admin.stop_requested_at == t1
+    assert SnapshotEngine._has_pending_stop_or_revoke(with_admin) is True
+
+    # (c) Quota warning (LIMIT_REASON) must never overwrite an explicit stop, even with replace_limit=True.
+    assert repo.request_stop(session.id, LIMIT_REASON, at=t3) is False
+    assert repo.request_stop(session.id, LIMIT_REASON, at=t3, replace_limit=True) is False
+    still_admin = repo.get(session.id)
+    assert still_admin.stop_requested_reason == "admin"
+    assert still_admin.stop_requested_at == t1
+
+    # First explicit stop reason continues to hold against another explicit stop.
+    assert repo.request_stop(session.id, "user", at=t3, replace_limit=True) is False
+    assert repo.get(session.id).stop_requested_reason == "admin"

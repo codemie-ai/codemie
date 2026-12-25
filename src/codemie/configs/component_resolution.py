@@ -15,8 +15,9 @@
 """The single component resolution shared by the backend and ``GET /v1/config``.
 
 Precedence is per field: a runtime-computed component wins outright, then the override for
-each field it carries, then YAML. The snapshot is read synchronously with no I/O; only the
-asynchronous side writes it.
+each field it carries, then YAML. The snapshot is read synchronously with no I/O; writers
+(the async cache refresh and the locked sync fallback) replace ``_snapshot`` atomically by
+swapping the whole dict reference rather than mutating it in place.
 """
 
 from __future__ import annotations
@@ -52,9 +53,9 @@ class Component(BaseModel):
 
 
 def publish_snapshot(overrides: Overrides) -> None:
-    """Replace the override snapshot. Called only from the asynchronous side."""
+    """Atomically replace the override snapshot reference (never mutate ``_snapshot`` in place)."""
     global _snapshot
-    _snapshot = overrides
+    _snapshot = dict(overrides)
 
 
 def current_snapshot() -> Overrides:

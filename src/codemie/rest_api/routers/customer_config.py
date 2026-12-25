@@ -21,6 +21,7 @@ from fastapi.encoders import jsonable_encoder
 
 from codemie.clients.postgres import get_async_session
 from codemie.configs.customer_config import Component
+from codemie.configs.public_hosts import CODEMINIONS_COMPONENT_ID
 from codemie.rest_api.models.application import Application
 from codemie.rest_api.models.customer_config import (
     SettingDeclarationResponse,
@@ -31,6 +32,7 @@ from codemie.rest_api.security.authentication import (
     authenticate,
     require_customer_config_write,
 )
+from codemie.rest_api.security.codeminions_admin_access import assert_codeminions_fresh_global_admin
 from codemie.rest_api.security.user import User
 from codemie.service.customer_config_service import (
     list_settings,
@@ -152,6 +154,8 @@ async def update_setting(
     current_user: User = Depends(authenticate),
 ):
     """Override one declared setting. A payload failing its declaration stores nothing."""
+    if component_id == CODEMINIONS_COMPONENT_ID:
+        await assert_codeminions_fresh_global_admin(current_user, action="customer_config.update.codeminions")
     settings = await save_setting(component_id, request.settings, current_user)
     await _handle_threshold_hook(component_id, MarketplaceModerationEvent.THRESHOLD_UPDATED, current_user, settings)
     return SettingUpdateResponse(component_id=component_id, settings=settings)
@@ -164,6 +168,8 @@ async def update_setting(
 )
 async def delete_setting(component_id: str, current_user: User = Depends(authenticate)):
     """Drop the override so the value comes from the deployment default again."""
+    if component_id == CODEMINIONS_COMPONENT_ID:
+        await assert_codeminions_fresh_global_admin(current_user, action="customer_config.delete.codeminions")
     # CR-004: capture the current override before reset so the audit event carries
     # the values that were removed rather than recording null payload.
     previous_settings: dict | None = None

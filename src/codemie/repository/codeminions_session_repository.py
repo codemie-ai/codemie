@@ -42,6 +42,7 @@ import hashlib
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 from sqlalchemy import Engine, and_, case, column, exists, func, not_, or_, table, text, update
@@ -709,11 +710,22 @@ class CodeMinionsSessionRepository:
             return list(db.exec(statement).all())
 
     def live_revoked(self) -> list[CodeMinionsSession]:
-        """Revoked sessions that are neither stopped nor failed, oldest first: the ones the reconciler's revoked step
-        still has to end."""
+        """Revoked sessions that still need stopping or actor cleanup: neither stopped nor failed, or stopped with an
+        open binding left behind, oldest first."""
+        has_open = exists().where(
+            _B.session_id == _S.id,
+            _B.kind == BINDING_KIND_SESSION,
+            _B.ended_at.is_(None),
+        )
         statement = (
             select(_S)
-            .where(_S.revoked.is_(True), _S.state.not_in((SessionState.STOPPED, SessionState.FAILED)))
+            .where(
+                _S.revoked.is_(True),
+                or_(
+                    _S.state.not_in((SessionState.STOPPED, SessionState.FAILED)),
+                    and_(_S.state == SessionState.STOPPED, has_open),
+                ),
+            )
             .order_by(_S.created_at, _S.id)
         )
         with get_session(self._engine) as db:
@@ -815,6 +827,34 @@ class CodeMinionsSessionRepository:
         """The session's current binding: its newest binding of kind ``session`` that is not ended."""
         with get_session(self._engine) as db:
             return db.exec(select(_B).where(_B.id == current_binding_id(session_id))).first()
+
+    def open_session_binding_ids(self, session_ids: Sequence[str], *, db: Session | None = None) -> set[str]:
+        """Session IDs from ``session_ids`` that currently hold an open ``session`` binding."""
+        if not session_ids:
+            return set()
+        chunk_size = 500
+        open_ids: set[str] = set()
+
+        def _query(active_db: Session) -> None:
+            for start in range(0, len(session_ids), chunk_size):
+                chunk = list(session_ids[start : start + chunk_size])
+                rows = active_db.exec(
+                    select(_B.session_id)
+                    .where(
+                        _B.session_id.in_(chunk),
+                        _B.kind == BINDING_KIND_SESSION,
+                        _B.ended_at.is_(None),
+                    )
+                    .distinct()
+                ).all()
+                open_ids.update(rows)
+
+        if db is not None:
+            _query(db)
+        else:
+            with get_session(self._engine) as owned_db:
+                _query(owned_db)
+        return open_ids
 
     def get_snapshot(self, snapshot_id: str) -> CodeMinionsSessionSnapshot | None:
         with get_session(self._engine) as db:
@@ -928,6 +968,26 @@ class CodeMinionsSessionRepository:
         unmarked = (SessionState.STARTING, *_UNMARKED_DEADLINE_STATES)
         without_hello = and_(_work_without_step(), _unclaimed_open_binding(created_before=start_before))
         statement = select(_S.id).where(or_(_S.step_kind.is_not(None), _S.state.in_(unmarked), without_hello))
+        with get_session(self._engine) as db:
+            return list(db.exec(statement).all())
+
+    def disabled_settle_candidate_ids(self) -> list[str]:
+        """Ids of sessions eligible for settle while the feature is disabled:
+        ``stopping`` rows, stop-requested ``suspending``/``resuming`` rows, and revoked ``resuming``/``starting`` rows.
+        Unaffected sessions are left untouched."""
+        statement = select(_S.id).where(
+            or_(
+                _S.state == SessionState.STOPPING,
+                and_(
+                    _S.stop_requested_reason.is_not(None),
+                    _S.state.in_((SessionState.SUSPENDING, SessionState.RESUMING)),
+                ),
+                and_(
+                    _S.revoked.is_(True),
+                    _S.state.in_((SessionState.RESUMING, SessionState.STARTING)),
+                ),
+            )
+        )
         with get_session(self._engine) as db:
             return list(db.exec(statement).all())
 
@@ -1520,6 +1580,38 @@ class CodeMinionsSessionRepository:
             db.commit()
             return won
 
+    def revoke_many(self, session_ids: Sequence[str], *, now: datetime | None = None) -> int:
+        """Batch-set ``revoked=True`` and ``revoked_at`` on unrevoked sessions in ``session_ids``.
+
+        Records status transitions and feed-wake touches in the same transaction per chunk.
+        Returns the number of sessions newly marked revoked.
+        """
+        if not session_ids:
+            return 0
+        ts = now if now is not None else datetime.now(UTC)
+        chunk_size = 500
+        total = 0
+        for start in range(0, len(session_ids), chunk_size):
+            chunk = list(session_ids[start : start + chunk_size])
+            with get_session(self._engine) as db:
+                unrevoked = list(db.exec(select(_S.id, _S.state).where(_S.id.in_(chunk), _S.revoked.is_(False))).all())
+                if not unrevoked:
+                    continue
+                unrevoked_ids = [sid for sid, _ in unrevoked]
+                db.exec(
+                    update(_S)
+                    .where(_S.id.in_(unrevoked_ids), _S.revoked.is_(False))
+                    .values(revoked=True, revoked_at=ts)
+                    .execution_options(synchronize_session=False)
+                )
+                for sid, old_state in unrevoked:
+                    if self._recorder is not None:
+                        self._recorder(db, sid, old_state, SessionState.STOPPED, {"revoked": True})
+                    _touched(db, sid)
+                db.commit()
+                total += len(unrevoked_ids)
+        return total
+
     @staticmethod
     def _stamp_stop(db, session_id: str, now: datetime) -> None:
         """Inside the write that moved the session into ``stopped``: the one chooser of the continue source (AC7).
@@ -1836,13 +1928,25 @@ class CodeMinionsSessionRepository:
             return _won(result)
 
     def request_stop(
-        self, session_id: str, stop_reason: str, at: datetime | None = None, *, limit_scope: str | None = None
+        self,
+        session_id: str,
+        stop_reason: str,
+        at: datetime | None = None,
+        *,
+        limit_scope: str | None = None,
+        replace_limit: bool = False,
     ) -> bool:
         """Record a stop intent: ``stop_requested_reason = stop_reason`` iff the session is in ``STOP_INTENT_STATES``
-        and has none yet (the first reason holds). ``stop_requested_at`` is written with it: an existing value stays
-        (set once), else ``at`` (default now, ``utcnow()``). Does not bump ``version`` (like ``revoke``: a concurrent
-        step's guarded write must not lose to it) and changes no state; marks the session's wake key so a feed shows it.
-        True when written."""
+        and has none yet (the first reason holds; when ``replace_limit=True`` and ``stop_reason != LIMIT_REASON``, an
+        existing ``LIMIT_REASON`` quota intent is atomically replaced). ``stop_requested_at`` is written with it: an
+        existing value stays, else ``at`` (default now, ``utcnow()``), so the clock is set once. Does not bump
+        ``version`` (like ``revoke``: a concurrent step's guarded write must not lose to it) and changes no state;
+        marks the session's wake key so a feed shows it. True when written."""
+        ts = at or utcnow()
+        if replace_limit and stop_reason != LIMIT_REASON:
+            reason_guard: Any = or_(_S.stop_requested_reason.is_(None), _S.stop_requested_reason == LIMIT_REASON)
+        else:
+            reason_guard = _S.stop_requested_reason.is_(None)
         with get_session(self._engine) as db:
             won = _won(
                 db.exec(
@@ -1850,11 +1954,11 @@ class CodeMinionsSessionRepository:
                     .where(
                         _S.id == session_id,
                         _S.state.in_(STOP_INTENT_STATES),
-                        _S.stop_requested_reason.is_(None),
+                        reason_guard,
                     )
                     .values(
                         stop_requested_reason=stop_reason,
-                        stop_requested_at=func.coalesce(_S.stop_requested_at, at or utcnow()),
+                        stop_requested_at=func.coalesce(_S.stop_requested_at, ts),
                         limit_scope=limit_scope,
                     )
                     .execution_options(synchronize_session=False)

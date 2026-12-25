@@ -725,6 +725,137 @@
         "title": "ActivityEventTypeInfo",
         "type": "object"
       },
+      "AdminAccessCodeminion": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "AdminAccessCodeminion",
+        "type": "object"
+      },
+      "AdminAccessProject": {
+        "properties": {
+          "can_write": {
+            "title": "Can Write",
+            "type": "boolean"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "can_write"
+        ],
+        "title": "AdminAccessProject",
+        "type": "object"
+      },
+      "AdminAccessResponse": {
+        "properties": {
+          "can_bulk_all": {
+            "title": "Can Bulk All",
+            "type": "boolean"
+          },
+          "can_manage_unassigned": {
+            "title": "Can Manage Unassigned",
+            "type": "boolean"
+          },
+          "can_read": {
+            "title": "Can Read",
+            "type": "boolean"
+          },
+          "can_view_unassigned": {
+            "title": "Can View Unassigned",
+            "type": "boolean"
+          },
+          "can_write": {
+            "title": "Can Write",
+            "type": "boolean"
+          },
+          "codeminions": {
+            "items": {
+              "$ref": "#/components/schemas/AdminAccessCodeminion"
+            },
+            "title": "Codeminions",
+            "type": "array"
+          },
+          "feature_enabled": {
+            "title": "Feature Enabled",
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/AdminAccessProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "read_scope": {
+            "enum": [
+              "global",
+              "project"
+            ],
+            "title": "Read Scope",
+            "type": "string"
+          },
+          "show_nav_entry": {
+            "title": "Show Nav Entry",
+            "type": "boolean"
+          },
+          "write_scope": {
+            "enum": [
+              "global",
+              "project",
+              "none"
+            ],
+            "title": "Write Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "feature_enabled",
+          "show_nav_entry",
+          "read_scope",
+          "write_scope",
+          "can_read",
+          "can_write",
+          "can_bulk_all",
+          "can_view_unassigned",
+          "can_manage_unassigned",
+          "projects",
+          "codeminions"
+        ],
+        "title": "AdminAccessResponse",
+        "type": "object"
+      },
       "AdminGlobalDefaultRequest": {
         "properties": {
           "base_name": {
@@ -866,6 +997,603 @@
           "updated_at"
         ],
         "title": "AdminProjectEnablement",
+        "type": "object"
+      },
+      "AdminSessionActionRequest": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "AdminSessionActionRequest",
+        "type": "object"
+      },
+      "AdminSessionActionResponse": {
+        "properties": {
+          "action": {
+            "enum": [
+              "stop",
+              "revoke"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "completed",
+              "pending",
+              "skipped",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdminSessionItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "shutdown_confirmed": {
+            "title": "Shutdown Confirmed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "outcome",
+          "shutdown_confirmed",
+          "retryable"
+        ],
+        "title": "AdminSessionActionResponse",
+        "type": "object"
+      },
+      "AdminSessionFilters": {
+        "properties": {
+          "codeminion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codeminion"
+          },
+          "initiator": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initiator"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "revoked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "started_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started From"
+          },
+          "started_to": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started To"
+          },
+          "statuses": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statuses"
+          },
+          "unassigned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unassigned"
+          }
+        },
+        "title": "AdminSessionFilters",
+        "type": "object"
+      },
+      "AdminSessionItem": {
+        "properties": {
+          "assistant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assistant Id"
+          },
+          "can_revoke": {
+            "title": "Can Revoke",
+            "type": "boolean"
+          },
+          "can_stop": {
+            "title": "Can Stop",
+            "type": "boolean"
+          },
+          "codeminion_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codeminion Name"
+          },
+          "continue_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Continue Until"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "initiator_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initiator Email"
+          },
+          "initiator_id": {
+            "title": "Initiator Id",
+            "type": "string"
+          },
+          "initiator_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initiator Name"
+          },
+          "latest_snapshot_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Snapshot Reason"
+          },
+          "latest_snapshot_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Snapshot State"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Name"
+          },
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "shutdown_confirmed": {
+            "title": "Shutdown Confirmed",
+            "type": "boolean"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "initiator_id",
+          "status",
+          "state",
+          "revoked",
+          "shutdown_confirmed",
+          "created_at",
+          "updated_at",
+          "can_stop",
+          "can_revoke"
+        ],
+        "title": "AdminSessionItem",
+        "type": "object"
+      },
+      "AdminSessionListResponse": {
+        "properties": {
+          "feature_enabled": {
+            "title": "Feature Enabled",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminSessionItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "default": 20,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "total_pages": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Pages",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "feature_enabled"
+        ],
+        "title": "AdminSessionListResponse",
+        "type": "object"
+      },
+      "AdminSnapshotItem": {
+        "properties": {
+          "assistant_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Assistant Id"
+          },
+          "can_delete": {
+            "title": "Can Delete",
+            "type": "boolean"
+          },
+          "codeminion_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codeminion Name"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "initiator_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initiator Email"
+          },
+          "initiator_id": {
+            "title": "Initiator Id",
+            "type": "string"
+          },
+          "initiator_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initiator Name"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Name"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "tag_name": {
+            "title": "Tag Name",
+            "type": "string"
+          },
+          "taken_at": {
+            "format": "date-time",
+            "title": "Taken At",
+            "type": "string"
+          },
+          "template_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Template Name"
+          },
+          "uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Uid"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "initiator_id",
+          "taken_at",
+          "reason",
+          "state",
+          "tag_name",
+          "can_delete"
+        ],
+        "title": "AdminSnapshotItem",
+        "type": "object"
+      },
+      "AdminSnapshotListResponse": {
+        "properties": {
+          "feature_enabled": {
+            "title": "Feature Enabled",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AdminSnapshotItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "page": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "default": 20,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "total_pages": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Pages",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total",
+          "feature_enabled"
+        ],
+        "title": "AdminSnapshotListResponse",
         "type": "object"
       },
       "AdminUserListItem": {
@@ -5943,6 +6671,57 @@
         "title": "BulkAssignmentUserItem",
         "type": "object"
       },
+      "BulkCounts": {
+        "properties": {
+          "completed": {
+            "default": 0,
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "default": 0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "pending": {
+            "default": 0,
+            "title": "Pending",
+            "type": "integer"
+          },
+          "skipped": {
+            "default": 0,
+            "title": "Skipped",
+            "type": "integer"
+          }
+        },
+        "title": "BulkCounts",
+        "type": "object"
+      },
+      "BulkExecuteRequest": {
+        "properties": {
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "operation_id"
+        ],
+        "title": "BulkExecuteRequest",
+        "type": "object"
+      },
       "BulkMemberOverrideClearItem": {
         "properties": {
           "budget_id": {
@@ -6110,6 +6889,346 @@
           "status"
         ],
         "title": "BulkMemberOverrideResult",
+        "type": "object"
+      },
+      "BulkOperationListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BulkOperationSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "BulkOperationListResponse",
+        "type": "object"
+      },
+      "BulkOperationResponse": {
+        "properties": {
+          "action": {
+            "enum": [
+              "stop",
+              "revoke"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/BulkCounts"
+          },
+          "feature_enabled": {
+            "title": "Feature Enabled",
+            "type": "boolean"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "page": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "per_page": {
+            "default": 100,
+            "maximum": 100.0,
+            "minimum": 1.0,
+            "title": "Per Page",
+            "type": "integer"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/BulkResultItem"
+            },
+            "title": "Results",
+            "type": "array"
+          },
+          "scope": {
+            "enum": [
+              "selected",
+              "filtered",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "total_pages": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Total Pages",
+            "type": "integer"
+          },
+          "total_results": {
+            "title": "Total Results",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation_id",
+          "action",
+          "scope",
+          "feature_enabled",
+          "counts",
+          "results",
+          "total_results"
+        ],
+        "title": "BulkOperationResponse",
+        "type": "object"
+      },
+      "BulkOperationSummary": {
+        "properties": {
+          "action": {
+            "enum": [
+              "stop",
+              "revoke"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/BulkCounts"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "executed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Executed At"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "selected",
+              "filtered",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "action",
+          "scope",
+          "status",
+          "created_at",
+          "counts"
+        ],
+        "title": "BulkOperationSummary",
+        "type": "object"
+      },
+      "BulkPreviewRequest": {
+        "properties": {
+          "action": {
+            "enum": [
+              "stop",
+              "revoke"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "excluded_session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Excluded Session Ids",
+            "type": "array"
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AdminSessionFilters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "enum": [
+              "selected",
+              "filtered",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "session_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Ids"
+          }
+        },
+        "required": [
+          "action",
+          "scope"
+        ],
+        "title": "BulkPreviewRequest",
+        "type": "object"
+      },
+      "BulkPreviewResponse": {
+        "properties": {
+          "action": {
+            "enum": [
+              "stop",
+              "revoke"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "eligible_count": {
+            "title": "Eligible Count",
+            "type": "integer"
+          },
+          "feature_enabled": {
+            "title": "Feature Enabled",
+            "type": "boolean"
+          },
+          "ineligible_count": {
+            "title": "Ineligible Count",
+            "type": "integer"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "scope": {
+            "enum": [
+              "selected",
+              "filtered",
+              "all"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "action",
+          "scope",
+          "feature_enabled",
+          "eligible_count",
+          "ineligible_count"
+        ],
+        "title": "BulkPreviewResponse",
+        "type": "object"
+      },
+      "BulkResultItem": {
+        "properties": {
+          "outcome": {
+            "enum": [
+              "completed",
+              "pending",
+              "skipped",
+              "failed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "revoked": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "shutdown_confirmed": {
+            "title": "Shutdown Confirmed",
+            "type": "boolean"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "session_id",
+          "outcome",
+          "shutdown_confirmed",
+          "retryable"
+        ],
+        "title": "BulkResultItem",
+        "type": "object"
+      },
+      "BulkRetryRequest": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "BulkRetryRequest",
         "type": "object"
       },
       "BulkSetDefaultRequest": {
@@ -30591,194 +31710,6 @@
         "title": "SecurityScheme",
         "type": "object"
       },
-      "SessionView": {
-        "description": "A session as get and list return it, with its latest snapshot's reason and state.",
-        "properties": {
-          "actor_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Actor Name"
-          },
-          "configuration": {
-            "additionalProperties": true,
-            "title": "Configuration",
-            "type": "object"
-          },
-          "configuration_version": {
-            "title": "Configuration Version",
-            "type": "integer"
-          },
-          "continue_until": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Continue Until"
-          },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "latest_snapshot_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Latest Snapshot Reason"
-          },
-          "latest_snapshot_state": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Latest Snapshot State"
-          },
-          "phase": {
-            "title": "Phase",
-            "type": "string"
-          },
-          "project": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Project"
-          },
-          "revoked": {
-            "title": "Revoked",
-            "type": "boolean"
-          },
-          "revoked_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Revoked At"
-          },
-          "setting_ids": {
-            "additionalProperties": true,
-            "title": "Setting Ids",
-            "type": "object"
-          },
-          "snapshot_step": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Snapshot Step"
-          },
-          "state": {
-            "title": "State",
-            "type": "string"
-          },
-          "stop_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Stop Reason"
-          },
-          "task": {
-            "title": "Task",
-            "type": "string"
-          },
-          "template": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Template"
-          },
-          "tool_call_policy": {
-            "title": "Tool Call Policy",
-            "type": "string"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
-          },
-          "user_id": {
-            "title": "User Id",
-            "type": "string"
-          },
-          "version": {
-            "title": "Version",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "user_id",
-          "task",
-          "configuration",
-          "configuration_version",
-          "template",
-          "state",
-          "phase",
-          "version",
-          "created_at",
-          "updated_at",
-          "stop_reason",
-          "snapshot_step",
-          "continue_until",
-          "actor_name",
-          "latest_snapshot_reason",
-          "latest_snapshot_state",
-          "revoked",
-          "revoked_at",
-          "project",
-          "setting_ids",
-          "tool_call_policy"
-        ],
-        "title": "SessionView",
-        "type": "object"
-      },
       "SetEnabledRequest": {
         "properties": {
           "enabled": {
@@ -30878,6 +31809,16 @@
             "title": "Label",
             "type": "string"
           },
+          "link": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SettingLinkResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "overridden": {
             "title": "Overridden",
             "type": "boolean"
@@ -30896,6 +31837,24 @@
           "fields"
         ],
         "title": "SettingDeclarationResponse",
+        "type": "object"
+      },
+      "SettingLinkResponse": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "path"
+        ],
+        "title": "SettingLinkResponse",
         "type": "object"
       },
       "SettingRequest": {
@@ -32877,70 +33836,6 @@
         "title": "SkillVisibility",
         "type": "string"
       },
-      "SnapshotView": {
-        "description": "A snapshot row as the admin endpoints return it.",
-        "properties": {
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "reason": {
-            "title": "Reason",
-            "type": "string"
-          },
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          },
-          "state": {
-            "title": "State",
-            "type": "string"
-          },
-          "tag_name": {
-            "title": "Tag Name",
-            "type": "string"
-          },
-          "taken_at": {
-            "format": "date-time",
-            "title": "Taken At",
-            "type": "string"
-          },
-          "template_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Template Name"
-          },
-          "uid": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Uid"
-          }
-        },
-        "required": [
-          "id",
-          "session_id",
-          "tag_name",
-          "uid",
-          "template_name",
-          "reason",
-          "state",
-          "taken_at"
-        ],
-        "title": "SnapshotView",
-        "type": "object"
-      },
       "SortKey": {
         "enum": [
           "date",
@@ -33248,25 +34143,6 @@
           }
         },
         "title": "StopConversationRequest",
-        "type": "object"
-      },
-      "StopRequest": {
-        "description": "Optional audit note of an admin stop or revoke; written to the log line only.",
-        "properties": {
-          "reason": {
-            "anyOf": [
-              {
-                "maxLength": 500,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          }
-        },
-        "title": "StopRequest",
         "type": "object"
       },
       "StringList": {
@@ -45645,6 +46521,35 @@
         ]
       }
     },
+    "/v1/admin/codeminions/access": {
+      "get": {
+        "operationId": "get_access_v1_admin_codeminions_access_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminAccessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get Access",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
     "/v1/admin/codeminions/projects": {
       "get": {
         "operationId": "list_projects_v1_admin_codeminions_projects_get",
@@ -45741,20 +46646,200 @@
     "/v1/admin/codeminions/sessions": {
       "get": {
         "operationId": "list_sessions_v1_admin_codeminions_sessions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unassigned",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unassigned"
+            }
+          },
+          {
+            "in": "query",
+            "name": "initiator",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Initiator"
+            }
+          },
+          {
+            "in": "query",
+            "name": "codeminion",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Codeminion"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
+            "name": "revoked",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Revoked"
+            }
+          },
+          {
+            "in": "query",
+            "name": "started_from",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started From"
+            }
+          },
+          {
+            "in": "query",
+            "name": "started_to",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Started To"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/SessionView"
-                  },
-                  "title": "Response List Sessions V1 Admin Codeminions Sessions Get",
-                  "type": "array"
+                  "$ref": "#/components/schemas/AdminSessionListResponse"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -45766,6 +46851,365 @@
           }
         ],
         "summary": "List Sessions",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/bulk": {
+      "get": {
+        "operationId": "list_bulk_operations_v1_admin_codeminions_sessions_bulk_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "active",
+            "required": false,
+            "schema": {
+              "default": true,
+              "title": "Active",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOperationListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "List Bulk Operations",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/bulk/execute": {
+      "post": {
+        "operationId": "execute_bulk_v1_admin_codeminions_sessions_bulk_execute_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkExecuteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Execute Bulk",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/bulk/preview": {
+      "post": {
+        "operationId": "preview_bulk_v1_admin_codeminions_sessions_bulk_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkPreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkPreviewResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Preview Bulk",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/bulk/{operation_id}": {
+      "get": {
+        "operationId": "get_bulk_status_v1_admin_codeminions_sessions_bulk__operation_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "completed",
+                    "pending",
+                    "skipped",
+                    "failed"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Outcome"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Get Bulk Status",
+        "tags": [
+          "CodeMinions"
+        ]
+      }
+    },
+    "/v1/admin/codeminions/sessions/bulk/{operation_id}/retry": {
+      "post": {
+        "operationId": "retry_bulk_v1_admin_codeminions_sessions_bulk__operation_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "title": "Operation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/BulkRetryRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkOperationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Retry Bulk",
         "tags": [
           "CodeMinions"
         ]
@@ -45790,7 +47234,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionView"
+                  "$ref": "#/components/schemas/AdminSessionItem"
                 }
               }
             },
@@ -45986,7 +47430,7 @@
               "schema": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/StopRequest"
+                    "$ref": "#/components/schemas/AdminSessionActionRequest"
                   },
                   {
                     "type": "null"
@@ -46002,7 +47446,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionView"
+                  "$ref": "#/components/schemas/AdminSessionActionResponse"
                 }
               }
             },
@@ -46053,7 +47497,7 @@
               "schema": {
                 "anyOf": [
                   {
-                    "$ref": "#/components/schemas/StopRequest"
+                    "$ref": "#/components/schemas/AdminSessionActionRequest"
                   },
                   {
                     "type": "null"
@@ -46069,7 +47513,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionView"
+                  "$ref": "#/components/schemas/AdminSessionActionResponse"
                 }
               }
             },
@@ -46106,6 +47550,77 @@
         "parameters": [
           {
             "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Per Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unassigned",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Unassigned"
+            }
+          },
+          {
+            "in": "query",
+            "name": "initiator",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Initiator"
+            }
+          },
+          {
+            "in": "query",
             "name": "session_id",
             "required": false,
             "schema": {
@@ -46127,7 +47642,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 {
                   "type": "null"
@@ -46142,11 +47660,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/SnapshotView"
-                  },
-                  "title": "Response List Snapshots V1 Admin Codeminions Snapshots Get",
-                  "type": "array"
+                  "$ref": "#/components/schemas/AdminSnapshotListResponse"
                 }
               }
             },
@@ -46196,7 +47710,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SnapshotView"
+                  "$ref": "#/components/schemas/AdminSnapshotItem"
                 }
               }
             },
@@ -46244,7 +47758,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SnapshotView"
+                  "$ref": "#/components/schemas/AdminSnapshotItem"
                 }
               }
             },

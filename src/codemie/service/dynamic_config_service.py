@@ -464,6 +464,15 @@ class DynamicConfigService:
             logger.info(f"Config deleted: {key=}, config_id={config.id}")
 
     @classmethod
+    def list_by_key_prefix(cls, prefix: str) -> List[DynamicConfig]:
+        """List configs whose key starts with the given prefix (synchronous)."""
+        logger.debug(f"Listing configs by prefix (sync): {prefix=}")
+
+        with Session(DynamicConfig.get_engine()) as session:
+            statement = select(DynamicConfig).where(DynamicConfig.key.startswith(prefix))
+            return list(session.exec(statement).all())
+
+    @classmethod
     async def alist_by_key_prefix(cls, prefix: str) -> List[DynamicConfig]:
         """
         List configs whose key starts with the given prefix.

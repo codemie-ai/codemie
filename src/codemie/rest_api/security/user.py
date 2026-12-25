@@ -102,6 +102,23 @@ def _mask_email(value: str | None) -> str | None:
     return f"{(local[:1] or '')}***@{domain}"
 
 
+def resolve_effective_global_admin(
+    is_admin: bool,
+    is_maintainer: bool,
+    *,
+    is_active: bool = True,
+    is_deleted: bool = False,
+) -> bool:
+    """Resolve effective global-admin status.
+
+    Inactive or soft-deleted users are never elevated (even when ``ENV == "local"``).
+    Active maintainers and local-dev users resolve as global admins.
+    """
+    if not is_active or is_deleted:
+        return False
+    return bool(is_admin or is_maintainer or Environment.LOCAL.value == config.ENV)
+
+
 class User(BaseModel):
     """User model for authentication context, populated from the database tables."""
 
@@ -128,17 +145,8 @@ class User(BaseModel):
 
     @model_validator(mode='after')
     def resolve_is_admin(self) -> 'User':
-        """Resolve is_admin at construction time.
-
-        - ENV=local: Always True (dev override)
-        - Otherwise: Value passed from DB at construction
-        """
-        if Environment.LOCAL.value == config.ENV:
-            self.is_admin = True
-
-        if self.is_maintainer:
-            self.is_admin = True
-
+        """Resolve is_admin at construction time via the shared global-admin rule."""
+        self.is_admin = resolve_effective_global_admin(self.is_admin, self.is_maintainer)
         return self
 
     @computed_field

@@ -59,6 +59,7 @@ from codemie.configs import config
 from codemie.configs.codeminions_limits import read_limit_stop_grace_seconds
 from codemie.clients.postgres import get_session
 from codemie.configs.logger import logger
+from codemie.repository.codeminions_bulk_repository import CodeMinionsBulkRepository
 from codemie.repository.codeminions_quota_repository import stranded_answer_session_ids
 from codemie.rest_api.models.codeminions import SessionPhase, SessionState, SnapshotRowState, utcnow
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
@@ -72,6 +73,7 @@ from codemie.service.codeminions.sessions.reconcile_channel import ChannelSteps
 from codemie.service.codeminions.sessions.reconcile_rows import SnapshotRowSteps, row_key
 from codemie.service.codeminions.sessions.settle import LostContext
 from codemie.service.codeminions.sandbox.errors import NotFound, ProviderUnavailable
+from codemie.service.codeminions.sessions.wake_policy import cleanup_only_scope
 
 if TYPE_CHECKING:
     from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository, SweepCandidate
@@ -240,12 +242,14 @@ class Reconciler:
         idle_suspend: Callable[[str], Awaitable[object]] | None = None,
         limit_stop: Callable[[str], Awaitable[object]] | None = None,
         pending_answers: PendingAnswerSweep | None = None,
+        bulk_repo: CodeMinionsBulkRepository | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._repo = repository
         self._idle_suspend = idle_suspend
         self._limit_stop = limit_stop
         self._pending_answers = pending_answers
+        self._bulk_repo = bulk_repo if bulk_repo is not None else CodeMinionsBulkRepository(engine=repository.engine)
         self._clock = clock
         self._chat_stops = chat_stops
         self._revoked = revoked_stops
@@ -256,16 +260,23 @@ class Reconciler:
         self._channel = channel or ChannelSteps(repository, runtime, engine)
 
     async def run_pass(self) -> None:
-        """One pass, unless the feature is off or the runtime is unavailable (then no port call is made)."""
-        if not await self._enabled():
+        """One pass: DB-only maintenance runs first (even during provider outages), then full pass when enabled
+        and provider available, or cleanup-only pass when disabled."""
+        await self._step("bulk_leases", self._reclaim_expired_bulk_leases)
+        await self._step("bulk_prune", self._prune_bulk_operations)
+        enabled = await feature.codeminions_enabled_fresh_async()
+        if not (await self._runtime.availability()).available:
             return
         try:
-            await self._run_steps()
+            if enabled:
+                await self._run_steps()
+            else:
+                await self._run_disabled_steps()
         except ProviderUnavailable as exc:
             logger.info(f"CodeMinions reconcile pass ended: provider unavailable ({type(exc).__name__})")
 
     async def _enabled(self) -> bool:
-        if not feature.codeminions_enabled():
+        if not await feature.codeminions_enabled_fresh_async():
             return False
         return (await self._runtime.availability()).available
 
@@ -275,6 +286,18 @@ class Reconciler:
         view = await self._step("diff", self._diff)
         for name, step in self._after_diff():
             await self._step(name, step, view)
+
+    async def _run_disabled_steps(self) -> None:
+        """Cleanup-only pass while the feature is disabled: drains stopping, stop-requested and revoked work,
+        cleans up leftover actors/tags, and prunes expired bulk operations without waking or replacing sandboxes."""
+        with cleanup_only_scope():
+            await self._step("settle", self._disabled_settle)
+            await self._step("stop_intents", self._disabled_stop_intents)
+            await self._step("revoked", self._revoked_sessions, None)
+            await self._step("stopped", self._stopped, None)
+            await self._step("failed", self._failed, None)
+            await self._step("delete_failed", self._delete_failed, None)
+            await self._step("uncertain", self._uncertain, None)
 
     def _after_diff(self) -> tuple[tuple[str, Callable[[PassView | None], Awaitable[None]]], ...]:
         """The steps after the diff, in order; each takes the pass view (None when the diff failed)."""
@@ -331,6 +354,40 @@ class Reconciler:
 
     async def _settle(self) -> None:
         await self._each("settle", await asyncio.to_thread(self._repo.settle_candidate_ids), self._engine.settle)
+
+    async def _disabled_settle(self) -> None:
+        """Settle only stopping, stop-requested suspending/resuming, and revoked resuming/starting rows while disabled,
+        never waking or replacing sandboxes."""
+        ids = await asyncio.to_thread(self._repo.disabled_settle_candidate_ids)
+        await self._each("settle", ids, self._engine.settle)
+
+    async def _disabled_stop_intents(self) -> None:
+        """Honour recorded stop intents while disabled, without waking or replacing sandboxes."""
+        deadline = self._clock() + LIMIT_STOP_BUDGET_S
+        for session_id in await asyncio.to_thread(self._repo.stop_intent_ids):
+            if self._clock() >= deadline:
+                return
+            try:
+                await asyncio.wait_for(
+                    self._engine.settle(session_id),
+                    timeout=config.CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S,
+                )
+            except ProviderUnavailable:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one session's failure must not end the step
+                logger.warning(f"CodeMinions reconcile stop intent failed for {session_id}: {type(exc).__name__}")
+
+    async def _reclaim_expired_bulk_leases(self) -> None:
+        """Reclaim stale executing bulk operations whose lease expired (DB-only, no provider call)."""
+        reclaimed = await asyncio.to_thread(self._bulk_repo.reclaim_expired_leases)
+        if reclaimed:
+            logger.info(f"CodeMinions reconcile reclaimed {reclaimed} expired bulk operation leases")
+
+    async def _prune_bulk_operations(self, _view: PassView | None = None) -> None:
+        """Prune expired admin bulk operations and their items (DB-only, no provider call)."""
+        pruned = await asyncio.to_thread(self._bulk_repo.prune_expired)
+        if pruned:
+            logger.info(f"CodeMinions reconcile pruned {pruned} expired bulk operations")
 
     async def _busy_checkpoints(self) -> None:
         """Re-drive a checkpoint whose live step message was refused ``busy`` with no retry row or forced move written

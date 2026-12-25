@@ -57,10 +57,14 @@ OUTBOX_TABLE = "codeminions_outbox"
 EVENT_COUNTERS_TABLE = "codeminions_event_counters"
 PROJECTS_TABLE = "codeminions_projects"
 TURN_ENDS_TABLE = "codeminions_turn_ends"
+BULK_OPERATIONS_TABLE = "codeminions_bulk_operations"
+BULK_OPERATION_ITEMS_TABLE = "codeminions_bulk_operation_items"
 BACKGROUND_TASKS_TABLE = "codeminions_background_tasks"
 
 ON_DELETE_SET_NULL = "SET NULL"
 SESSION_ID_FOREIGN_KEY = f"{SESSIONS_TABLE}.id"
+BULK_OPERATION_ID_FOREIGN_KEY = f"{BULK_OPERATIONS_TABLE}.id"
+BULK_OPERATION_ITEM_UNIQUE_NAME = "uq_codeminions_bulk_operation_items_operation_session"
 SNAPSHOT_MARKER_FOREIGN_KEY_NAME = "fk_codeminions_sessions_snapshot_in_progress"
 PHASE_INVARIANT_CHECK_NAME = "ck_codeminions_sessions_phase_invariant"
 STEP_INVARIANT_CHECK_NAME = "ck_codeminions_sessions_step_invariant"
@@ -227,6 +231,23 @@ class OutboxState(StrEnum):
     COVERED = "covered"
     LOST = "lost"
     REFUSED = "refused"
+
+
+class BulkOperationStatus(StrEnum):
+    """Lifecycle status of an admin bulk operation: previewed -> executing (single-winner claim) -> executed."""
+
+    PREVIEWED = "previewed"
+    EXECUTING = "executing"
+    EXECUTED = "executed"
+
+
+class BulkItemOutcome(StrEnum):
+    """Per-session outcome recorded on a bulk operation item."""
+
+    COMPLETED = "completed"
+    PENDING = "pending"
+    SKIPPED = "skipped"
+    FAILED = "failed"
 
 
 class CodeMinionsSession(SQLModel, table=True):
@@ -593,3 +614,41 @@ class CodeMinionsTurnEnd(SQLModel, table=True):
     session_id: str = Field(foreign_key=SESSION_ID_FOREIGN_KEY, ondelete="CASCADE", primary_key=True)
     turn_index: int = Field(primary_key=True)
     done_at: datetime = Field(default_factory=utcnow)
+
+
+class CodeMinionsBulkOperation(SQLModel, table=True):
+    """One admin bulk action (stop or revoke) previewed and optionally executed against a set of sessions."""
+
+    __tablename__ = BULK_OPERATIONS_TABLE
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    actor_user_id: str = Field(index=True)
+    action: str
+    scope: str
+    status: str = Field(default=BulkOperationStatus.PREVIEWED)
+    eligible_count: int = Field(default=0)
+    ineligible_count: int = Field(default=0)
+    reason: str | None = Field(default=None)
+    created_at: datetime = Field(default_factory=utcnow)
+    executed_at: datetime | None = Field(default=None)
+    expires_at: datetime | None = Field(default=None, index=True)
+    lease_expires_at: datetime | None = Field(default=None)
+
+
+class CodeMinionsBulkOperationItem(SQLModel, table=True):
+    """Per-session eligibility snapshot and execution outcome belonging to one bulk operation."""
+
+    __tablename__ = BULK_OPERATION_ITEMS_TABLE
+    __table_args__ = (UniqueConstraint("operation_id", "session_id", name=BULK_OPERATION_ITEM_UNIQUE_NAME),)
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    operation_id: str = Field(foreign_key=BULK_OPERATION_ID_FOREIGN_KEY, ondelete="CASCADE", index=True)
+    session_id: str = Field(index=True)
+    eligible: bool = Field(default=False)
+    outcome: str | None = Field(default=None)
+    reason: str | None = Field(default=None)
+    shutdown_confirmed: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    retryable: bool = Field(default=False, sa_column_kwargs={"server_default": false()})
+    status_snapshot: str | None = Field(default=None)
+    revoked_snapshot: bool | None = Field(default=None)
+    updated_at: datetime = Field(default_factory=utcnow)

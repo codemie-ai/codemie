@@ -529,6 +529,33 @@ def _schedule_customer_config_refresh(tasks: list[asyncio.Task]) -> None:
     tasks.append(asyncio.create_task(_loop(), name="customer_config_refresh"))
 
 
+def _start_customer_config_invalidation() -> None:
+    """Start cross-pod LISTEN/NOTIFY invalidation for customer config and wire CodeMinions fresh hooks."""
+    from codemie.service.codeminions import feature as codeminions_feature
+    from codemie.service.customer_config_invalidation import start_customer_config_invalidation_listener
+    from codemie.service.customer_config_service import ensure_fresh_overrides_async, ensure_fresh_overrides_sync
+
+    codeminions_feature.register_fresh_refresh_hook(ensure_fresh_overrides_sync)
+    codeminions_feature.register_async_fresh_refresh_hook(ensure_fresh_overrides_async)
+    try:
+        start_customer_config_invalidation_listener()
+    except Exception as exc:
+        logger.warning(f"Customer config invalidation listener failed to start: {type(exc).__name__}")
+
+
+async def _stop_customer_config_invalidation() -> None:
+    """Stop cross-pod customer config invalidation listener and clear fresh hooks."""
+    from codemie.service.codeminions import feature as codeminions_feature
+    from codemie.service.customer_config_invalidation import stop_customer_config_invalidation_listener
+
+    codeminions_feature.register_fresh_refresh_hook(None)
+    codeminions_feature.register_async_fresh_refresh_hook(None)
+    try:
+        await stop_customer_config_invalidation_listener()
+    except Exception as exc:
+        logger.warning(f"Customer config invalidation listener stop failed: {type(exc).__name__}")
+
+
 def _start_sharepoint_fetch_sweep() -> asyncio.Task:
     """Enforce the SharePoint fetch time limit for the life of the app, trigger engine or not (EPMCDME-13219)."""
     from codemie.service.index.sharepoint_fetch_sweep import run_sharepoint_fetch_sweep
@@ -1406,6 +1433,7 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup sequence; already a
     # Start background tasks
     tasks = [_start_sharepoint_fetch_sweep()]
     _schedule_customer_config_refresh(tasks)
+    _start_customer_config_invalidation()
     _schedule_litellm_models_recovery(app, tasks)
     if config.TRIGGER_ENGINE_ENABLED:
         tasks.append(asyncio.create_task(NodeController().start()))
@@ -1449,6 +1477,7 @@ async def lifespan(app: FastAPI):  # noqa: PLR0915 - startup sequence; already a
     yield
 
     # Cleanup on shutdown
+    await _stop_customer_config_invalidation()
     await _stop_sandbox_runtimes(app)
     await _shutdown_services(app, tasks)
 
@@ -1614,7 +1643,7 @@ async def _drain_codeminions_steps(deadline: float) -> None:
 
 async def _start_codeminions(app: FastAPI) -> None:
     """CodeMinions never blocks platform startup; an unavailable provider is logged by setting name only."""
-    from codemie.service.codeminions import feature, wiring
+    from codemie.service.codeminions import wiring
     from codemie.service.codeminions.runtime import CodeMinionsRuntime
 
     app.state.codeminions = None
@@ -1635,9 +1664,6 @@ async def _start_codeminions(app: FastAPI) -> None:
         logger.error(f"CodeMinions failed to start and stays unavailable: {type(exc).__name__}")
         return
     if not configured:
-        return
-    if not feature.codeminions_enabled():
-        logger.info("CodeMinions feature is off; the owner is not started and nothing is claimed, renewed or polled")
         return
     await _start_codeminions_pairs(runtime)
     await _start_codeminions_owner(app, runtime)
@@ -1836,6 +1862,8 @@ app.include_router(jira_oauth.router)
 app.include_router(confluence_oauth.router)
 app.include_router(user_preferences_router.router)
 app.include_router(user_profile_settings_router.router)
+app.include_router(codeminions_admin_sessions_router.access_router)
+app.include_router(codeminions_admin_sessions_router.events_approvals_router)
 app.include_router(codeminions_admin_sessions_router.router)
 app.include_router(codeminions_snapshots_router.router)
 app.include_router(codeminions_projects_router.router)

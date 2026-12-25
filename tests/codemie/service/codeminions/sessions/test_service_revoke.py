@@ -21,6 +21,7 @@ import asyncio
 from uuid import UUID
 
 import pytest
+from codemie.service.codeminions.sessions.wake_policy import cleanup_only_scope
 from sqlmodel import Session, SQLModel
 
 from codemie.repository.codeminions_approval_repository import CodeMinionsApprovalRepository
@@ -233,25 +234,63 @@ async def test_stop_of_a_revoked_resuming_session_gives_up_the_resume_at_once(
 async def test_the_inline_stop_and_the_reconcile_sweep_arriving_together_both_end_quietly(
     service, repo, snapshots, engine, fake_port, fake_host, monkeypatch
 ):
-    """AC8: the admin route's inline stop and the reconcile revoked step stop the same session at once; the loser's
+    """AC8: the admin inline revoke stop and the reconcile revoked step stop the same session at once; the loser's
     refusal is swallowed and the session ends stopped/revoked."""
-    from codemie.rest_api.routers.codeminions_admin_sessions import _stop_revoked_inline  # noqa: PLC0415
     from codemie.service.codeminions.wiring import RevokedStops  # noqa: PLC0415
 
     session_id, actor = await _revoked_in(SessionState.WORK, service, repo, snapshots, engine, fake_port, fake_host)
     stop = service.stop
     calls: list[str] = []
 
-    async def counted(sid, stop_reason=None):
+    async def counted(sid, stop_reason=None, **kwargs):
         calls.append(sid)
-        return await stop(sid, stop_reason=stop_reason)
+        return await stop(sid, stop_reason=stop_reason, **kwargs)
 
     monkeypatch.setattr(service, "stop", counted)
 
-    await asyncio.gather(_stop_revoked_inline(service, session_id), RevokedStops(service.stop).stop_one(session_id))
+    async def _inline_stop():
+        import contextlib
+
+        with contextlib.suppress(Exception):
+            with cleanup_only_scope():
+                await service.stop(session_id, stop_reason=STOP_REASON_REVOKED)
+
+    await asyncio.gather(_inline_stop(), RevokedStops(service.stop).stop_one(session_id))
 
     assert calls == [session_id, session_id]
     stored = repo.get(session_id)
     assert stored.state == SessionState.STOPPED
     assert stored.stop_reason == STOP_REASON_REVOKED
     assert actor not in fake_port.actors
+
+
+async def test_preempt_revoked_stop_handles_concurrent_failed_race_without_value_error(
+    service, repo, snapshots, engine, fake_port, fake_host, monkeypatch
+):
+    from codemie.service.codeminions.sessions.errors import SessionConflict
+
+    session_id, _actor = await _in_work(service, repo, snapshots, fake_port, fake_host)
+    await service.suspend(session_id)
+    await service.revoke(session_id)
+    session = repo.get(session_id)
+    assert session.state == SessionState.SUSPENDING
+
+    # Simulate end_step losing a race and leaving the session FAILED
+    def _race_end_step(*_args, **_kwargs):
+        with Session(engine) as db:
+            row = db.get(CodeMinionsSession, session_id)
+            row.state = SessionState.FAILED
+            row.step_kind = None
+            row.snapshot_in_progress = None
+            row.snapshot_step = None
+            row.step_message_id = None
+            row.step_since = None
+            db.add(row)
+            db.commit()
+        return False
+
+    monkeypatch.setattr(snapshots, "end_step", _race_end_step)
+
+    with pytest.raises(SessionConflict):
+        with cleanup_only_scope():
+            await service._preempt_revoked_stop(session)

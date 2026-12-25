@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Implement EPMCDME-19290 CodeMinions Basic Admin backend in codemie: role and project-scoped authorization, paginated/filtered Sessions and Snapshots admin APIs omitting session task/configuration, individual/bulk/installation-wide Stop and Revoke with frozen target sets and partial-failure retry semantics, disabled-state admin access and post-restart reconciliation for Maintainers/Global Admins, and optional Customer Configuration navigation link.",
+  "generated": "2026-12-23T16:07:30Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Spans multiple subsystems: REST routers (codeminions_admin_sessions.py, codeminions_snapshots.py, customer_config.py), security guards/gates (codeminions_gate.py, authentication.py), session/snapshot/reconcile services (service.py, snapshot_admin.py, reconcile.py), customer config declarations/service, and PostgreSQL repositories (codeminions_session_repository.py, user_project_repository.py), plus new abstractions for bulk orchestration with frozen target sets and enriched paginated queries." },
+    { "dimension": "technical_risk", "reason": "Modifies authorization boundaries across four roles (Maintainer, Global Admin, Project Admin, read-only Auditor), enforces unassigned-session protection and strict isolation of /{session_id}/events and /{session_id}/approvals, and removes task/configuration from admin responses. Existing patterns diverge from requirements on disabled-mode reconciliation (Reconciler.run_pass() returns early when disabled), revoke completion semantics (5s best-effort inline stop swallows errors), and dynamic vs load-time features:codeminions docstring drift. Calibrated against bundle example epmcdme-10401-add-provider-with-configuration-ui (total 22, L)." },
+    { "dimension": "file_change_estimate", "reason": "10-15 existing and new modules across routers, security, services, repositories, API models, and tests (including sibling modules for admin query enrichment and bulk stop/revoke orchestration so service.py and codeminions_session_repository.py do not grow further, plus updates to existing admin session/snapshot/gate/customer_config tests)." },
+    { "dimension": "affected_layers", "reason": "Touches API (routers and response models), Service (sessions, snapshots, reconciler, customer config), and DB-Persistence (cross-table batched queries/joins against users, applications, and assistants without FKs, plus optional filter/sort indexes)." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L (4) to XL (5): affects authentication/authorization (project-scoped access, Auditor read-only enforcement, unassigned session protection, keeping events/approvals global-admin-only) and adds edge/variant ACs with no existing test template."
+  ],
+  "split_recommendation": null
+}

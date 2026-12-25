@@ -114,6 +114,7 @@ _PLAIN_ID_COLUMNS = (
     ("assistants", "creator"),
     ("assistants", "marketplace_decided_by"),
     ("codeminions_sessions", "user_id"),
+    ("codeminions_bulk_operations", "actor_user_id"),
     ("ai_katas", "creator_id"),
     ("repository_project_registrations", "created_by"),
     ("conversation_decisions", "decided_by"),

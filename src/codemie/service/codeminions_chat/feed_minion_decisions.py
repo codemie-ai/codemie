@@ -50,7 +50,7 @@ class MinionDecisionHooks:
     display_name = "CodeMinion"
 
     def enabled(self) -> bool:
-        return feature.codeminions_enabled()
+        return feature.codeminions_enabled_fresh()
 
     def on_group_complete(self, db: Session, group: list[ConversationDecision]) -> None:
         [row] = group

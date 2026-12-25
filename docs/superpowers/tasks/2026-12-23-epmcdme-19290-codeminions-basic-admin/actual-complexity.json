@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "generated": "2026-12-23T18:54:57Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 48,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Actual diffstat is 48 files changed, 11485 insertions(+), 1083 deletions(-), spanning repositories, Alembic migration, REST API routers/models/security, services, and 16 test files (well above the 16+ XXL threshold)."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Adds DB-backed role guard in codeminions_admin_access.py closing the 30-second auth token cache demotion window, Alembic schema migration b8e4f2a1c9d0 adding 2 bulk operation tables and 5 composite descending indexes with lock_timeout, and concurrent bulk batch execution in batch_runner.py."
+    },
+    {
+      "dimension": "component_scope",
+      "reason": "Spans multiple subsystems across 32 production files: codeminions_bulk_repository, codeminions_session_repository, codeminions_lease_repository, codeminions_admin_sessions router, codeminions_snapshots router, codeminions_admin_access security guard, admin_queries, admin_actions, admin_audit, batch_runner, snapshot_admin, flag_invalidation, and customer_config declarations."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Touches 3 distinct layers (API, Service, DB-Persistence) including an Alembic schema migration adding codeminions_bulk_operations, codeminions_bulk_operation_items, and five composite indexes."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L (4) to XL (5): affects authentication/authorization (DB-backed role guard closing the 30-second token cache demotion window in codeminions_admin_access.py)",
+    "Technical Risk bumped from XL (5) to XXL (6) and Affected Layers bumped from M (3) to L (4): significant database schema migration (b8e4f2a1c9d0_codeminions_admin_bulk_and_indexes.py adding 2 tables and 5 composite descending indexes)"
+  ],
+  "split_recommendation": null
+}

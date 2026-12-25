@@ -24,6 +24,7 @@ from collections.abc import Iterator
 import pytest
 
 from codemie.configs import config
+from codemie.configs.customer_config import CustomerConfig
 from tests.codemie.service.codeminions.contract_fixture import contract_versions, synthetic_contract
 from tests.codemie.service.codeminions.loop_guard import LoopGuard, watch_loop
 from tests.codemie.service.codeminions.provider_env import clean_provider_env
@@ -32,6 +33,23 @@ __all__ = ["contract_versions", "synthetic_contract"]
 
 GATEWAY_BASE = "https://gateway.example.invalid"
 LLM_BASE = "https://llm.example.invalid"
+
+
+@pytest.fixture(autouse=True)
+def codeminions_feature_enabled(monkeypatch):
+    """Enable ``features:codeminions`` by default for codeminions service unit tests.
+
+    Tests exercising disabled-mode behavior patch ``feature.codeminions_enabled`` or
+    ``CustomerConfig.is_feature_enabled`` explicitly.
+    """
+    orig = CustomerConfig.is_feature_enabled
+
+    def _is_feature_enabled(self: CustomerConfig, feature_key: str) -> bool:
+        if feature_key == "codeminions":
+            return True
+        return orig(self, feature_key)
+
+    monkeypatch.setattr(CustomerConfig, "is_feature_enabled", _is_feature_enabled)
 
 
 @pytest.fixture(autouse=True)

@@ -41,6 +41,40 @@ class SnapshotNotFound(CodeMinionsSessionError):
     """No snapshot row with that id (404)."""
 
 
+class SnapshotDeleteFailed(CodeMinionsSessionError):
+    """A snapshot delete failed after the continue-source fence and left the row in ``delete_failed`` (503)."""
+
+    reason = "delete_failed"
+
+
+class AdminForbidden(CodeMinionsSessionError):
+    """The caller lacks the required CodeMinions admin role or scope for the action (403)."""
+
+    reason = "forbidden"
+
+
+class BulkOperationNotFound(CodeMinionsSessionError):
+    """No bulk operation with that id belongs to the caller (404)."""
+
+    reason = "not_found"
+
+
+BULK_CONFLICT_ALREADY_EXECUTED = "already_executed"
+BULK_CONFLICT_EXPIRED = "expired"
+BULK_CONFLICT_IN_PROGRESS = "in_progress"
+BULK_CONFLICT_NOT_EXECUTED = "not_executed"
+
+
+class BulkOperationConflict(SessionConflict):
+    """The bulk operation has already been executed, is executing, has expired, or was not executed (409)."""
+
+    reason = BULK_CONFLICT_ALREADY_EXECUTED
+
+    def __init__(self, message: str, *, code: str = BULK_CONFLICT_ALREADY_EXECUTED) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class SessionTooLarge(CodeMinionsSessionError):
     """Task plus configuration exceed the E2 message limit (422)."""
 

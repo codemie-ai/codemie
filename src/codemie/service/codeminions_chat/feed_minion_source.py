@@ -274,7 +274,7 @@ class MinionFeedSource:
         self._deps = deps
 
     def wake_keys(self, conversation: FeedConversation) -> list[str]:
-        if not feature.codeminions_enabled():
+        if not feature.codeminions_enabled_fresh():
             return []
         session = self._session(self._deps(), conversation.id)
         return [session_key(session.id)] if session is not None else []
@@ -282,7 +282,7 @@ class MinionFeedSource:
     def tail_position(self, conversation: FeedConversation, reader: FeedReader) -> int | None:
         """The ordinal of the session's newest visible event (0 for a session with none yet); None without a session
         visible to ``reader`` or while the CodeMinions flag is off."""
-        if not feature.codeminions_enabled():
+        if not feature.codeminions_enabled_fresh():
             return None
         deps = self._deps()
         session = self._session(deps, conversation.id)
@@ -302,7 +302,7 @@ class MinionFeedSource:
         return tail
 
     def page(self, conversation: FeedConversation, reader: FeedReader, position: int | None, limit: int) -> SourcePage:
-        if not feature.codeminions_enabled():
+        if not feature.codeminions_enabled_fresh():
             return SourcePage(position=position)
         deps = self._deps()
         session = self._session(deps, conversation.id)

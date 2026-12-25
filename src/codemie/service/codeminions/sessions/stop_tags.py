@@ -59,6 +59,8 @@ def _fence(repo: CodeMinionsSessionRepository, row: CodeMinionsSessionSnapshot, 
     session = repo.get(row.session_id)
     if session is None:
         raise SessionNotFound(f"Session {row.session_id} not found")
+    if session.state == SessionState.RESUMING:
+        return False
     if retained_only and not _retained(session):
         return False
     if session.continue_until is None or not _is_continue_source(repo, session, row):

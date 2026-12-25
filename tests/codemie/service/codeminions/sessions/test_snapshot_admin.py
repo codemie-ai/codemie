@@ -33,6 +33,7 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from codemie.service.codeminions.channel.outbox import CHECKPOINT_KIND, control_message_id
+from codemie.service.codeminions.sessions.errors import SnapshotDeleteFailed
 from codemie.service.codeminions.sessions.service import CodeMinionsUnavailable, SessionConflict, SnapshotNotFound
 from codemie.service.codeminions.sessions.snapshot_admin import SnapshotAdminService
 from codemie.service.codeminions.sessions.snapshots import SnapshotEngine
@@ -203,27 +204,41 @@ async def test_delete_failure_records_delete_failed(admin, repo, engine, fake_po
     row = _row(engine, session.id, "tag-fail")
     fake_port.fail("delete_snapshot", ProviderError("boom"))
 
-    view = await admin.delete(row.id)
+    with pytest.raises(SnapshotDeleteFailed):
+        await admin.delete(row.id)
 
-    assert view.state == SnapshotRowState.DELETE_FAILED
+    assert repo.get_snapshot(row.id).state == SnapshotRowState.DELETE_FAILED
 
 
 async def test_delete_of_the_last_source_of_a_continued_session_makes_no_guarded_clear(admin, repo, engine, fake_port):
-    """CR-012: after a continue cleared ``continue_until`` the session has no continue source, so deleting the row a
-    stop once stamped makes no clear write and no version bump."""
+    """CR-012: after a continue cleared ``continue_until`` and settled to WORK, the session has no continue source, so
+    deleting the row a stop once stamped makes no clear write and no version bump."""
     from datetime import timedelta
 
     from codemie.rest_api.models.codeminions import utcnow
 
     session = _session(repo)
     row = _row(engine, session.id, "tag-stop", retain_until=utcnow() + timedelta(hours=1))
-    _set_session(engine, session.id, state=SessionState.RESUMING, phase=SessionPhase.WORK, continue_until=None)
+    _set_session(engine, session.id, state=SessionState.WORK, phase=SessionPhase.WORK, continue_until=None)
     version = repo.get(session.id).version
 
     view = await admin.delete(row.id)
 
     assert view.state == SnapshotRowState.DELETED
     assert repo.get(session.id).version == version
+
+
+async def test_delete_while_session_is_resuming_is_409(admin, repo, engine, fake_port):
+    """Deleting a snapshot while the owning session is actively RESUMING (Continue / restore) must return 409."""
+    session = _session(repo)
+    row = _row(engine, session.id, "tag-restoring")
+    _set_session(engine, session.id, state=SessionState.RESUMING, phase=SessionPhase.WORK, continue_until=None)
+
+    with pytest.raises(SessionConflict):
+        await admin.delete(row.id)
+
+    assert repo.get_snapshot(row.id).state == SnapshotRowState.READY
+    assert fake_port.count("delete_snapshot") == 0
 
 
 @pytest.mark.parametrize("missing", [False, True])

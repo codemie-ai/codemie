@@ -93,6 +93,7 @@ from codemie.rest_api.models.codeminions import (
     utcnow,
 )
 from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON, FailureReason
+from codemie.service.codeminions.sessions.wake_policy import allow_wake_or_replace, is_cleanup_only
 from codemie.service.codeminions.channel.outbox import (
     AGENT_KIND,
     CHECKPOINT_KIND,
@@ -429,6 +430,13 @@ class SnapshotEngine:
         await self._handle_busy_forceable(session, step, message_id)
 
     async def _handle_busy_forceable(self, session: CodeMinionsSession, step: Step, message_id: str) -> None:
+        if session.revoked:
+            if session.state == SessionState.STOPPING:
+                await self.finish_stop_row(session.id, step, SnapshotRowState.FAILED, None)
+            else:
+                to_state = SessionState.SUSPENDED if session.state == SessionState.SUSPENDING else session.state
+                await asyncio.to_thread(self.end_step, session.id, step, SnapshotRowState.FAILED, None, to_state)
+            return
         row = step.row
         since = None
         limit_stop = row.reason == SnapshotReason.STOP and session.stop_reason == LIMIT_REASON
@@ -478,7 +486,13 @@ class SnapshotEngine:
             logger.info(f"CodeMinions session {session_id} limit stop refused busy; back to work, intent kept")
             await self.after_clear(session_id, step.row, SnapshotRowState.FAILED, resumed=True)
 
-    async def force_snapshot(self, session_id: str, step: Step, attempt_id: str, since: datetime | None) -> bool:
+    async def force_snapshot(
+        self,
+        session_id: str,
+        step: Step,
+        attempt_id: str,
+        since: datetime | None,
+    ) -> bool:
         """The forced move (4g D3): take the snapshot of ``step`` (a ``stop`` or ``suspend`` checkpoint, reason in
         ``FORCE_REASONS``) without the host's answer to ``attempt_id``. One guarded write (``force_backend``: state,
         marker, phase ``host``, ``step_message_id == attempt_id`` and, with ``since``, ``step_since < since``) moves
@@ -495,6 +509,9 @@ class SnapshotEngine:
             logger.info(f"CodeMinions session {session_id} {step.kind} step is not forceable; nothing forced")
             return False
         session = await asyncio.to_thread(self._repo.get, session_id)
+        if session is not None and session.revoked:
+            logger.info(f"CodeMinions session {session_id} is revoked; skipping forced snapshot {row.id}")
+            return False
         if (
             row.reason == SnapshotReason.STOP
             and session is not None
@@ -534,6 +551,9 @@ class SnapshotEngine:
         self._spawn(self._after_hook(session.id, hook, accepted))
 
     async def _after_hook(self, session_id: str, hook: str, accepted: Step | None) -> None:
+        from codemie.service.codeminions import feature
+
+        await feature.codeminions_enabled_fresh_async()
         try:
             if accepted is not None:
                 await self.run_backend_step(session_id, accepted)
@@ -638,6 +658,29 @@ class SnapshotEngine:
 
     # --- backend step (also used by Task 7 admin actions and Task 8 settle) -----------------------------------------
 
+    def _snapshot_preempted(self, session_id: str, row_id: str) -> bool:
+        """True when revocation or another caller preempted ``row_id`` before/during snapshot creation."""
+        current = self._repo.get(session_id)
+        if current is None:
+            return True
+        return current.revoked or current.revoked_at is not None or current.snapshot_in_progress != row_id
+
+    async def _cleanup_preempted_snapshot(
+        self, session_id: str, row: CodeMinionsSessionSnapshot, uid: str | None
+    ) -> None:
+        """Delete a provider snapshot tag created while revocation preempted the checkpoint."""
+        try:
+            await self._port.delete_snapshot(row.tag_name, uid=uid)
+        except NotFound:
+            pass
+        except SandboxError as exc:
+            logger.warning(
+                f"CodeMinions session {session_id} preempted snapshot tag {row.tag_name} delete failed: "
+                f"{type(exc).__name__}"
+            )
+            return
+        await asyncio.to_thread(self._repo.set_row_state, row.id, SnapshotRowState.DELETED)
+
     async def run_backend_step(self, session_id: str, step: Step) -> None:
         """Durable suspend -> tag -> continuation by reason. Call only once the step is in phase ``backend``.
 
@@ -651,12 +694,19 @@ class SnapshotEngine:
         if row is None:
             logger.info(f"CodeMinions session {session_id} {step.kind} step has no snapshot row; no backend step")
             return
+        if await asyncio.to_thread(self._snapshot_preempted, session_id, row.id):
+            logger.info(f"CodeMinions session {session_id} snapshot {row.id} preempted before suspend; aborting")
+            return
         actor_name = await asyncio.to_thread(self._backend_step_start, session_id, row)
         try:
             actor = await self._port.suspend(actor_name, durable=True)
         except SandboxError as exc:
             logger.warning(f"CodeMinions session {session_id} durable suspend failed: {type(exc).__name__}")
             await self._after_failed_suspend(session_id, step, actor_name)
+            return
+
+        if await asyncio.to_thread(self._snapshot_preempted, session_id, row.id):
+            logger.info(f"CodeMinions session {session_id} snapshot {row.id} preempted before tag; aborting")
             return
 
         try:
@@ -670,6 +720,11 @@ class SnapshotEngine:
             await self.fail_snapshot(session_id, step, SnapshotRowState.FAILED, suspended=True)
             return
 
+        if await asyncio.to_thread(self._snapshot_preempted, session_id, row.id):
+            logger.info(f"CodeMinions session {session_id} snapshot {row.id} preempted in flight; deleting tag")
+            await self._cleanup_preempted_snapshot(session_id, row, snapshot.uid)
+            return
+
         if snapshot.readiness == Readiness.FAILED:
             logger.warning(f"CodeMinions session {session_id} tag {row.tag_name} reads FAILED")
             await self.fail_snapshot(session_id, step, SnapshotRowState.FAILED, uid=snapshot.uid, suspended=True)
@@ -681,6 +736,20 @@ class SnapshotEngine:
         """The durable suspend failed: a lost actor goes to ``actor_lost``; otherwise the failure table."""
         suspended = await self.reads_suspended(session_id, actor_name)
         if suspended is None:
+            if not allow_wake_or_replace():
+                if step.row is not None and step.row.reason == SnapshotReason.STOP:
+                    await self.finish_stop_row(session_id, step, SnapshotRowState.FAILED, None)
+                else:
+                    await asyncio.to_thread(
+                        self.end_step,
+                        session_id,
+                        step,
+                        SnapshotRowState.FAILED,
+                        None,
+                        SessionState.FAILED,
+                        FailureReason.SANDBOX_FAILED,
+                    )
+                return
             await self.actor_lost(session_id, LostContext(step))
             return
         await self.fail_snapshot(session_id, step, SnapshotRowState.FAILED, suspended=suspended)
@@ -705,6 +774,30 @@ class SnapshotEngine:
                 logger.info(f"CodeMinions session {session_id} snapshot reason {reason} is not phase_switch; resumed")
             await self._finish_resuming(session_id, step, row_state, uid, suspended)
 
+    @staticmethod
+    def _has_pending_stop_or_revoke(session: CodeMinionsSession) -> bool:
+        """True when the session is stopping, revoked, or has an explicit non-quota stop intent."""
+        if session.state == SessionState.STOPPING.value or session.revoked or session.revoked_at is not None:
+            return True
+        if session.stop_requested_reason == LIMIT_REASON:
+            return False
+        return session.stop_requested_reason is not None or session.stop_requested_at is not None
+
+    def _checkpoint_resume_action(self, session_id: str, step: Step) -> tuple[bool, bool]:
+        """Return ``(route_to_pre_stop, allow_in_flight_checkpoint)`` for ``_finish_resuming``.
+
+        When a ``phase_switch`` checkpoint finishes while CodeMinions is disabled and a Stop or revocation is already
+        pending, route through ``_finish_pre_stop`` so the completed checkpoint is preserved and shutdown finishes
+        without waking the actor or writing ``FAILED / SANDBOX_FAILED``.
+        """
+        current = self._repo.get(session_id)
+        if current is None or step.row is None or step.row.reason != SnapshotReason.PHASE_SWITCH:
+            return False, False
+        pending_stop = self._has_pending_stop_or_revoke(current)
+        if pending_stop and not allow_wake_or_replace():
+            return True, False
+        return False, not pending_stop
+
     async def _finish_resuming(
         self,
         session_id: str,
@@ -713,8 +806,14 @@ class SnapshotEngine:
         uid: str | None,
         suspended: bool,
     ) -> None:
-        """``phase_switch``: resume if suspended, back to ``work``, hello."""
-        if suspended and not await self._resumed(session_id, LostContext(step, row_state, uid)):
+        """``phase_switch``: resume if suspended, back to ``work``, hello; or finish a queued Stop without wake."""
+        route_to_pre_stop, allow_in_flight = await asyncio.to_thread(self._checkpoint_resume_action, session_id, step)
+        if route_to_pre_stop:
+            await self._finish_pre_stop(session_id, step, row_state, uid, suspended)
+            return
+        if suspended and not await self._resumed(
+            session_id, LostContext(step, row_state, uid), allow_in_flight_checkpoint=allow_in_flight
+        ):
             return
         if await asyncio.to_thread(self.end_step, session_id, step, row_state, uid, SessionState.WORK):
             await self.hello(session_id)
@@ -772,13 +871,17 @@ class SnapshotEngine:
     ) -> None:
         """``stop`` (the pre-stop snapshot, taken or failed): resume if suspended, then end it and begin the
         ``session.stop`` step in one guarded write (``begin_stop_step``: no marker, its ``session.stop`` row,
-        ``hello_due``). The session stays ``stopping``; ``session.stop`` is held until the post-resume ``hello``
-        lifts the checkpoint fence, then delivered. A refused resume sends no ``session.stop``: the stop row ends
-        ``row_state`` with the delete (``finish_stop``); a resume that finds the actor gone goes to ``actor_lost``.
-        Either way the session ends ``stopped``, never ``failed`` with the sandbox kept; ``continue_until`` comes from
-        the continue source chosen at that write (``_stamp_stop``: the stop row when ``ready``/``pending``, else the
-        newest ``ready``/``pending`` row), and there is none without such a row."""
+        ``hello_due``). When wake/replace is disabled (disabled cleanup), skips ``resume_actor`` and
+        ``session.stop`` and deletes directly via ``finish_stop_row``. The session stays ``stopping``; ``session.stop``
+        is held until the post-resume ``hello`` lifts the checkpoint fence, then delivered. A refused resume sends no
+        ``session.stop``: the stop row ends ``row_state`` with the delete (``finish_stop``); a resume that finds the
+        actor gone goes to ``actor_lost``. Either way the session ends ``stopped``, never ``failed`` with the sandbox
+        kept; ``continue_until`` comes from the continue source chosen at that write (``_stamp_stop``: the stop row
+        when ``ready``/``pending``, else the newest ``ready``/``pending`` row), and there is none without such a row."""
         row = step.row
+        if not allow_wake_or_replace():
+            await self.finish_stop_row(session_id, step, row_state, uid)
+            return
         if suspended:
             outcome = await self.resume_actor(session_id, await asyncio.to_thread(self._actor_name, session_id))
             if outcome == ResumeOutcome.GONE:
@@ -823,12 +926,39 @@ class SnapshotEngine:
                 await self.after_clear(session_id, step.row, row_state, resumed=False)
             return
         await self.reread_before_stopped(session_id)
-        if await asyncio.to_thread(self.end_step, session_id, step, row_state, uid, SessionState.STOPPED):
+        if await asyncio.to_thread(self._end_step_stopped, session_id, step, row_state, uid):
             if deleted:
                 await asyncio.to_thread(self._repo.end_binding_by_id, binding.id)
             else:
                 log_actor_left(session_id, binding)
             await self.after_clear(session_id, step.row, row_state, resumed=False)
+
+    def _end_step_stopped(self, session_id: str, step: Step, row_state: str, uid: str | None) -> bool:
+        """End ``step`` into ``stopped`` (blocking), stepping through ``stopping`` from ``starting``/``work``
+        (e.g. a queued Stop finishing an in-flight ``phase_switch`` checkpoint without waking the actor)."""
+        current = self._repo.get(session_id)
+        if current is None:
+            return False
+        if current.state == SessionState.STOPPING:
+            return self.end_step(session_id, step, row_state, uid, SessionState.STOPPED)
+        stop_reason = self._pending_stop_reason(current)
+        if not self.end_step(session_id, step, row_state, uid, SessionState.STOPPING):
+            return False
+        stopping = self._repo.get(session_id)
+        if stopping is None:
+            return False
+        fields = {"stop_reason": stop_reason} if stop_reason is not None else {}
+        return self._repo.transition(
+            session_id, stopping.version, [SessionState.STOPPING], SessionState.STOPPED, **fields
+        )
+
+    @staticmethod
+    def _pending_stop_reason(session: CodeMinionsSession) -> str | None:
+        if session.stop_reason is not None:
+            return session.stop_reason
+        if session.revoked or session.revoked_at is not None:
+            return "revoked"
+        return session.stop_requested_reason
 
     async def reread_before_stopped(self, session_id: str) -> None:
         """Re-read the ``uncertain`` and ``pending`` rows, so the ``-> stopped`` write chooses the continue source
@@ -874,29 +1004,73 @@ class SnapshotEngine:
         if suspended is None:
             suspended = await self.reads_suspended(session_id, actor_name)
             if suspended is None:
-                await self.actor_lost(session_id, LostContext(step, row_state, uid))
+                await self._fail_missing_actor(session_id, step, row_state, uid)
                 return
 
         if step.row.reason == SnapshotReason.STOP:
             await self._finish_pre_stop(session_id, step, row_state, uid, suspended)
             return
 
+        await self._fail_non_stop_snapshot(session_id, step, row_state, uid, suspended)
+
+    async def _fail_missing_actor(
+        self,
+        session_id: str,
+        step: Step,
+        row_state: str,
+        uid: str | None,
+    ) -> None:
+        if allow_wake_or_replace():
+            await self.actor_lost(session_id, LostContext(step, row_state, uid))
+            return
+        if step.row is not None and step.row.reason == SnapshotReason.STOP:
+            await self.finish_stop_row(session_id, step, row_state, uid)
+            return
+        await asyncio.to_thread(
+            self.end_step,
+            session_id,
+            step,
+            row_state,
+            uid,
+            SessionState.FAILED,
+            FailureReason.SANDBOX_FAILED,
+        )
+
+    async def _fail_non_stop_snapshot(
+        self,
+        session_id: str,
+        step: Step,
+        row_state: str,
+        uid: str | None,
+        suspended: bool,
+    ) -> None:
         # Any other reason ends as a phase switch: resume if suspended, hello, back to (or stay in) work.
         if step.row.reason != SnapshotReason.PHASE_SWITCH:
             logger.info(f"CodeMinions session {session_id} snapshot reason {step.row.reason} is not phase_switch")
+        if suspended and not allow_wake_or_replace():
+            await asyncio.to_thread(
+                self.end_step, session_id, step, row_state, uid, SessionState.FAILED, FailureReason.SANDBOX_FAILED
+            )
+            return
         if suspended and not await self._resumed(session_id, LostContext(step, row_state, uid)):
             return
         if await asyncio.to_thread(self.end_step, session_id, step, row_state, uid, SessionState.WORK):
             await self.hello(session_id)
             await self.after_clear(session_id, step.row, row_state, resumed=True)
 
-    async def _resumed(self, session_id: str, context: LostContext) -> bool:
+    async def _resumed(
+        self, session_id: str, context: LostContext, *, allow_in_flight_checkpoint: bool = False
+    ) -> bool:
         """Resume the actor before the context's step ends in ``work``. A refused resume ends the step with the session
         ``failed``; an actor the resume finds gone goes to ``actor_lost``. A resume still unknown after its retries
         leaves the step (phase ``backend``) for settle within the step deadline, counted from the snapshot's
         ``taken_at`` (settle's take-over re-stamps ``step_since``), and fails it past that. True only when it
         resumed."""
-        outcome = await self.resume_actor(session_id, await asyncio.to_thread(self._actor_name, session_id))
+        outcome = await self.resume_actor(
+            session_id,
+            await asyncio.to_thread(self._actor_name, session_id),
+            allow_in_flight_checkpoint=allow_in_flight_checkpoint,
+        )
         if outcome == ResumeOutcome.UNKNOWN and not _snapshot_past_deadline(context.step):
             logger.warning(f"CodeMinions session {session_id} resume still unknown; left for settle at the deadline")
             return False
@@ -1083,11 +1257,17 @@ class SnapshotEngine:
             logger.info(f"CodeMinions session {session_id} snapshot {row.id} was ended by another caller")
         return won
 
-    async def resume_actor(self, session_id: str, actor_name: str) -> ResumeOutcome:
+    async def resume_actor(
+        self, session_id: str, actor_name: str, *, allow_in_flight_checkpoint: bool = False
+    ) -> ResumeOutcome:
         """Resume the actor. ``NotFound`` is ``GONE``; ``InvalidState`` is ``RESUMED`` only when the actor then reads
         running, ``GONE`` when it reads crashed or missing; ``OutcomeUnknown`` is re-read (running: ``RESUMED``;
         missing or crashed: ``GONE``) and otherwise retried, up to ``RESUME_ATTEMPTS`` resumes, then ``UNKNOWN``; any
         other failure is ``REFUSED``."""
+        suppressed = is_cleanup_only() if allow_in_flight_checkpoint else not allow_wake_or_replace()
+        if suppressed:
+            logger.info(f"CodeMinions session {session_id} resume suppressed while wake/replace is disabled")
+            return ResumeOutcome.REFUSED
         for attempt in range(1, RESUME_ATTEMPTS + 1):
             try:
                 await self._port.resume(actor_name)

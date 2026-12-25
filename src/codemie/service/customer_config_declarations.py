@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import Enum
 
 from pydantic import BaseModel, Field, field_validator
@@ -102,12 +103,21 @@ class FieldDeclaration(BaseModel):
         return value
 
 
+@dataclass(frozen=True)
+class SettingLink:
+    """Navigation link surfaced on a customer-config card."""
+
+    label: str
+    path: str
+
+
 class SettingDeclaration(BaseModel):
     """A customer-config component exposed for runtime editing."""
 
     component_id: str
     label: str
     description: str | None = None
+    link: SettingLink | None = None
     fields: list[FieldDeclaration] = Field(min_length=1)
 
     @property
@@ -291,7 +301,11 @@ def _quota_input(name: str, label: str, description: str) -> FieldDeclaration:
 CODEMINIONS = SettingDeclaration(
     component_id=CODEMINIONS_COMPONENT_ID,
     label="CodeMinions",
-    description=("CodeMinions sessions on the sandbox platform and the public hosts a CodeMinion may read."),
+    description=(
+        "CodeMinions sessions on the sandbox platform and the public hosts a CodeMinion may read. "
+        "Switching CodeMinions off prevents new sessions from starting but leaves existing sessions running."
+    ),
+    link=SettingLink(label="Manage sessions and snapshots", path="/settings/administration/codeminions"),
     fields=[
         FieldDeclaration(
             name="enabled",

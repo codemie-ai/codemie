@@ -28,9 +28,11 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
 
+import sqlalchemy as sa
+
 from codemie.core.constants import BUDGET_EXCEEDED as BUDGET_EXCEEDED  # noqa: PLC0414  # re-exported for the session modules
 from codemie.core.text_redaction import redact_values
-from codemie.rest_api.models.codeminions import HOSTLESS_SESSION_STATES, SessionState
+from codemie.rest_api.models.codeminions import HOSTLESS_SESSION_STATES, CodeMinionsSession, SessionState
 from codemie.service.codeminions.background_state import background_state_from_table, reconcile_background_state
 from codemie.service.codeminions.event_kinds import (
     AGENT_QUESTION,
@@ -265,6 +267,29 @@ FAILURE_MESSAGES: dict[FailureReason, str] = {
 }
 
 
+ADMIN_STATUS_VALUES: tuple[str, ...] = (
+    "starting",
+    "working",
+    "falling_asleep",
+    "sleeping",
+    "waking",
+    "recovering",
+    "stopping",
+    "stopped",
+    "failed",
+)
+
+_STATUS_TO_SIMPLE_STATE: dict[str, str] = {
+    "starting": SessionState.STARTING.value,
+    "working": SessionState.WORK.value,
+    "falling_asleep": SessionState.SUSPENDING.value,
+    "sleeping": SessionState.SUSPENDED.value,
+    "stopping": SessionState.STOPPING.value,
+    "stopped": SessionState.STOPPED.value,
+    "failed": SessionState.FAILED.value,
+}
+
+
 def status_of(
     state: str,
     recovery_snapshot_time: datetime | None = None,
@@ -279,6 +304,30 @@ def status_of(
     if value == SessionState.RESUMING.value and recovery_snapshot_time is not None and recovered_at is None:
         return STATUS_RECOVERING
     return _STATUS_NAMES.get(value, value)
+
+
+def status_sql_predicate(status: str) -> sa.ColumnElement[bool]:
+    """SQLAlchemy boolean expression matching ``status_of`` for each of ``ADMIN_STATUS_VALUES``.
+
+    ``revoked`` is orthogonal to ``status`` and is never checked here. Raises ``ValueError`` for unknown statuses.
+    """
+    if status in _STATUS_TO_SIMPLE_STATE:
+        return CodeMinionsSession.state == _STATUS_TO_SIMPLE_STATE[status]
+    if status == STATUS_RECOVERING:
+        return sa.and_(
+            CodeMinionsSession.state == SessionState.RESUMING.value,
+            CodeMinionsSession.recovery_snapshot_time.is_not(None),
+            CodeMinionsSession.recovered_at.is_(None),
+        )
+    if status == _STATUS_NAMES[SessionState.RESUMING.value]:
+        return sa.and_(
+            CodeMinionsSession.state == SessionState.RESUMING.value,
+            sa.or_(
+                CodeMinionsSession.recovery_snapshot_time.is_(None),
+                CodeMinionsSession.recovered_at.is_not(None),
+            ),
+        )
+    raise ValueError(f"Unknown session status: {status!r}")
 
 
 def redacted_setup_payload(kind: str, payload: dict[str, Any]) -> dict[str, Any]:

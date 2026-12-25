@@ -302,3 +302,13 @@ async def test_deleting_a_failed_continue_s_source_makes_no_write(repo, db_engin
     assert await delete_stop_tag(repo, snapshots, row, retained_only=True) == SnapshotRowState.DELETED
 
     assert repo.get(session.id).version == before.version
+
+
+async def test_delete_stop_tag_returns_none_while_session_is_resuming(repo, db_engine, snapshots, fake_port):
+    """Even when retained_only=False and continue_until is already cleared, RESUMING blocks deleting the tag."""
+    session = _session(repo, db_engine, continue_until=False, state=SessionState.RESUMING)
+    row = _row(db_engine, session.id, "tag-restoring")
+
+    assert await delete_stop_tag(repo, snapshots, row, retained_only=False) is None
+    assert repo.get_snapshot(row.id).state == SnapshotRowState.READY
+    assert fake_port.count("delete_snapshot") == 0

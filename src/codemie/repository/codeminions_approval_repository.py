@@ -36,15 +36,15 @@ database time read in the same statement, and a view is shown at that time.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, Engine, and_, func, or_
+from sqlalchemy import ColumnElement, Engine, and_, func, or_, update
 from sqlmodel import Session, select
 
 from codemie.clients.postgres import get_session
-from codemie.repository.conversation_decision_repository import ConversationDecisionRepository
+from codemie.repository.conversation_decision_repository import ConversationDecisionRepository, mark_changed
 from codemie.repository.decision_expiry import AtDbTime, lapsed, lapsed_sql, read_at_db_time, unexpired_sql
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOutboxMessage,
@@ -53,6 +53,7 @@ from codemie.rest_api.models.codeminions import (
     OutboxState,
     SessionState,
     SnapshotReason,
+    utcnow,
 )
 from codemie.rest_api.models.conversation_decision import ConversationDecision, DecisionSource, DecisionState
 from codemie.service.codeminions.channel.outbox import CHECKPOINT_KIND, approval_message_id
@@ -154,6 +155,41 @@ class CodeMinionsApprovalRepository:
         """Every ``pending`` approval of ``session_id`` -> ``cancelled`` (``ConversationDecisionRepository
         .cancel_pending``); the number closed."""
         return self._decisions.cancel_pending(decided_by, session_id=session_id)
+
+    def close_pending_many(
+        self,
+        session_ids: Sequence[str],
+        *,
+        decided_by: str,
+        now: datetime | None = None,
+    ) -> int:
+        """Batch-cancel pending CodeMinions approvals across ``session_ids``; returns count updated."""
+        if not session_ids:
+            return 0
+        ts = now if now is not None else utcnow()
+        chunk_size = 500
+        total = 0
+        for start in range(0, len(session_ids), chunk_size):
+            chunk = list(session_ids[start : start + chunk_size])
+            guard = (_MINION, _A.session_id.in_(chunk), _A.state == DecisionState.PENDING)
+            with get_session(self._engine) as db:
+                rows = list(db.exec(select(_A).where(*guard)).all())
+                if not rows:
+                    continue
+                result = db.exec(
+                    update(_A)
+                    .where(*guard)
+                    .values(
+                        state=DecisionState.CANCELLED,
+                        decided_by=decided_by,
+                        decided_at=ts,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                mark_changed(db, rows)
+                db.commit()
+                total += int(result.rowcount or 0)
+        return total
 
     # --- notice recovery (the reconcile pass reads these each pass) ---------------------------------------------------
 

@@ -413,7 +413,7 @@ class MinionTurnSender:
             logger.warning(f"CodeMinion decision notice step failed: {type(exc).__name__}")
 
     async def send(self, message: TurnMessage) -> AsyncIterator[str]:
-        if not feature.codeminions_enabled():
+        if not await feature.codeminions_enabled_fresh_async():
             raise ExtendedHTTPException(code=404, message="Not found")
         await asyncio.to_thread(self._refuse_file_parts, message)
         form = _form_surface(message)
@@ -514,7 +514,7 @@ class MinionTurnSender:
         already stopped, failed or stopping, or a stop recorded for after a live step, is success. Other refusals are
         the user API's HTTP answer. The call is a tracked step awaited for at most the configured deadline; past it
         the answer is success and the step goes on."""
-        if not feature.codeminions_enabled():
+        if not await feature.codeminions_enabled_fresh_async():
             return
         service = self._user_sessions(request)
         live = await asyncio.to_thread(service.live_in_chat, user, conversation_id)
@@ -526,7 +526,7 @@ class MinionTurnSender:
         """Turn-only interrupt of the conversation's live session (unrecorded ``session.interrupt`` with
         ``stop_background=False``): cancels only the active foreground reply while keeping the sandbox and running
         background tasks/monitors alive. No live session, feature off, or an already-stopped session is a no-op."""
-        if not feature.codeminions_enabled():
+        if not await feature.codeminions_enabled_fresh_async():
             return
         service = self._user_sessions(request)
         live = await asyncio.to_thread(service.live_in_chat, user, conversation_id)

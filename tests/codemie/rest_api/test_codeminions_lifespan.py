@@ -387,20 +387,21 @@ async def test_without_an_endpoint_no_owner_is_started(monkeypatch, owner_events
 
 
 @pytest.mark.asyncio
-async def test_with_the_feature_off_no_owner_is_built_or_started_despite_an_endpoint(monkeypatch, owner_events):
+async def test_with_the_feature_off_owner_starts_in_cleanup_mode_when_configured(monkeypatch, owner_events):
     monkeypatch.setenv("CODEMINIONS_SUBSTRATE_ENDPOINT", "substrate.example:443")
     app = FastAPI()
     with (
         patch("codemie.service.codeminions.feature.codeminions_enabled", return_value=False),
-        patch.object(wiring.CodeMinionsWiring, "owner", side_effect=AssertionError("owner must not be built")),
         patch.object(CodeMinionsRuntime, "availability", AsyncMock(return_value=MagicMock(available=False))),
     ):
         await _start_codeminions(app)
 
-    assert app.state.codeminions_owner is None
-    assert "owner-started" not in owner_events
-    assert "weak-checked" not in owner_events
+    assert app.state.codeminions_owner is not None
+    assert "owner-started" in owner_events
+    assert "weak-checked" in owner_events
     await _stop_codeminions(app)
+    assert app.state.codeminions_owner is None
+    assert "owner-stopped" in owner_events
 
 
 @pytest.mark.asyncio
@@ -591,16 +592,20 @@ async def test_history_pair_schedule_started_before_the_owner_and_stopped_before
 
 
 @pytest.mark.asyncio
-async def test_history_pair_schedule_not_started_without_an_endpoint_or_with_the_feature_off(monkeypatch, pairs_events):
+async def test_history_pair_schedule_not_started_without_an_endpoint_but_started_when_feature_off(
+    monkeypatch, pairs_events
+):
     app = FastAPI()
     monkeypatch.setenv("CODEMINIONS_SUBSTRATE_ENDPOINT", "")
     await _start_codeminions(app)
+    assert "pairs-started" not in pairs_events
+
     monkeypatch.setenv("CODEMINIONS_SUBSTRATE_ENDPOINT", "substrate.example:443")
     monkeypatch.setattr(feature, "codeminions_enabled", lambda: False)
     with patch.object(CodeMinionsRuntime, "availability", AsyncMock(return_value=MagicMock(available=False))):
         await _start_codeminions(app)
 
-    assert "pairs-started" not in pairs_events
+    assert "pairs-started" in pairs_events
     await _stop_codeminions(app)
 
 
@@ -621,3 +626,34 @@ async def test_history_pair_schedule_a_failed_start_is_logged_by_type_and_the_ow
     assert "ConnectionError" in messages
     assert "dsn-secret" not in messages
     await _stop_codeminions(app)
+
+
+@pytest.mark.asyncio
+async def test_lifespan_wires_and_clears_customer_config_invalidation_hooks(monkeypatch):
+    from codemie.service import customer_config_invalidation, customer_config_service
+
+    monkeypatch.setenv("CODEMINIONS_SUBSTRATE_ENDPOINT", "")
+    app = FastAPI()
+    feature.register_fresh_refresh_hook(None)
+    feature.register_async_fresh_refresh_hook(None)
+
+    real_start = customer_config_invalidation.start_customer_config_invalidation_listener
+
+    def _start_no_listen():
+        return real_start(listen=False)
+
+    with ExitStack() as stack:
+        for name, kwargs in _STARTUP_PATCHES:
+            stack.enter_context(patch(f"codemie.rest_api.main.{name}", **kwargs))
+        stack.enter_context(
+            patch(
+                "codemie.service.customer_config_invalidation.start_customer_config_invalidation_listener",
+                side_effect=_start_no_listen,
+            )
+        )
+        async with lifespan(app):
+            assert feature._fresh_refresh_hook is customer_config_service.ensure_fresh_overrides_sync
+            assert feature._async_fresh_refresh_hook is customer_config_service.ensure_fresh_overrides_async
+
+    assert feature._fresh_refresh_hook is None
+    assert feature._async_fresh_refresh_hook is None

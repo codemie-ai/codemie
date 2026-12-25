@@ -13,15 +13,23 @@
 # limitations under the License.
 
 import pytest
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from unittest.mock import AsyncMock, patch
 
 from codemie.configs.customer_config import Component, ComponentSetting
 from codemie.core.exceptions import ExtendedHTTPException
-from codemie.rest_api.main import app
 from codemie.rest_api.routers.customer_config import router
 
+app = FastAPI()
 app.include_router(router)
+
+
+@app.exception_handler(ExtendedHTTPException)
+async def _extended_http_exception_handler(_request: Request, exc: ExtendedHTTPException):
+    return JSONResponse(status_code=exc.code, content={"error": {"message": exc.message, "details": exc.details}})
+
 
 client = TestClient(app)
 
@@ -462,3 +470,22 @@ def test_get_config_with_password_min_length(mock_resolved_components):
     assert component["settings"]["enabled"] is True
     assert component["settings"]["value"] == 14
     assert isinstance(component["settings"]["value"], int)
+
+
+def test_declarations_endpoint_includes_codeminions_link_and_description(as_admin):
+    from codemie.service import customer_config_service
+
+    with patch.object(customer_config_service, "_load_overrides", new=AsyncMock(return_value={})):
+        response = client.get("/v1/config/declarations")
+
+    assert response.status_code == 200
+    body = response.json()
+    cm = next(item for item in body if item["component_id"] == "features:codeminions")
+    assert cm["link"] == {
+        "label": "Manage sessions and snapshots",
+        "path": "/settings/administration/codeminions",
+    }
+    assert "existing sessions" in (cm["description"] or "").lower()
+    others = [item for item in body if item["component_id"] != "features:codeminions"]
+    assert others
+    assert all(item["link"] is None for item in others)
