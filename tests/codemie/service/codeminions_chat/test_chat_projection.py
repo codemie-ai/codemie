@@ -1506,19 +1506,23 @@ def test_raw_input_posing_as_gateway_data_stays_plain_text():
     assert frame.thought.input_text == json.dumps(raw, ensure_ascii=False)
 
 
-def test_a_background_command_shows_its_command_redacted():
-    command = "curl https://user:secret@h.example/x"
-    frame = _single(_event("process.started", {"process_id": "tc-1", "parent_id": "tc-1", "command": command}))
-
-    assert frame.thought.input_text == "curl https://h.example/x"
-    assert frame.thought.message == ""
-
-
-@pytest.mark.parametrize(("reason", "message"), [("exited", "Finished"), ("stopped", "Stopped"), ("gone", "Ended")])
-def test_a_background_commands_end_names_its_reason(reason, message):
-    frame = _single(_event("process.ended", {"process_id": "tc-1", "parent_id": "tc-1", "reason": reason}))
-
-    assert (frame.thought.message, frame.thought.in_progress) == (message, False)
+def test_retired_process_events_are_not_projected_to_chat():
+    # SR-004 / EPMCDME-19280: process.started/ended are kept for Bash gateway.summary attribution only;
+    # background.task.* drives chat projection (covered in test_background_projection.py).
+    assert (
+        project(
+            _event("process.started", {"process_id": "tc-1", "parent_id": "tc-1", "command": "npm run dev"}),
+            PageContext(),
+        )
+        is None
+    )
+    assert (
+        project(
+            _event("process.ended", {"process_id": "tc-1", "parent_id": "tc-1", "reason": "exited"}),
+            PageContext(),
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(

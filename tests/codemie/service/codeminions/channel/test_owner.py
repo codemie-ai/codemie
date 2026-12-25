@@ -43,6 +43,7 @@ from codemie.repository.codeminions_lease_repository import CodeMinionsLeaseRepo
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsOwnerLease,
@@ -77,6 +78,7 @@ TABLES = [
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsOutboxMessage.__table__,
@@ -459,6 +461,29 @@ async def test_owner_at_capacity_warns_when_pollable_sessions_have_no_owner(worl
     await owner.sup.start()
     await _until(lambda: len(owner.sup.polling()) == 1)
     await _until(lambda: any("without an owner" in str(c.args[0]) for c in warning.call_args_list))
+
+
+async def test_owner_warns_capacity_when_unowned_remain(world, monkeypatch):
+    warning = MagicMock()
+    monkeypatch.setattr(owner_module.logger, "warning", warning)
+    world.add_session("cm-actor-2")
+    owner = world.owner("pod-a", params=PARAMS.__class__(**{**PARAMS.__dict__, "max_sessions": 1}))
+    await owner.sup.start()
+    await _until(lambda: len(owner.sup.polling()) == 1)
+    await _until(lambda: any("without an owner" in str(c.args[0]) for c in warning.call_args_list))
+
+    calls = [c for c in warning.call_args_list if "without an owner" in str(c.args[0])]
+    assert calls
+    msg = str(calls[-1].args[0])
+    extra = calls[-1].kwargs.get("extra", {})
+    assert "unowned=1" in msg
+    assert "held=1" in msg
+    assert "capacity=1" in msg
+    assert extra["alert"] == "codeminions_owner_capacity"
+    assert extra["unowned"] == 1
+    assert extra["held"] == 1
+    assert extra["capacity"] == 1
+    assert extra["owner"] == owner.sup.owner_id
 
 
 async def test_a_session_at_a_newer_contract_version_is_left_unclaimed_across_passes(engine, contract_versions):

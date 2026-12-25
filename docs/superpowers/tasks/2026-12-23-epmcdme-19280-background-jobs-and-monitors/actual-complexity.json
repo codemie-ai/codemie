@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "generated": "2026-12-23T15:48:30Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 26,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 57,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "file_change_estimate",
+      "reason": "57 files changed (7,601 insertions, 290 deletions) across contract schemas, repositories, models, codeminions services, codeminions_chat, conversation services, Alembic migration, and tests — well above the XXL threshold (16+ files)."
+    },
+    {
+      "dimension": "component_scope",
+      "reason": "4+ components across multiple subsystems including vendored E2/E3 contract sync, background ingest repository, channel routing/owner/outbox, quota enforcement/policy, session lifecycle, unified frame_home resolver, background_projection, background_materializer, and conversation feed sources."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Atomic background event ingest deduplication with delivery-uniqueness fallback, post-stop and revoked lifecycle fencing, SQL idle wakefulness (background_hold), quota force-stop (stop_background=True, limit_scope), Assistant-only history entries, and concurrent PostgreSQL partial-index rebuilds with lock_timeout."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Spans API/Models (rest_api/models/codeminions.py), Service (service/codeminions, service/codeminions_chat, service/conversation), DB-Persistence (repository + Alembic migration e19280a1b2c3 with new columns and partial unique/lookup indexes), and External/Contract (clients/codeminions_contract)."
+    }
+  ],
+  "red_flags_applied": [
+    "Changes database schema significantly: Alembic migration e19280a1b2c3 adds limit_scope and background_hold columns, creates uq_codeminions_events_background_delivery partial unique index, and rebuilds 3 partial event indexes concurrently — bumped Affected Layers from L (4) to XL (5) and Technical Risk from L (4) to XL (5)."
+  ],
+  "split_recommendation": null
+}

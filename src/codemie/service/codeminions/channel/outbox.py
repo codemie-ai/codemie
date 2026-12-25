@@ -36,9 +36,24 @@ from codemie.rest_api.models.codeminions import (
 )
 from codemie.service.codeminions.channel.content import MessageContent
 from codemie.service.codeminions.event_kinds import MESSAGE_REFUSED
-from codemie.service.codeminions.sessions.user_kinds import AgentContext, agent_view
+from codemie.service.codeminions.sessions.user_kinds import LIMIT_REASON, AgentContext, agent_view
 
-OWED_INTERRUPT_PAYLOAD = {"drop_approvals": True}  # the interrupt ahead of an owed reset drops queued approvals too
+OWED_INTERRUPT_PAYLOAD = {
+    "drop_approvals": True,
+    "stop_background": True,
+    "stop_reason": "session_stopped",
+}  # the interrupt ahead of an owed reset drops queued approvals and stops background work too
+
+WIRE_STOP_REASON_QUOTA = "quota_limit"
+WIRE_STOP_REASON_SESSION = "session_stopped"
+WIRE_STOP_REASON_MODEL = "model_changed"
+
+
+def wire_stop_reason(session_stop_reason: str | None) -> str:
+    """Map a backend session ``stop_reason`` onto the runtime E2 wire ``stop_reason``."""
+    return WIRE_STOP_REASON_QUOTA if session_stop_reason == LIMIT_REASON else WIRE_STOP_REASON_SESSION
+
+
 AGENT_KIND = "session.agent"
 MESSAGE_KIND = "session.message"
 RESET_KIND = "session.reset"
@@ -172,7 +187,7 @@ def interrupt_message_id(checkpoint_message_id: str) -> str:
 def is_owed_interrupt(row: Any) -> bool:
     """True for the ``session.interrupt`` row written ahead of an owed ``session.reset``: the only interrupt whose
     payload drops the approvals (a checkpoint attempt's interrupt carries none). Pure."""
-    return row.kind == INTERRUPT_KIND and row.payload == OWED_INTERRUPT_PAYLOAD
+    return row.kind == INTERRUPT_KIND and isinstance(row.payload, dict) and row.payload.get("drop_approvals") is True
 
 
 def deliverable(session: Any, binding: Any, row: Any) -> bool:

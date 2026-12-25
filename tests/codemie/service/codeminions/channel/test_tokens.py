@@ -26,6 +26,7 @@ from codemie.repository.codeminions_session_repository import BindActor, CodeMin
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsOutboxMessage,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsSession,
     CodeMinionsSessionSnapshot,
@@ -52,6 +53,7 @@ fake_runtime = sessions_conftest.fake_runtime
 TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,

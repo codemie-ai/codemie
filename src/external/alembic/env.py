@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from logging.config import fileConfig
+import time
 
 from sqlalchemy import pool, engine_from_config, text
 
@@ -132,6 +133,7 @@ from codemie.rest_api.models.repository_project_registration import RepositoryPr
 from codemie.rest_api.models.integration_gateway_audit import IntegrationGatewayAudit  # noqa: F401
 from codemie.rest_api.models.conversation_decision import ConversationDecision  # noqa: F401
 from codemie.rest_api.models.codeminions import (  # noqa: F401
+    CodeMinionsBackgroundTask,
     CodeMinionsBinding,
     CodeMinionsChannelPosition,
     CodeMinionsProject,
@@ -204,6 +206,47 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+_ADVISORY_LOCK_POLL_SECONDS = 0.2
+
+
+def _advisory_lock_key() -> str:
+    return f"codemie_alembic:{codemie_config.DEFAULT_DB_SCHEMA}"
+
+
+def _acquire_advisory_lock(connection, lock_key: str) -> None:
+    """Acquire a PostgreSQL session-level advisory lock without holding an active snapshot while waiting
+    (a blocking ``pg_advisory_lock`` query holds an ``xmin`` snapshot that deadlocks ``CREATE INDEX CONCURRENTLY``)."""
+    while True:
+        acquired = bool(
+            connection.execute(text("SELECT pg_try_advisory_lock(hashtext(:key))"), {"key": lock_key}).scalar()
+        )
+        connection.commit()
+        if acquired:
+            return
+        time.sleep(_ADVISORY_LOCK_POLL_SECONDS)
+
+
+def _run_with_advisory_lock(connection) -> None:
+    """Serialize parallel Alembic startups across the entire migration run (including ``autocommit_block()``
+    concurrent index builds) using a PostgreSQL session-level advisory lock."""
+    is_pg = getattr(getattr(connection, "dialect", None), "name", None) == "postgresql"
+    lock_key = _advisory_lock_key()
+    if is_pg:
+        _acquire_advisory_lock(connection, lock_key)
+    try:
+        with context.begin_transaction():
+            context.execute(f"SET search_path TO {codemie_config.DEFAULT_DB_SCHEMA}, public")
+            # Acquire lock to prevent parallel migrations
+            context.get_context()._ensure_version_table()
+            context.execute("LOCK TABLE alembic_version IN ACCESS EXCLUSIVE MODE")
+            context.run_migrations()
+    finally:
+        if is_pg:
+            connection.rollback()
+            connection.execute(text("SELECT pg_advisory_unlock(hashtext(:key))"), {"key": lock_key})
+            connection.commit()
+
+
 def run_migrations_online() -> None:
     """Run migrations in 'online' mode.
 
@@ -222,13 +265,7 @@ def run_migrations_online() -> None:
             include_object=include_object,
         )
         # context._ensure_version_table()
-
-        with context.begin_transaction():
-            context.execute(f"SET search_path TO {codemie_config.DEFAULT_DB_SCHEMA}, public")
-            # Aquire lock to prevent parallel migrations
-            context.get_context()._ensure_version_table()
-            context.execute("LOCK TABLE alembic_version IN ACCESS EXCLUSIVE MODE")
-            context.run_migrations()
+        _run_with_advisory_lock(connection)
 
 
 if context.is_offline_mode():

@@ -642,16 +642,38 @@ def test_a_gateway_summary_from_the_agent_is_a_plain_thought():
 
 
 def test_a_background_command_is_a_step_under_its_tool_call_opened_and_closed():
-    started = _event(4, "process.started", {"process_id": "tc-1", "parent_id": "tc-1", "command": "npm run dev"})
-    ended = _event(6, "process.ended", {"process_id": "tc-1", "parent_id": "tc-1", "reason": "exited"})
+    started = _event(
+        4,
+        "background.task.started",
+        {
+            "task_id": "task-1",
+            "task_kind": "command",
+            "tool_call_id": "tc-child",
+            "parent_tool_call_id": "tc-1",
+            "ancestor_tool_call_ids": ["tc-1"],
+            "label": "npm run dev",
+        },
+    )
+    ended = _event(
+        6,
+        "background.task.ended",
+        {
+            "task_id": "task-1",
+            "task_kind": "command",
+            "tool_call_id": "tc-child",
+            "parent_tool_call_id": "tc-1",
+            "ancestor_tool_call_ids": ["tc-1"],
+            "outcome": "completed",
+        },
+    )
     open_, closed = (_thought_of(frames) for frames in project_page([started, ended], _ctx()))
 
-    assert (open_.id, open_.parent_id, open_.in_progress) == ("agent:process:tc-1", "agent:tc-1", True)
-    assert open_.author_name == "Background command"
+    assert (open_.id, open_.parent_id, open_.in_progress) == ("agent:bg:task-1", "agent:tc-1", True)
+    assert open_.author_name == "npm run dev"
     assert (closed.id, closed.parent_id, closed.in_progress, closed.message) == (
-        "agent:process:tc-1",
+        "agent:bg:task-1",
         "agent:tc-1",
         False,
-        "Finished",
+        "Completed",
     )
-    assert page_ids([started], {}) == ["tc-1"]
+    assert page_ids([started], {}) == ["tc-child", "tc-1"]

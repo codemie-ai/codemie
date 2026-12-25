@@ -24,6 +24,7 @@ from sqlmodel import Session, SQLModel, select
 from codemie.configs import config
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import (
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsBinding,
     CodeMinionsSession,
@@ -52,6 +53,7 @@ TABLES = [
     CodeMinionsBinding.__table__,
     CodeMinionsComputeUsage.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
 ]
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)
 MONTH = datetime(2026, 12, 1, tzinfo=UTC)

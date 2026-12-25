@@ -443,6 +443,7 @@ class SnapshotEngine:
                 message_id,
                 since,
                 interrupt=interrupt,
+                stop_background=row.reason == SnapshotReason.STOP,
             )
             if retry_id is not None:
                 logger.info(f"CodeMinions session {session.id} stop snapshot {row.id} refused busy; retried")
@@ -469,8 +470,11 @@ class SnapshotEngine:
         quiet; a stop begun inside the grace is never forced."""
         before = await asyncio.to_thread(self._repo.get, session_id)
         requested_at = before.stop_requested_at if before is not None else None
+        limit_scope = before.limit_scope if before is not None else None
         if await asyncio.to_thread(self.end_step, session_id, step, SnapshotRowState.FAILED, None, SessionState.WORK):
-            await asyncio.to_thread(self._repo.request_stop, session_id, LIMIT_REASON, requested_at)
+            await asyncio.to_thread(
+                self._repo.request_stop, session_id, LIMIT_REASON, requested_at, limit_scope=limit_scope
+            )
             logger.info(f"CodeMinions session {session_id} limit stop refused busy; back to work, intent kept")
             await self.after_clear(session_id, step.row, SnapshotRowState.FAILED, resumed=True)
 

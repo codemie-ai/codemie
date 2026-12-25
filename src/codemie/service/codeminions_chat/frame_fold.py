@@ -28,6 +28,11 @@ so the saved tree is acyclic. ``nest_thoughts`` then puts each thought under its
 the client merge builds. The answer is the ``generated_chunk`` text only (``generated`` is set on the final frame
 alone and would double it). The test fixture ``fixtures/live_page_frames.json`` is the single source of the rule
 for server and client.
+
+Background task steps share one consolidated merge/closure rule (``apply_background_update``,
+``close_background_thought_as_stopped``) across live frame folding and post-window history materialization, aligned
+with the chat UI's ``mergeThought``: newline-delimited bounded tail accumulation (64 KiB UTF-8 cap), monotonic
+terminal guard (finished steps never revert to running), and ``aborted: True`` on ``stopped`` closure.
 """
 
 from __future__ import annotations
@@ -36,10 +41,12 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from codemie.chains.base import StreamedGenerationResult, Thought
+from codemie.service.codeminions_chat.background_projection import BG_GENERIC_AUTHORS
 from codemie.service.codeminions_chat.chat_projection import is_main_text
 
 _APPROVAL_KIND = "codeminion_approval"
 _GATEWAY_ORIGIN = "gateway"
+BG_MESSAGE_MAX_BYTES = 64 * 1024  # 64 KiB tail cap, matching UI mergeThought
 
 
 def _is_approval(thought: dict[str, Any]) -> bool:
@@ -60,6 +67,103 @@ def _is_protected_from(thought: dict[str, Any], origin: str | None) -> bool:
     return thought.get("source") == _GATEWAY_ORIGIN and origin != _GATEWAY_ORIGIN
 
 
+def _bg_task_meta(thought: dict[str, Any]) -> dict[str, Any] | None:
+    metadata = thought.get("metadata")
+    if not isinstance(metadata, dict):
+        return None
+    bg = metadata.get("background_task")
+    return bg if isinstance(bg, dict) else None
+
+
+def is_background_thought(thought: dict[str, Any]) -> bool:
+    """Whether ``thought`` carries ``metadata.background_task``."""
+    return _bg_task_meta(thought) is not None
+
+
+def is_running_background(thought: dict[str, Any]) -> bool:
+    """Whether ``thought`` represents a background task still in state ``running``."""
+    bg = _bg_task_meta(thought)
+    return bg is not None and bg.get("state") == "running"
+
+
+_is_running_background = is_running_background
+
+
+def is_terminal_background(thought: dict[str, Any]) -> bool:
+    """Whether ``thought`` represents a background task already in a terminal state (not ``running``)."""
+    bg = _bg_task_meta(thought)
+    return bg is not None and bg.get("state") != "running"
+
+
+def append_background_message(
+    existing: str | None, incoming: str | None, *, max_bytes: int = BG_MESSAGE_MAX_BYTES
+) -> str:
+    """Join non-empty ``existing`` and ``incoming`` with ``"\\n"`` and cap at the last ``max_bytes`` UTF-8 bytes
+    (matching the chat UI's ``mergeThought`` bounded tail rule)."""
+    prev = existing or ""
+    nxt = incoming or ""
+    combined = f"{prev}\n{nxt}" if prev and nxt else prev or nxt
+    raw = combined.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return combined
+    # Slice the tail and drop any leading UTF-8 continuation bytes so the result is valid UTF-8.
+    tail = raw[-max_bytes:]
+    start = 0
+    while start < len(tail) and (tail[start] & 0xC0) == 0x80:
+        start += 1
+    return tail[start:].decode("utf-8", errors="ignore")
+
+
+def close_background_thought_as_stopped(thought: dict[str, Any]) -> None:
+    """Close a still-running background task thought as ``stopped`` with ``aborted: True``."""
+    if not is_running_background(thought):
+        return
+    thought["in_progress"] = False
+    thought["aborted"] = True
+    metadata = thought.get("metadata")
+    if isinstance(metadata, dict) and isinstance(metadata.get("background_task"), dict):
+        thought["metadata"] = {
+            **metadata,
+            "background_task": {**metadata["background_task"], "state": "stopped"},
+        }
+
+
+def apply_background_update(current: dict[str, Any], incoming: dict[str, Any]) -> None:
+    """Merge ``incoming`` into ``current`` when either carries ``background_task`` metadata.
+
+    Enforces monotonic terminal state (finished steps never revert to running), newline-delimited bounded tail
+    message accumulation, preservation of specific author names and ``parent_id``, and ``aborted: True`` on
+    ``stopped`` state."""
+    if is_terminal_background(current):
+        return  # monotonic terminal guard: never revert or mutate a finished background step
+    thought_id = current.get("id")
+    parent_id = current.get("parent_id")
+    input_text = current.get("input_text")
+    current_author = current.get("author_name")
+    running_bg = is_running_background(current)
+    incoming_bg = _bg_task_meta(incoming)
+    preserved_bg = _bg_task_meta(current) if running_bg and incoming_bg is None else None
+    message = append_background_message(current.get("message"), incoming.get("message"))
+    current.update(incoming)
+    if thought_id is not None:
+        current["id"] = thought_id
+    current["message"] = message
+    current["parent_id"] = parent_id
+    if incoming.get("input_text") is None:
+        current["input_text"] = input_text
+    if (
+        running_bg
+        and current_author
+        and (preserved_bg is not None or incoming.get("author_name") in BG_GENERIC_AUTHORS)
+    ):
+        current["author_name"] = current_author
+    if preserved_bg is not None:
+        current["in_progress"] = True
+        current["metadata"] = {**(current.get("metadata") or {}), "background_task": preserved_bg}
+    elif incoming_bg is not None and incoming_bg.get("state") == "stopped":
+        current["aborted"] = True
+
+
 def _merge(thoughts: dict[str, dict[str, Any]], incoming: dict[str, Any], origin: str | None) -> None:
     _stamp_source(incoming, origin)
     current = thoughts.get(incoming["id"])
@@ -77,7 +181,24 @@ def _merge(thoughts: dict[str, dict[str, Any]], incoming: dict[str, Any], origin
         _update(current, incoming)
 
 
+def _is_session_terminal(thought: dict[str, Any], origin: str | None) -> bool:
+    """Whether a gateway-origin thought signals terminal session closure across all entries."""
+    if origin != _GATEWAY_ORIGIN:
+        return False
+    metadata = thought.get("metadata")
+    return isinstance(metadata, dict) and metadata.get("session_terminal") is True
+
+
+def _close_running_background_tasks(thoughts: dict[str, dict[str, Any]]) -> None:
+    """Close every still-running background task thought as stopped and aborted."""
+    for thought in thoughts.values():
+        close_background_thought_as_stopped(thought)
+
+
 def _update(current: dict[str, Any], incoming: dict[str, Any]) -> None:
+    if is_background_thought(current) or is_background_thought(incoming):
+        apply_background_update(current, incoming)
+        return
     message = (current.get("message") or "") + (incoming.get("message") or "")
     parent_id = current.get("parent_id")
     input_text = current.get("input_text")
@@ -118,6 +239,26 @@ def fold_frames(frames: Iterable[StreamedGenerationResult]) -> tuple[str, list[d
     return fold_origin_frames((frame, None) for frame in frames)
 
 
+def _fold_thought(thoughts: dict[str, dict[str, Any]], thought: Thought, origin: str | None) -> None:
+    dumped = thought.model_dump()
+    _merge(thoughts, dumped, origin)
+    if _is_session_terminal(dumped, origin):
+        _close_running_background_tasks(thoughts)
+
+
+def _close_thought(thought: dict[str, Any]) -> None:
+    if not is_running_background(thought):
+        thought["in_progress"] = False
+    for child in thought.get("children") or []:
+        if isinstance(child, dict):
+            _close_thought(child)
+
+
+def _close_turn_thoughts(thoughts: dict[str, dict[str, Any]]) -> None:
+    for thought in thoughts.values():
+        _close_thought(thought)
+
+
 def fold_origin_frames(
     items: Iterable[tuple[StreamedGenerationResult, str | None]],
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
@@ -126,16 +267,19 @@ def fold_origin_frames(
     chunks: list[str] = []
     thoughts: dict[str, dict[str, Any]] = {}
     envelopes: list[dict[str, Any]] = []
+    closed = False
     for frame, origin in items:
         if frame.generated_chunk:
             chunks.append(frame.generated_chunk)
         if frame.thought is not None:
-            _merge(thoughts, frame.thought.model_dump(), origin)
+            _fold_thought(thoughts, frame.thought, origin)
         if frame.a2ui is not None:
             envelopes.append(frame.a2ui)
         if frame.last:
-            for thought in thoughts.values():
-                thought["in_progress"] = False
+            closed = True
+            _close_turn_thoughts(thoughts)
+    if closed:
+        _close_turn_thoughts(thoughts)
     _drop_dangling_parents(thoughts)
     _break_cycles(thoughts)
     return "".join(chunks), list(thoughts.values()), envelopes

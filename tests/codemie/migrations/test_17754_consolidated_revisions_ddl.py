@@ -58,7 +58,7 @@ CODEMINIONS_MODELS = [
 LATER_REVISION_COLUMNS = {
     # Added by revision a9c4e7b2d5f1 (EPMCDME-18557), after the consolidated baseline 8b1d5e6f2a90.
     "codeminions_bindings": {"supports_files", "start_id", "mirrored_start_id"},
-    # ... and by revision c7d1f3a5b9e2 (EPMCDME-19144): the chat Clear.
+    # ... and by revision c7d1f3a5b9e2 (EPMCDME-19144), d4f1a8c6b329 (EPMCDME-19131), e19280a1b2c3 (EPMCDME-19280).
     "codeminions_sessions": {
         "reset_epoch",
         "reset_seq",
@@ -66,7 +66,29 @@ LATER_REVISION_COLUMNS = {
         "size",
         "usage_cursor",
         "stop_requested_at",
+        "limit_scope",
     },
+    # Added by revision e19280a1b2c3 (EPMCDME-19280): background jobs and monitors.
+    "codeminions_channel_positions": {"background_overflow_at"},
+}
+
+# Indexes added or whose partial-index predicates were widened by later revisions after baseline 8b1d5e6f2a90.
+LATER_REVISION_INDEXES = {
+    # Added by revision e19280a1b2c3 (EPMCDME-19280).
+    "uq_codeminions_events_background_delivery",
+    "ix_codeminions_events_background_task_event",
+}
+BASELINE_INDEX_PREDICATES = {
+    # Widened by revision e19280a1b2c3 (EPMCDME-19280); these are the predicates created in 8b1d5e6f2a90.
+    "ix_codeminions_session_events_activity_kinds": (
+        "kind IN ('user.message', 'user.answer', 'agent.turn_end', 'agent.question', "
+        "'approval.requested', 'approval.decided')"
+    ),
+    "ix_codeminions_session_events_opener_kinds": (
+        "kind IN ('user.message', 'user.answer', 'approval.decided', 'agent.turn_end', 'session.stopped', "
+        "'message.refused', 'session.status')"
+    ),
+    "ix_codeminions_session_events_turn_kinds": "kind IN ('agent.turn_end', 'session.stopped', 'setup.done')",
 }
 
 
@@ -165,7 +187,13 @@ def test_codeminions_creates_exactly_the_model_tables(codeminions_ddl: RecordedD
 def test_codeminions_indexes_match_models(codeminions_ddl: RecordedDdl) -> None:
     expected: dict[str, tuple[str, tuple[Any, ...], bool, str]] = {}
     for model in CODEMINIONS_MODELS:
-        expected.update(model_indexes(model.__table__))
+        for name, shape in model_indexes(model.__table__).items():
+            if name in LATER_REVISION_INDEXES:
+                continue
+            if name in BASELINE_INDEX_PREDICATES:
+                table, columns, unique, _ = shape
+                shape = (table, columns, unique, BASELINE_INDEX_PREDICATES[name])
+            expected[name] = shape
 
     assert codeminions_ddl.indexes == expected
 

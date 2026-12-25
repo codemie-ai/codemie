@@ -198,12 +198,34 @@
         "drop_approvals": {
           "type": "boolean",
           "description": "true: queued approval notes are dropped like queued messages; absent or false: they are kept and run next"
+        },
+        "stop_background": {
+          "type": "boolean",
+          "description": "true: cancel the active turn and force-stop background work and autonomous turns (default stop_reason: \"interrupted\") without setting stopped in the state file; absent or false: stop only the active foreground reply (leaving background tasks and monitors alive)"
+        },
+        "stop_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional reason for stopping background work when stop_background is true; defaults to \"interrupted\" when absent. Readers ignore other values"
         }
       }
     },
     "session.checkpoint": {
       "type": "object",
-      "description": "Open object; quiesce and fence, no git operation"
+      "description": "Open object; quiesce and fence, no git operation",
+      "properties": {
+        "stop_background": {
+          "type": "boolean",
+          "description": "true: wait only for foreground quiet, fence non-stop messages before teardown, force-stop background work and autonomous turns (default stop_reason: \"quota_limit\"), and emit closures and agent.state before checkpoint.done without setting stopped in the state file; absent or false: wait for idle including autonomous turns"
+        },
+        "stop_reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional reason for stopping background work when stop_background is true; defaults to \"quota_limit\" when absent. Readers ignore other values"
+        }
+      }
     },
     "session.resume": {
       "type": "object",

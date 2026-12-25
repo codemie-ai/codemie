@@ -38,6 +38,7 @@ from codemie.configs.logger import logger
 from codemie.core.text_redaction import redact_values
 from codemie.repository.codeminions_event_repository import StoreResult
 from codemie.service.codeminions.channel.errors import ChannelProtocolError
+from codemie.service.codeminions.event_kinds import BACKEND_ONLY_KINDS
 from codemie.service.codeminions.sessions.user_kinds import SETUP_KINDS
 
 SEQ_MAX = 2**63 - 1  # the BIGINT seq column
@@ -141,6 +142,9 @@ def _schema_reason(error: ValidationError) -> str:
 
 def _refusal(event: dict[str, Any], emitted_as: str, contract: Contract) -> tuple[str, str] | None:
     """Why a host event cannot be stored as received, as (reason code, reason), or None when it can."""
+    kind = event.get("kind")
+    if isinstance(kind, str) and kind in BACKEND_ONLY_KINDS:
+        return "contract", "contract: backend-only event kind is not allowed from host"
     try:
         contract.validate_event(event, origin="host", session=emitted_as)
     except ValidationError as e:

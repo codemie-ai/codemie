@@ -30,7 +30,7 @@ from codemie.service.conversation.turn_senders import PART_TEXT, TurnMessage, me
 def _sent(**fields) -> AssistantChatRequest:
     """A chat request as the send route builds it: the client's fields plus the route's own."""
     return AssistantChatRequest.model_validate(
-        {**fields, "conversation_id": "c-1", "stream": True, "background_task": False}
+        {**fields, "conversation_id": "c-1", "stream": True, "stream_format": "ndjson", "background_task": False}
     )
 
 
@@ -152,6 +152,23 @@ def test_a_text_only_message_is_not_refused_for_files():
     from codemie.service.conversation import turn_senders as ts
 
     ts.refuse_unsupported(_message(_sent(text="hi")), {ts.PART_TEXT})
+
+
+def test_stream_format_set_by_send_route_is_not_a_message_part_and_is_accepted_by_text_only_sender():
+    """Regression: ``routers/conversation/send.py`` sets ``stream_format="ndjson"`` on every chat request; it is a
+    route field, not a client part, so a text-only / CodeMinion sender accepts the message."""
+    chat = AssistantChatRequest.model_validate(
+        {
+            "text": "hi",
+            "conversation_id": "c-1",
+            "stream": True,
+            "stream_format": "ndjson",
+            "background_task": False,
+        }
+    )
+
+    assert message_parts(chat) == {PART_TEXT}
+    refuse_unsupported(_message(chat), {PART_TEXT})
 
 
 def test_reset_and_effective_model_are_optional_sender_methods_not_registries():

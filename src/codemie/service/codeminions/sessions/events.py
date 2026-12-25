@@ -202,9 +202,15 @@ def append_user_event_in(  # noqa: PLR0913  # the event plus the caller's transa
     )
 
 
-def _stored_stop_reason(db: Session, session_id: str) -> str | None:
-    """The ``stop_reason`` stamped on the session when its stop began (every ``-> stopped`` path reads it so)."""
-    return db.exec(select(CodeMinionsSession.stop_reason).where(CodeMinionsSession.id == session_id)).first()
+def _stored_stop_reason(db: Session, session_id: str) -> tuple[str | None, str | None]:
+    """The ``(stop_reason, limit_scope)`` stamped on the session when its stop began (every ``-> stopped`` path reads
+    it so)."""
+    row = db.exec(
+        select(CodeMinionsSession.stop_reason, CodeMinionsSession.limit_scope).where(
+            CodeMinionsSession.id == session_id
+        )
+    ).first()
+    return (row[0], row[1]) if row is not None else (None, None)
 
 
 def make_status_recorder(
@@ -217,6 +223,9 @@ def make_status_recorder(
     back."""
 
     def record(db: Session, session_id: str, old_state: str, new_state: str, fields: dict[str, Any]) -> None:
+        stop_reason, limit_scope = (
+            _stored_stop_reason(db, session_id) if new_state == SessionState.STOPPED else (None, None)
+        )
         payload = status_event_for(
             old_state,
             new_state,
@@ -225,7 +234,8 @@ def make_status_recorder(
             fields.get("failure_reason"),
             fields.get("continue_until"),
             revoked=bool(fields.get("revoked")),
-            stop_reason=_stored_stop_reason(db, session_id) if new_state == SessionState.STOPPED else None,
+            stop_reason=stop_reason,
+            limit_scope=limit_scope,
         )
         if payload is not None:
             append_user_event_in(db, session_id, SESSION_STATUS, payload, events=events)

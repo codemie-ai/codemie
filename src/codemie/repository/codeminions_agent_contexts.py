@@ -13,11 +13,11 @@
 # limitations under the License.
 
 """The grouped read behind ``agent_view`` (EPMCDME-17754): per session, its state, the channel position's generation
-and retire mark, the newest ``agent.state`` row, the question ids the current generation has already answered and
-the ones a Clear of the chat closed.
+and retire mark, the newest ``agent.state`` row, active rows from ``codeminions_background_tasks``, the question ids
+the current generation has already answered, and the ones a Clear of the chat closed.
 
-Four statements whatever the number of sessions, one per concern. Kept apart from ``codeminions_event_repository``
-because it spans the session, position, event and outbox tables.
+Five narrow indexed statements whatever the number of sessions, one per concern. Kept apart from
+``codeminions_event_repository`` because it spans the session, position, background_tasks, event and outbox tables.
 ``CodeMinionsEventRepository.agent_contexts`` wraps it.
 """
 
@@ -30,6 +30,8 @@ from sqlalchemy.orm import aliased
 from sqlmodel import Session, select
 
 from codemie.rest_api.models.codeminions import (
+    BackgroundTaskStatus,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -37,13 +39,18 @@ from codemie.rest_api.models.codeminions import (
     EventOrigin,
     OutboxState,
 )
-from codemie.service.codeminions.event_kinds import AGENT_QUESTION, AGENT_STATE, USER_ANSWER
+from codemie.service.codeminions.event_kinds import (
+    AGENT_QUESTION,
+    AGENT_STATE,
+    USER_ANSWER,
+)
 from codemie.service.codeminions.sessions.user_kinds import AgentContext
 
 _E = CodeMinionsSessionEvent
 _P = CodeMinionsChannelPosition
 _S = CodeMinionsSession
 _O = CodeMinionsOutboxMessage
+_T = CodeMinionsBackgroundTask
 _HOST_ROW = aliased(_E, name="host_row")
 NOT_DELIVERED = (OutboxState.REFUSED, OutboxState.LOST)  # an input whose message never reached the host
 
@@ -76,6 +83,36 @@ def _newest_snapshots(db: Session, session_ids: list[str]) -> dict[str, _E]:
     )
     statement = select(_E).join(newest, and_(_E.session_id == newest.c.sid, _E.ordinal == newest.c.top))
     return {row.session_id: row for row in db.exec(statement).all()}
+
+
+def _active_background_tasks(
+    db: Session,
+    session_ids: list[str],
+    generations: dict[str, int | None],
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """Per session, its running task ids and pending delivery ids for the current generation, read from the narrow
+    partial active index on ``codeminions_background_tasks``."""
+    statement = (
+        select(_T.session_id, _T.generation, _T.task_id, _T.status, _T.pending_delivery_id)
+        .where(
+            _T.session_id.in_(session_ids),
+            or_(_T.status == BackgroundTaskStatus.RUNNING, _T.pending_delivery_id.is_not(None)),
+        )
+        .order_by(_T.session_id, _T.started_at, _T.task_id)
+    )
+    active_tasks: dict[str, list[str]] = {}
+    pending_deliveries: dict[str, list[str]] = {}
+    for sid, gen, task_id, status, pending_did in db.exec(statement).all():
+        if generations.get(sid) != gen:
+            continue
+        if status == BackgroundTaskStatus.RUNNING:
+            active_tasks.setdefault(sid, []).append(task_id)
+        if pending_did is not None:
+            pending_deliveries.setdefault(sid, []).append(pending_did)
+    return (
+        {sid: tuple(dict.fromkeys(ids)) for sid, ids in active_tasks.items()},
+        {sid: tuple(dict.fromkeys(ids)) for sid, ids in pending_deliveries.items()},
+    )
 
 
 def _answered(db: Session, session_ids: list[str]) -> dict[str, set[str]]:
@@ -119,8 +156,7 @@ def _stale(db: Session, session_ids: list[str]) -> dict[str, set[str]]:
 
 def agent_contexts_in(db: Session, session_ids: Collection[str]) -> dict[str, AgentContext]:
     """Per session of ``session_ids`` that exists, the ``AgentContext`` of ``agent_view``, read in the caller's ``db``
-    in four statements whatever the number of sessions: the session and its position, the newest ``agent.state``
-    row, the answered question ids and the ones a Clear closed."""
+    in five narrow indexed statements whatever the number of sessions."""
     if not session_ids:
         return {}
     ids = list(session_ids)
@@ -130,7 +166,9 @@ def agent_contexts_in(db: Session, session_ids: Collection[str]) -> dict[str, Ag
         .outerjoin(_P, _P.session_id == _S.id)
         .where(_S.id.in_(ids))
     ).all()
+    generations = {sid: generation for sid, _state, generation, _rg, _rs, _ro in sessions}
     snapshots = _newest_snapshots(db, ids)
+    active_tasks, pending_deliveries = _active_background_tasks(db, ids, generations)
     answered = _answered(db, ids)
     stale = _stale(db, ids)
     return {
@@ -142,6 +180,8 @@ def agent_contexts_in(db: Session, session_ids: Collection[str]) -> dict[str, Ag
             answered=frozenset(answered.get(sid, ())),
             stale=frozenset(stale.get(sid, ())),
             all_stale=reset_owed is not None,
+            active_background_task_ids=active_tasks.get(sid, ()),
+            pending_delivery_ids=pending_deliveries.get(sid, ()),
         )
         for sid, state, generation, retired_generation, retired_seq, reset_owed in sessions
     }

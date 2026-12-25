@@ -74,13 +74,19 @@ _EXHAUSTED_STATES = (
 )
 
 
-def _scope_exhausted(db: Session, project: str, user: str, now: datetime) -> bool:
-    """Whether the scope is exhausted; an unreadable one counts as not exhausted (``quota_refusal_safe``)."""
-    return quota_refusal_safe(db, project, user, now) is not None
+def _exhausted_scope(db: Session, project: str, user: str, now: datetime) -> str | None:
+    """``"project"`` or ``"member"`` when the scope is exhausted, else None (an unreadable scope counts as not
+    exhausted via ``quota_refusal_safe``)."""
+    refused = quota_refusal_safe(db, project, user, now)
+    if isinstance(refused, ProjectQuota):
+        return "project"
+    if isinstance(refused, MemberQuota):
+        return "member"
+    return None
 
 
-def _exhausted_rows(db: Session, now: datetime) -> list[tuple[str, str]]:
-    """``(id, state)`` of the sessions in an exhausted scope (``quota_refusal``), oldest first: ``work`` and
+def _exhausted_rows(db: Session, now: datetime) -> list[tuple[str, str, str]]:
+    """``(id, state, scope)`` of the sessions in an exhausted scope (``quota_refusal``), oldest first: ``work`` and
     ``suspended`` ones, and the transient ``starting``, ``resuming`` and ``suspending`` ones, for which the limit
     intent is only recorded (``_record_one``) and the stop runs once the state settles."""
     rows = db.exec(
@@ -88,19 +94,20 @@ def _exhausted_rows(db: Session, now: datetime) -> list[tuple[str, str]]:
         .where(_S.project.is_not(None), _S.state.in_(_EXHAUSTED_STATES))
         .order_by(_S.created_at, _S.id)
     ).all()
-    exhausted: dict[tuple[str, str], bool] = {}
-    result: list[tuple[str, str]] = []
+    exhausted: dict[tuple[str, str], str | None] = {}
+    result: list[tuple[str, str, str]] = []
     for sid, state, project, user in rows:
         if (project, user) not in exhausted:
-            exhausted[(project, user)] = _scope_exhausted(db, project, user, now)
-        if exhausted[(project, user)]:
-            result.append((sid, state))
+            exhausted[(project, user)] = _exhausted_scope(db, project, user, now)
+        scope = exhausted[(project, user)]
+        if scope is not None:
+            result.append((sid, state, scope))
     return result
 
 
 def exhausted_session_ids(db: Session, now: datetime) -> list[str]:
     """Ids of the sessions in an exhausted scope (``_exhausted_rows``), oldest first."""
-    return [sid for sid, _state in _exhausted_rows(db, now)]
+    return [sid for sid, _state, _scope in _exhausted_rows(db, now)]
 
 
 async def stop_exhausted(repo: "CodeMinionsSessionRepository", now: datetime | None = None) -> list[str]:
@@ -110,15 +117,15 @@ async def stop_exhausted(repo: "CodeMinionsSessionRepository", now: datetime | N
     (type name only) and retried next pass. Returns the ids of the sessions it recorded or tried to record."""
     now = now or utcnow()
 
-    def read() -> list[tuple[str, str]]:
+    def read() -> list[tuple[str, str, str]]:
         with get_session(repo.engine) as db:
             return _exhausted_rows(db, now)
 
     rows = await asyncio.to_thread(read)
     handled: list[str] = []
-    for session_id, state in rows:
+    for session_id, state, scope in rows:
         try:
-            if await _record_one(repo, session_id, state):
+            if await _record_one(repo, session_id, state, scope):
                 handled.append(session_id)
         except Exception as exc:  # noqa: BLE001  # one session's failure must not end the step; retried next pass
             handled.append(session_id)
@@ -126,7 +133,7 @@ async def stop_exhausted(repo: "CodeMinionsSessionRepository", now: datetime | N
     return handled
 
 
-async def _record_one(repo: "CodeMinionsSessionRepository", session_id: str, state: str) -> bool:
+async def _record_one(repo: "CodeMinionsSessionRepository", session_id: str, state: str, scope: str) -> bool:
     """Record the intent; False when the session is skipped (a suspended session with no suspend snapshot). A
     ``starting``, ``resuming`` or ``suspending`` session only records it: the settle or a later pass honours it once
     the state settles."""
@@ -135,7 +142,7 @@ async def _record_one(repo: "CodeMinionsSessionRepository", session_id: str, sta
         and await asyncio.to_thread(repo.latest_snapshot, session_id, SnapshotReason.SUSPEND) is None
     ):
         return False
-    await asyncio.to_thread(repo.request_stop, session_id, LIMIT_REASON)
+    await asyncio.to_thread(repo.request_stop, session_id, LIMIT_REASON, limit_scope=scope)
     return True
 
 

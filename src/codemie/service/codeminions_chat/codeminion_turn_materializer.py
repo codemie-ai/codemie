@@ -54,10 +54,10 @@ from codemie.core import tool_step_states
 from codemie.core.constants import ChatRole
 from codemie.rest_api.models.conversation_decision import DecisionState
 from codemie.repository.codeminions_turn_boundaries import (
+    ENDED_TURN_KINDS,
     ENTRY_OPENING_KINDS,
-    SESSION_STOPPED,
+    OPENER_SPECS,
     TURN_BOUNDARY_KINDS,
-    TURN_END,
     Closed,
     CloseReason,
     Pairing,
@@ -72,14 +72,21 @@ from codemie.service.codeminions.sessions.user_kinds import (
     USER_MESSAGE,
 )
 from codemie.service.codeminions_chat.answer_links import drop_file_links
+from codemie.service.codeminions_chat.background_materializer import close_post_window_background_tasks
 from codemie.service.codeminions_chat.chat_projection import (
     SETUP_DONE,
     is_closing_status,
     is_setup_top,
     project_page,
 )
-from codemie.service.codeminions_chat.entry_frames import homes, relocate_late_frames, tool_step_ids
-from codemie.service.codeminions_chat.frame_fold import fold_origin_frames, nest_thoughts, turn_answer
+from codemie.service.codeminions_chat.entry_frames import entry_key_of, relocate_late_frames
+from codemie.service.codeminions_chat.frame_fold import (
+    _is_running_background,
+    fold_origin_frames,
+    nest_thoughts,
+    turn_answer,
+)
+from codemie.service.codeminions_chat.frame_home import resolve_event_homes
 from codemie.service.codeminions_chat.page_context import build_context, configured_repositories
 from codemie.service.conversation.history_materializer import bound_of
 from codemie.service.codeminions_chat.user_sessions import UserEvent, refuses_a_reset, user_event
@@ -91,7 +98,7 @@ if TYPE_CHECKING:
 
 CODEMINION_REF_KIND = "codeminion"
 CLOSED_STATE = "closed"
-MARKER_KINDS: tuple[str, ...] = (*ENTRY_OPENING_KINDS, TURN_END, SESSION_STOPPED, SETUP_DONE, LLM_REFUSED)
+MARKER_KINDS: tuple[str, ...] = (*ENTRY_OPENING_KINDS, *TURN_BOUNDARY_KINDS, SETUP_DONE, LLM_REFUSED)
 _APPROVAL_KIND = "codeminion_approval"
 _SUCCESS = "success"
 _INPUT_FIELDS = {USER_MESSAGE: "text", USER_ANSWER: "answer"}
@@ -190,7 +197,8 @@ def _after(closed: Closed) -> int:
 
 
 def _start(key: int, kind: str | None, turns: Sequence[_TurnSpan]) -> int | None:
-    if kind != USER_MESSAGE:
+    spec = OPENER_SPECS.get(kind) if kind is not None else None
+    if spec is None or not spec.queues_behind_open_turn:
         return key
     waiting = [turn for turn in turns if turn.opened < key and (turn.after is None or turn.after > key)]
     if not waiting:
@@ -349,7 +357,8 @@ def _read(
     first = min(span.key for found in wanted.values() for span in found)
     ends = [span.end for found in wanted.values() for span in found]
     upto = None if any(end is None for end in ends) else max(end for end in ends if end is not None) - 1
-    if (bound := bound_of(CODEMINION_REF_KIND)) is not None:  # a live cursor was taken first: stop where it stands
+    bound = bound_of(CODEMINION_REF_KIND)
+    if bound is not None:  # a live cursor was taken first: stop where it stands
         upto = bound if upto is None else min(upto, bound)
     rows = sources.events.visible_between(list(wanted), first - 1, upto)
     events_of: dict[str, list[UserEvent]] = {}
@@ -361,9 +370,47 @@ def _read(
     for session_id, found in wanted.items():
         session_events = events_of.get(session_id, [])
         folds |= _fold_session(
-            sources, sessions[session_id], found, markers.get(session_id, []), session_events, spans[session_id]
+            sources,
+            sessions[session_id],
+            found,
+            markers.get(session_id, []),
+            session_events,
+            spans[session_id],
+            upto=upto,
+            bound=bound,
         )
     return folds
+
+
+def _relocate_session_frames(  # noqa: PLR0913
+    events_repo: Any,
+    session_id: str,
+    spans: Sequence[EntrySpan],
+    events: Sequence[UserEvent],
+    frames: Sequence[list[StreamedGenerationResult] | None],
+    owned: dict[int, list[tuple[UserEvent, list[StreamedGenerationResult] | None]]],
+) -> None:
+    if len(spans) < 2:
+        return
+    event_ordinals = resolve_event_homes(events_repo, session_id, events)
+    event_homes = {
+        seq: key for seq, ordinal in event_ordinals.items() if (key := entry_key_of(spans, ordinal)) is not None
+    }
+    if not event_homes:
+        return
+    owned_seqs = {event.seq for pairs in owned.values() for event, _ in pairs}
+    # Also relocate events from intermediate non-requested spans whose home is a requested span (CR-023).
+    for event, page in zip(events, frames, strict=True):
+        if event.seq not in owned_seqs and (home := event_homes.get(event.seq)) in owned:
+            owned[home].append((event, page))
+    relocate_late_frames(owned, event_homes)
+
+
+def _current_generation(events_repo: Any, session_id: str) -> int | None:
+    position_fn = getattr(events_repo, "position", None)
+    pos = position_fn(session_id) if callable(position_fn) else None
+    gen = getattr(pos, "generation", None)
+    return gen if isinstance(gen, int) else None
 
 
 def _fold_session(  # noqa: PLR0913
@@ -373,6 +420,9 @@ def _fold_session(  # noqa: PLR0913
     markers: Sequence[EventMarker],
     session_events: Sequence[UserEvent],
     spans: Sequence[EntrySpan],
+    *,
+    upto: int | None = None,
+    bound: int | None = None,
 ) -> dict[tuple[str, int], _Fold]:
     """The folds of the wanted entry ``found`` spans of one session, from its visible events and markers."""
     start = min(span.key for span in found)
@@ -382,15 +432,25 @@ def _fold_session(  # noqa: PLR0913
         span.key: [(event, page) for event, page in zip(events, frames, strict=True) if span.holds(event.seq)]
         for span in found
     }
-    wanted = tool_step_ids(owned)
-    opened = sources.events.tool_call_ordinals(session.id, sorted(wanted)) if wanted else {}
-    relocate_late_frames(owned, homes(opened, spans, wanted))
+    _relocate_session_frames(sources.events, session.id, spans, events, frames, owned)
     folds: dict[tuple[str, int], _Fold] = {}
+    span_by_key: dict[int, EntrySpan] = {}
     for span in found:
         fold = _fold(session, span, spans, owned[span.key], events)
         if fold.finished:
             close_waiting_cards(fold.thoughts, _still_pending(sources.approvals, session.id, fold.thoughts))
         folds[(session.id, span.key)] = fold
+        span_by_key[span.key] = span
+    close_post_window_background_tasks(
+        sources,
+        session,
+        folds,
+        span_by_key,
+        events,
+        upto,
+        bound=bound,
+        current_generation=_current_generation(sources.events, session.id),
+    )
     return folds
 
 
@@ -411,7 +471,7 @@ def _project(  # noqa: PLR0913
         sources.approvals,
         session.id,
         events,
-        turn=sum(1 for marker in before if marker.kind == TURN_END),
+        turn=sum(1 for marker in before if marker.kind in ENDED_TURN_KINDS),
         setups=sum(1 for marker in before if marker.kind == SETUP_DONE),
         refusal_open=_refusal_open(before),
         aliases=sources.aliases,
@@ -462,10 +522,14 @@ def _fold(
 
 
 def _ended_by_status(events: Sequence[UserEvent]) -> bool:
-    """Whether the session's latest status in the entry is a failure or a stop: the host sent no turn end, and the
-    live feed closed the turn there (``chat_projection._session_status``). A later status (a recovery, a restart)
-    makes the entry run again."""
-    statuses = [event.payload for event in events if event.kind == SESSION_STATUS and isinstance(event.payload, dict)]
+    """Whether the session's latest platform status in the entry is a failure or a stop: the host sent no turn end,
+    and the live feed closed the turn there (``chat_projection._session_status``). A later status (a recovery, a
+    restart) makes the entry run again."""
+    statuses = [
+        event.payload
+        for event in events
+        if event.kind == SESSION_STATUS and event.source == "platform" and isinstance(event.payload, dict)
+    ]
     return bool(statuses) and is_closing_status(statuses[-1])
 
 
@@ -544,13 +608,13 @@ def _without_file_links(thoughts: Sequence[dict[str, Any]]) -> list[dict[str, An
 
 
 def persisted_thoughts(thoughts: Sequence[dict[str, Any]], replay_v2: bool) -> list[Thought]:
-    """``turns.filter_thoughts`` in ``replay_v2`` mode, keeping in place each setup ancestor of a kept thought
-    (``setup_ancestors_to_keep``) as the filter builds it, with its own ``aborted`` value; the result is the tree
-    (``nest_thoughts``): each thought under its parent's ``children``."""
+    """``turns.filter_thoughts`` in ``replay_v2`` mode, keeping in place each setup ancestor and each active thought
+    with its ancestors so collapsed ancestors show ongoing background work; the result is the tree (``nest_thoughts``):
+    each thought under its parent's ``children``."""
     # heavy, lazy
     from codemie.service.external_agent import turns  # noqa: PLC0415
 
-    keep = _setup_ancestors(thoughts, replay_v2)
+    keep = _setup_ancestors(thoughts, replay_v2) | _active_and_ancestors(thoughts)
     persisted: list[Thought] = []
     for thought in thoughts:
         if thought.get("id") not in keep:
@@ -565,6 +629,23 @@ def persisted_thoughts(thoughts: Sequence[dict[str, Any]], replay_v2: bool) -> l
             )
         )
     return nest_thoughts(persisted)
+
+
+def _active_and_ancestors(thoughts: Sequence[dict[str, Any]]) -> frozenset[str]:
+    """Ids of active thoughts (``in_progress`` or running ``background_task``) and all of their ``parent_id``
+    ancestors, so collapsed parent steps remain visible when a nested background task is still running."""
+    parents = {thought.get("id"): thought.get("parent_id") for thought in thoughts}
+    keep: set[str] = set()
+    for thought in thoughts:
+        thought_id = thought.get("id")
+        if not isinstance(thought_id, str):
+            continue
+        if thought.get("in_progress") or _is_running_background(thought):
+            current: Any = thought_id
+            while isinstance(current, str) and current in parents and current not in keep:
+                keep.add(current)
+                current = parents[current]
+    return frozenset(keep)
 
 
 def setup_ancestors_to_keep(thoughts: Sequence[dict[str, Any]]) -> frozenset[str]:

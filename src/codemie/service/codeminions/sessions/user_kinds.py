@@ -30,7 +30,8 @@ from typing import Any
 
 from codemie.core.constants import BUDGET_EXCEEDED as BUDGET_EXCEEDED  # noqa: PLC0414  # re-exported for the session modules
 from codemie.core.text_redaction import redact_values
-from codemie.rest_api.models.codeminions import SessionState
+from codemie.rest_api.models.codeminions import HOSTLESS_SESSION_STATES, SessionState
+from codemie.service.codeminions.background_state import background_state_from_table, reconcile_background_state
 from codemie.service.codeminions.event_kinds import (
     AGENT_QUESTION,
     AGENT_START,
@@ -38,12 +39,15 @@ from codemie.service.codeminions.event_kinds import (
     AGENT_UPDATE,
     APPROVAL_DECIDED,
     APPROVAL_REQUESTED,
+    BACKGROUND_TASK_ENDED,
+    BACKGROUND_TASK_EVENT,
+    BACKGROUND_TASK_STARTED,
+    BACKGROUND_TURN_ENDED,
+    BACKGROUND_TURN_STARTED,
     GATEWAY_DECISION,
     GATEWAY_SUMMARY,
     LLM_REFUSED,
     MESSAGE_REFUSED,
-    PROCESS_ENDED,
-    PROCESS_STARTED,
     QUOTA_WARNING,
     SESSION_PHASE,
     SESSION_STATUS,
@@ -63,6 +67,12 @@ class AgentView:
     turn: str
     input_message_id: str | None
     open_question_ids: tuple[str, ...]  # ask order
+    active_background_task_ids: tuple[str, ...] = ()
+    pending_delivery_ids: tuple[str, ...] = ()
+    background_turn_delivery_id: str | None = None
+    active_background_tasks: int = 0
+    active_background_tasks_overflow: int = 0
+    pending_deliveries_overflow: int = 0
 
 
 @dataclass(frozen=True)
@@ -81,13 +91,16 @@ class AgentContext:
     # started the new one, so no question is current.
     stale: frozenset[str] = frozenset()
     all_stale: bool = False
+    background_task_events: tuple[Any, ...] = ()
+    active_background_task_ids: tuple[str, ...] = ()
+    pending_delivery_ids: tuple[str, ...] = ()
 
     def is_stale(self, question_id: str) -> bool:
         """Whether ``question_id`` was asked before the chat's last Clear."""
         return self.all_stale or question_id in self.stale
 
 
-_HOSTLESS_STATES = frozenset({SessionState.SUSPENDED, SessionState.RESUMING, SessionState.STOPPED, SessionState.FAILED})
+_HOSTLESS_STATES = HOSTLESS_SESSION_STATES
 
 
 def agent_view(context: AgentContext) -> AgentView | None:
@@ -123,17 +136,38 @@ def agent_view(context: AgentContext) -> AgentView | None:
         else ()
     )
     input_message_id = payload.get("input_message_id")
+    if context.background_task_events:
+        bg = reconcile_background_state(
+            generation=context.generation,
+            task_events=context.background_task_events,
+            snapshot=snapshot,
+            retired=context.retired,
+        )
+    else:
+        bg = background_state_from_table(
+            generation=context.generation,
+            active_task_ids=context.active_background_task_ids,
+            pending_delivery_ids=context.pending_delivery_ids,
+            snapshot=snapshot,
+            retired=context.retired,
+        )
     return AgentView(
         state=str(payload.get("state", "")),
         turn=str(payload.get("turn", "")),
         input_message_id=input_message_id if isinstance(input_message_id, str) else None,
         open_question_ids=open_ids,
+        active_background_task_ids=bg.active_task_ids,
+        pending_delivery_ids=bg.pending_delivery_ids,
+        background_turn_delivery_id=bg.background_turn_delivery_id,
+        active_background_tasks=bg.active_background_tasks,
+        active_background_tasks_overflow=bg.active_background_tasks_overflow,
+        pending_deliveries_overflow=bg.pending_deliveries_overflow,
     )
 
 
 # The kinds that close a refusal window: a gateway refusal stays "in the turn" until the agent's turn ends or the user
 # writes again.
-REFUSAL_WINDOW_CLOSERS: tuple[str, ...] = (AGENT_TURN_END, USER_MESSAGE)
+REFUSAL_WINDOW_CLOSERS: tuple[str, ...] = (AGENT_TURN_END, BACKGROUND_TURN_ENDED, USER_MESSAGE)
 
 BACKEND_SOURCES: dict[str, str] = {
     USER_MESSAGE: "user",
@@ -161,8 +195,11 @@ VISIBLE_KINDS: frozenset[str] = frozenset(
         GATEWAY_DECISION,
         GATEWAY_SUMMARY,
         AGENT_START,
-        PROCESS_STARTED,
-        PROCESS_ENDED,
+        BACKGROUND_TASK_STARTED,
+        BACKGROUND_TASK_EVENT,
+        BACKGROUND_TASK_ENDED,
+        BACKGROUND_TURN_STARTED,
+        BACKGROUND_TURN_ENDED,
         SESSION_STATUS,
         LLM_REFUSED,
         QUOTA_WARNING,
@@ -300,9 +337,13 @@ def _revoked_event(new_state: SessionState) -> dict[str, Any] | None:
 
 
 def _stopped_fields(
-    new_state: SessionState, continue_until: datetime | None, stop_reason: str | None
+    new_state: SessionState,
+    continue_until: datetime | None,
+    stop_reason: str | None,
+    limit_scope: str | None = None,
 ) -> dict[str, Any]:
-    """The ``continue_until`` window and the ``limit`` reason a ``stopped`` status carries; else empty."""
+    """The ``continue_until`` window and the ``limit`` reason (with ``limit_scope`` when known) a ``stopped`` status
+    carries; else empty."""
     if new_state != SessionState.STOPPED:
         return {}
     fields: dict[str, Any] = {}
@@ -310,6 +351,8 @@ def _stopped_fields(
         fields["continue_until"] = _iso(continue_until)
     if stop_reason == LIMIT_REASON:
         fields["reason"] = LIMIT_REASON
+        if limit_scope is not None:
+            fields["limit_scope"] = limit_scope
     return fields
 
 
@@ -322,6 +365,7 @@ def status_event_for(  # noqa: PLR0913  # collaborators injected explicitly
     continue_until: datetime | None = None,
     revoked: bool = False,
     stop_reason: str | None = None,
+    limit_scope: str | None = None,
 ) -> dict[str, Any] | None:
     """The ``session.status`` payload of the transition ``old -> new``, or None when the state did not change.
 
@@ -333,7 +377,8 @@ def status_event_for(  # noqa: PLR0913  # collaborators injected explicitly
     A ``revoked`` session ends as ``{"status": "stopped", "reason": "revoked"}`` with no window, when ``new`` is
     ``stopped`` or ``failed`` and even when the state did not change (the revoke's own event); a revoked session's
     move into any other state emits nothing, so no ``stopping`` follows the revoke's ``stopped``. A ``stopped`` that
-    carries ``stop_reason`` ``limit`` also has ``reason`` ``limit`` (the chat tells the owner why).
+    carries ``stop_reason`` ``limit`` also has ``reason`` ``limit`` (the chat tells the owner why) and ``limit_scope``
+    when known.
     """
     old_state, new_state = SessionState(old), SessionState(new)
     if revoked:
@@ -353,5 +398,5 @@ def status_event_for(  # noqa: PLR0913  # collaborators injected explicitly
         event["reason"] = RECOVERED_REASON
         if recovery_snapshot_time is not None:
             event["snapshot_time"] = _iso(recovery_snapshot_time)
-    event.update(_stopped_fields(new_state, continue_until, stop_reason))
+    event.update(_stopped_fields(new_state, continue_until, stop_reason, limit_scope))
     return event

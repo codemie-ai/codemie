@@ -32,6 +32,7 @@ from codemie.repository.codeminions_session_repository import CodeMinionsSession
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOwnerLease,
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -81,6 +82,7 @@ TABLES = [
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,

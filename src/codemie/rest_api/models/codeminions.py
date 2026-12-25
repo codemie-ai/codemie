@@ -57,6 +57,7 @@ OUTBOX_TABLE = "codeminions_outbox"
 EVENT_COUNTERS_TABLE = "codeminions_event_counters"
 PROJECTS_TABLE = "codeminions_projects"
 TURN_ENDS_TABLE = "codeminions_turn_ends"
+BACKGROUND_TASKS_TABLE = "codeminions_background_tasks"
 
 ON_DELETE_SET_NULL = "SET NULL"
 SESSION_ID_FOREIGN_KEY = f"{SESSIONS_TABLE}.id"
@@ -91,12 +92,12 @@ STEP_INVARIANT_SQL = (
 )
 TAKING_ROW_SQL = "state = 'taking'"
 SESSION_EVENT_TURN_KINDS_INDEX_NAME = "ix_codeminions_session_events_turn_kinds"
-SESSION_EVENT_TURN_KINDS_SQL = "kind IN ('agent.turn_end', 'session.stopped', 'setup.done')"
+SESSION_EVENT_TURN_KINDS_SQL = "kind IN ('agent.turn_end', 'session.stopped', 'setup.done', 'background.turn.ended')"
 # A superset of the rows the turn pairing reads (``codeminions_turn_boundaries.OPENER_RULE_KINDS``).
 SESSION_EVENT_OPENER_KINDS_INDEX_NAME = "ix_codeminions_session_events_opener_kinds"
 SESSION_EVENT_OPENER_KINDS_SQL = (
     "kind IN ('user.message', 'user.answer', 'approval.decided', 'agent.turn_end', 'session.stopped', "
-    "'message.refused', 'session.status')"
+    "'message.refused', 'session.status', 'background.turn.started', 'background.turn.ended')"
 )
 SESSION_EVENT_TOOL_CALL_INDEX_NAME = "ix_codeminions_events_tool_call_id"
 SESSION_EVENT_TOOL_CALL_SQL = "kind = 'agent.update' AND payload->'update'->>'sessionUpdate' = 'tool_call'"
@@ -106,8 +107,17 @@ SESSION_EVENT_AGENT_STATE_SQL = f"kind = '{AGENT_STATE}'"
 SESSION_EVENT_ACTIVITY_KINDS_INDEX_NAME = "ix_codeminions_session_events_activity_kinds"
 SESSION_EVENT_ACTIVITY_KINDS_SQL = (
     "kind IN ('user.message', 'user.answer', 'agent.turn_end', 'agent.question', "
-    "'approval.requested', 'approval.decided')"
+    "'approval.requested', 'approval.decided', "
+    "'background.task.started', 'background.task.event', 'background.task.ended', "
+    "'background.turn.started', 'background.turn.ended')"
 )
+SESSION_EVENT_BACKGROUND_DELIVERY_INDEX_NAME = "uq_codeminions_events_background_delivery"
+SESSION_EVENT_BACKGROUND_DELIVERY_SQL = "kind = 'background.turn.started'"
+SESSION_EVENT_BACKGROUND_TASK_EVENT_INDEX_NAME = "ix_codeminions_events_background_task_event"
+SESSION_EVENT_BACKGROUND_TASK_EVENT_SQL = "kind = 'background.task.event'"
+BACKGROUND_TASKS_ACTIVE_INDEX_NAME = "ix_codeminions_background_tasks_active"
+BACKGROUND_TASKS_ACTIVE_SQL = "status = 'running' OR pending_delivery_id IS NOT NULL"
+BACKGROUND_TASKS_SESSION_STATUS_INDEX_NAME = "ix_codeminions_background_tasks_session_status"
 # Host events number their own generations from 1; gateway events have one gap-free stream at generation 0.
 EVENT_ORIGIN_SQL = "(origin = 'host' AND generation >= 1) OR (origin = 'gateway' AND generation = 0)"
 # A session's settings by phase; stored with both keys, as empty lists when none were given.
@@ -142,6 +152,26 @@ class SessionState(StrEnum):
     STOPPING = "stopping"
     STOPPED = "stopped"
     FAILED = "failed"
+
+
+class BackgroundTaskStatus(StrEnum):
+    """Lifecycle status of one row in ``codeminions_background_tasks``."""
+
+    RUNNING = "running"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    STOPPED = "stopped"
+    UNKNOWN = "unknown"
+
+
+# Shared lower-layer session state sets (reused by repositories and services without layering inversion).
+TERMINAL_SESSION_STATES: frozenset[SessionState] = frozenset({SessionState.STOPPED, SessionState.FAILED})
+INACTIVE_BACKGROUND_STATES: frozenset[SessionState] = frozenset(
+    {SessionState.SUSPENDED, SessionState.STOPPED, SessionState.FAILED}
+)
+HOSTLESS_SESSION_STATES: frozenset[SessionState] = frozenset(
+    {SessionState.SUSPENDED, SessionState.RESUMING, SessionState.STOPPED, SessionState.FAILED}
+)
 
 
 class SessionPhase(StrEnum):
@@ -291,6 +321,8 @@ class CodeMinionsSession(SQLModel, table=True):
     )
     # The session size; the quota policy maps it to its compute coefficient and concurrency weight.
     size: str = Field(sa_column=Column("size", Text, nullable=False, server_default="standard"))
+    # Which quota scope triggered a compute-limit stop (for example ``project`` or ``member``).
+    limit_scope: str | None = Field(default=None, sa_column=Column("limit_scope", Text, nullable=True))
 
 
 class CodeMinionsBinding(SQLModel, table=True):
@@ -404,6 +436,22 @@ class CodeMinionsSessionEvent(SQLModel, table=True):
             postgresql_where=text(SESSION_EVENT_AGENT_STATE_SQL),
             sqlite_where=text(SESSION_EVENT_AGENT_STATE_SQL),
         ),
+        Index(
+            SESSION_EVENT_BACKGROUND_DELIVERY_INDEX_NAME,
+            "session_id",
+            text("(payload->>'delivery_id')"),
+            unique=True,
+            postgresql_where=text(SESSION_EVENT_BACKGROUND_DELIVERY_SQL),
+            sqlite_where=text(SESSION_EVENT_BACKGROUND_DELIVERY_SQL),
+        ),
+        Index(
+            SESSION_EVENT_BACKGROUND_TASK_EVENT_INDEX_NAME,
+            "session_id",
+            "generation",
+            text("(payload->>'event_id')"),
+            postgresql_where=text(SESSION_EVENT_BACKGROUND_TASK_EVENT_SQL),
+            sqlite_where=text(SESSION_EVENT_BACKGROUND_TASK_EVENT_SQL),
+        ),
     )
 
     id: str = Field(default_factory=_new_id, primary_key=True)
@@ -444,6 +492,46 @@ class CodeMinionsChannelPosition(SQLModel, table=True):
     # The channel position a retired stream stopped at; both null while the stream has not been retired.
     retired_generation: int | None = Field(default=None, sa_column=Column("retired_generation", Integer, nullable=True))
     retired_seq: int | None = Field(default=None, sa_column=Column("retired_seq", BigInteger, nullable=True))
+    # Naive UTC timestamp when the host first reported overflow (>256 active tasks or pending deliveries);
+    # cleared when overflow drops to 0 or the session leaves active work. Bounded by the idle backstop.
+    background_overflow_at: datetime | None = Field(default=None)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class CodeMinionsBackgroundTask(SQLModel, table=True):
+    """Live state of one host background task (command, subagent, monitor, or future kind) in a generation.
+
+    Maintained in O(1) per event during ingest so idle checks and status views use narrow indexed queries instead of
+    scanning raw session events.
+    """
+
+    __tablename__ = BACKGROUND_TASKS_TABLE
+    __table_args__ = (
+        Index(BACKGROUND_TASKS_SESSION_STATUS_INDEX_NAME, "session_id", "status"),
+        Index(
+            BACKGROUND_TASKS_ACTIVE_INDEX_NAME,
+            "session_id",
+            "generation",
+            postgresql_where=text(BACKGROUND_TASKS_ACTIVE_SQL),
+            sqlite_where=text(BACKGROUND_TASKS_ACTIVE_SQL),
+        ),
+    )
+
+    session_id: str = Field(foreign_key=SESSION_ID_FOREIGN_KEY, ondelete="CASCADE", primary_key=True)
+    generation: int = Field(primary_key=True)
+    task_id: str = Field(sa_column=Column("task_id", String(128), primary_key=True))
+    task_kind: str = Field(
+        default="unknown", sa_column=Column("task_kind", String(128), nullable=False, server_default="unknown")
+    )
+    status: str = Field(
+        default=BackgroundTaskStatus.RUNNING,
+        sa_column=Column("status", String(32), nullable=False, server_default=BackgroundTaskStatus.RUNNING),
+    )
+    pending_delivery_id: str | None = Field(
+        default=None, sa_column=Column("pending_delivery_id", String(128), nullable=True)
+    )
+    started_at: datetime = Field(default_factory=utcnow)
+    ended_at: datetime | None = Field(default=None)
     updated_at: datetime = Field(default_factory=utcnow)
 
 

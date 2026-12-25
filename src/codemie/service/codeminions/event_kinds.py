@@ -36,6 +36,13 @@ RESET_DONE = "session.reset.done"  # the host forgot its agent session (the answ
 PROCESS_STARTED = "process.started"
 PROCESS_ENDED = "process.ended"
 
+# Background tasks and autonomous post-turn deliveries.
+BACKGROUND_TASK_STARTED = "background.task.started"
+BACKGROUND_TASK_EVENT = "background.task.event"
+BACKGROUND_TASK_ENDED = "background.task.ended"
+BACKGROUND_TURN_STARTED = "background.turn.started"
+BACKGROUND_TURN_ENDED = "background.turn.ended"
+
 # Approvals and the integration gateway.
 APPROVAL_REQUESTED = "approval.requested"
 APPROVAL_DECIDED = "approval.decided"
@@ -48,6 +55,18 @@ USER_ANSWER = "user.answer"
 SESSION_STATUS = "session.status"
 LLM_REFUSED = "llm.refused"
 QUOTA_WARNING = "quota.warning"
+BACKGROUND_EVENT_IGNORED = "background.event.ignored"
+
+BACKEND_ONLY_KINDS: frozenset[str] = frozenset(
+    {
+        USER_MESSAGE,
+        USER_ANSWER,
+        SESSION_STATUS,
+        LLM_REFUSED,
+        QUOTA_WARNING,
+        BACKGROUND_EVENT_IGNORED,
+    }
+)
 
 
 def is_shutdown_turn_end(kind: str, payload: object) -> bool:

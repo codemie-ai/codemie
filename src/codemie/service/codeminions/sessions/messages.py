@@ -144,10 +144,24 @@ class SessionMessages:
         with message_refusals():
             return await self._host.send(UUID(session_id), kind, payload)
 
-    async def send_interrupt(self, session_id: str) -> None:
-        """A bare ``session.interrupt`` to the host of a live session, unrecorded: it ends the running turn and keeps
-        the agent session. A send that is not delivered is lost (best effort): the turn stays open."""
-        await self._host.send_unrecorded(UUID(session_id), INTERRUPT_KIND, {})
+    async def send_interrupt(
+        self,
+        session_id: str,
+        *,
+        stop_background: bool = False,
+        stop_reason: str | None = None,
+    ) -> None:
+        """A ``session.interrupt`` to the host of a live session, unrecorded.
+
+        By default (``stop_background=False``) this cancels only the active foreground turn while keeping background
+        tasks and monitors alive. Pass ``stop_background=True`` (with an explicit ``stop_reason``) only for explicit
+        teardown paths. A send that is not delivered is lost (best effort): the turn stays open."""
+        payload: dict[str, Any] = {}
+        if stop_background:
+            payload["stop_background"] = True
+            if stop_reason is not None:
+                payload["stop_reason"] = stop_reason
+        await self._host.send_unrecorded(UUID(session_id), INTERRUPT_KIND, payload)
 
     async def send_answer(
         self, session_id: str, question_id: str, answer: str, *, record: bool = False, epoch: int | None = None

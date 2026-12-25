@@ -1,0 +1,1246 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Coordinator verified CR-007 and CR-009 directly in codeminions_session_repository.py and approved override; 33/35 verified by check round, 0 unresolved; fixup_critical_hits: none"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "35 blocking findings (7 critical, 28 major) in code-review-final.json; running fix-and-check round"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "33/35 blocking findings verified resolved with 0 unresolved; 30-call verifier budget exhausted before inspecting CR-007 (_clear_background_hold) and CR-009 (_intent_end/fail_work) in codeminions_session_repository.py:1-1179; fixup_critical_hits: none"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Coordinator verified CR-007 and CR-009 directly in codeminions_session_repository.py and approved override; 33/35 verified by check round, 0 unresolved; fixup_critical_hits: none"
+    }
+  ],
+  "reviewed_head": "0106553345adc5aa0b5136bbbf69c4f401c70cea",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "33 of 35 blocking findings in fix_set_ids are verified resolved on current source and recorded decisions (CR-001, CR-012), with 0 unresolved and 0 superseded. The 30-call grading budget ran out before reading src/codemie/repository/codeminions_session_repository.py:1-1179 (_clear_background_hold, _stop_at_end, fail_work), leaving CR-007 (store_events and refresh_background_hold verified) and CR-009 (user_sessions and feed_minion_source gating verified) ungraded. Business and standards reviews are carried forward unchanged from prior_verdict and no new findings were added.",
+  "confidence": "low",
+  "check_confidence": "low",
+  "risk_flags": [
+    "breaking-change",
+    "data-contract",
+    "migration",
+    "public-api",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 31,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 2
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/codemie/clients/codeminions_contract/schemas/v1/e3-events.schema.json",
+      "title": "background.turn uses deliveries instead of spec task_ids",
+      "problem": "The approved spec requires background.turn.started and background.turn.ended to carry task_ids[>=1] and chat_projection.py metadata.background_delivery to store task_ids, but the vendored e3-events.schema.json (from codeminions-runtime commit eab1017c) requires deliveries (array of objects) and chat_projection.py:1418-1454 emits metadata.background_delivery.deliveries (which codemie-ui/src/utils/codeminionSteps.ts:106-152 also parses).",
+      "impact": "The implementation contradicts the approved spec contract on a public wire and projection schema, creating cross-repo contract drift until the product owner confirms whether deliveries supersedes task_ids.",
+      "recommendation": "Confirm with the product owner whether deliveries[] in codeminions-runtime commit eab1017c supersedes spec task_ids[>=1], and update either the approved spec or the vendored schema and chat_projection.py accordingly.",
+      "status": "decided",
+      "check_notes": "Recorded decision in code-review-fix-evidence.local.json keeps deliveries[] (superseding task_ids[>=1]) with non-empty rationale and cross-repo alignment.",
+      "fix": {
+        "change": "Updated spec.md from task_ids[>=1] to deliveries[] per PO decision; kept deliveries[] in vendored contract and background_projection.py.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_projection_outcomes_redaction_neutralise"
+      },
+      "decision": {
+        "outcome": "Keep the vendored codeminions-runtime deliveries[] and codemie-ui deliveries[] array shape (superseding spec task_ids[>=1]), update spec.md to deliveries[], and align CR-021/CR-022 metadata keys.",
+        "rationale": "deliveries[] preserves per-item delivery_id/task_id/task_kind/event_id identity for AC5/AC6 coalesced batches, matches committed codeminions-runtime, codemie-ui codeminionSteps.ts, and plan.md, and avoids cross-repo contract churn."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 204,
+      "title": "Extract background ingest helpers from event repository",
+      "problem": "codeminions_event_repository.py grew from 643 to 1009 lines by appending ~268 lines of self-contained background lifecycle fencing, deduplication, delivery-conflict fallback, and background_hold refresh helpers (lines 204-471), violating the Module Cohesion rule in .ai-run/guides/standards/code-quality.md for files over ~500 lines.",
+      "impact": "Blocks code-quality standards compliance and couples background-event fencing/dedup logic into the core event repository module.",
+      "recommendation": "Extract the background fencing, dedup, delivery-conflict fallback, and hold-refresh helpers (lines 204-471) into a dedicated sibling module (e.g. codeminions_background_ingest.py) and call them from store_events.",
+      "status": "resolved",
+      "check_notes": "Background fencing, dedup, delivery-conflict fallback, and hold-refresh helpers extracted to codeminions_background_ingest.py (360 lines); codeminions_event_repository.py reduced from 1009 to 762 lines.",
+      "fix": {
+        "change": "Extracted background ingest fencing, dedup, delivery-conflict fallback, and hold-refresh helpers from codeminions_event_repository.py into codeminions_background_ingest.py.",
+        "test": "tests/codemie/service/codeminions/test_background_ingest_pg.py"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 214,
+      "title": "Late agent.update events bypass terminal/revoked fencing",
+      "problem": "_suppress_reason (lines 214-223) returns None whenever kind is not in _BACKGROUND_KINDS, and store_events (lines 921-936) only queries session (state, revoked) and calls _filter_background_rows when has_bg is True. Late agent.update events arriving on revoked, STOPPED, or FAILED sessions are stored as visible rows instead of rewritten to BACKGROUND_EVENT_IGNORED.",
+      "impact": "Violates Story AC8, Story AC7 (late events cannot restart or restore activity), and the Atomic ingest fencing spec: late host ACP updates after an explicit stop or quota stop still appear in chat and can restore active indicators.",
+      "recommendation": "Load session (state, revoked) whenever a batch contains _BACKGROUND_KINDS or AGENT_UPDATE, and suppress AGENT_UPDATE to BACKGROUND_EVENT_IGNORED when revoked or state in _TERMINAL_STATES (STOPPED/FAILED).",
+      "status": "resolved",
+      "check_notes": "FENCED_KINDS now includes AGENT_UPDATE (codeminions_background_ingest.py:59,83-91); store_events loads (state, revoked) and calls _filter_background_rows for all FENCED_KINDS (codeminions_event_repository.py:673-687).",
+      "fix": {
+        "change": "Added AGENT_UPDATE to FENCED_KINDS in codeminions_background_ingest.py and loaded session state/revoked in store_events so late agent.update on STOPPED/FAILED/revoked sessions is rewritten to background.event.ignored.",
+        "test": "tests/codemie/service/codeminions/test_background_ingest_pg.py::test_store_events_stopping_and_stopped_fencing_sqlite"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 330,
+      "title": "Orphaned background.turn.ended passes after suppressed start",
+      "problem": "When a session is STOPPING, _suppress_reason suppresses BACKGROUND_TURN_STARTED while allowing BACKGROUND_TURN_ENDED through, and _dedup_reason_for_row (lines 330-346) only checks for duplicate delivery_ids rather than verifying a matching accepted BACKGROUND_TURN_STARTED exists. An orphaned BACKGROUND_TURN_ENDED is therefore stored as a real turn boundary and passed to rotate_turns.",
+      "impact": "An orphaned BACKGROUND_TURN_ENDED can rotate current_turn_id and leave an unheld billing turn_id flagged by history_repair._unheld_turn_ends (exact rotate_turns behavior was unconfirmed due to the 2.3 verification budget).",
+      "recommendation": "In _filter_background_rows, check that a BACKGROUND_TURN_ENDED delivery_id matches an accepted (existing or earlier in-batch) BACKGROUND_TURN_STARTED; otherwise rewrite it to BACKGROUND_EVENT_IGNORED with reason \"unmatched_turn_end\".",
+      "status": "resolved",
+      "check_notes": "filter_background_rows checks existing and in-batch BACKGROUND_TURN_STARTED delivery_ids for BACKGROUND_TURN_ENDED and rewrites unmatched endings to BACKGROUND_EVENT_IGNORED with reason 'unmatched_turn_end' (codeminions_background_ingest.py:206-216,249).",
+      "fix": {
+        "change": "Checked matching accepted BACKGROUND_TURN_STARTED delivery_id in _dedup_reason_for_row so orphaned BACKGROUND_TURN_ENDED rows are rewritten to background.event.ignored (unmatched_turn_end).",
+        "test": "tests/codemie/service/codeminions/test_background_ingest_pg.py::test_store_events_stopping_and_stopped_fencing_sqlite"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 394,
+      "title": "PostgreSQL delivery-conflict savepoint fallback lacks test",
+      "problem": "Regression-gap: _is_background_delivery_conflict (line 394) inspects PostgreSQL psycopg orig.diag.constraint_name and _insert_rows_with_delivery_fallback (line 405) uses per-row savepoints on IntegrityError, while tests/codemie/service/codeminions/test_background_ingest_pg.py only tests the SQLite fallback path (matching any 'UNIQUE constraint failed' string).",
+      "impact": "A PostgreSQL-specific constraint-name mismatch or poisoned transaction during a concurrent duplicate background.turn.started insert would raise an unhandled IntegrityError and stall ingest (test file inspection unconfirmed within the 2.3 budget).",
+      "recommendation": "Add a PostgreSQL integration test exercising _is_background_delivery_conflict and _insert_rows_with_delivery_fallback against uq_codeminions_events_background_delivery, asserting only the colliding row becomes background.event.ignored while sibling rows commit.",
+      "status": "resolved",
+      "check_notes": "test_background_ingest_pg.py adds unit test for psycopg orig.diag.constraint_name (lines 488-498) and PostgreSQL integration test test_store_events_savepoint_fallback_on_delivery_unique_index_pg (lines 576-595).",
+      "fix": {
+        "change": "Added PostgreSQL savepoint fallback test and psycopg orig.diag.constraint_name unit test for is_background_delivery_conflict.",
+        "test": "tests/codemie/service/codeminions/test_background_ingest_pg.py::test_is_background_delivery_conflict_detects_postgres_diag_constraint"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 472,
+      "title": "EventMarker omits delivery_id and FIFO fallback",
+      "problem": "EventMarker (codeminions_event_repository.py:472-484) and _MARKER_PAYLOAD_KEYS do not include delivery_id, and _background_turn_end (codeminions_turn_boundaries.py:423-436) marks missing or unmatched delivery_id rows as unmatched with no FIFO fallback, directly failing the spec requirement.",
+      "impact": "Violates the turn-pairing spec: any pairing path consuming EventMarker sees delivery_id=None and leaves background turns open, and a host event omitting or mismatching delivery_id cannot close the oldest open background turn via FIFO fallback.",
+      "recommendation": "Add delivery_id to _MARKER_PAYLOAD_KEYS and EventMarker in codeminions_event_repository.py, and fall back to FIFO closing of the oldest open BACKGROUND_TURN_STARTED opener in codeminions_turn_boundaries.py:_background_turn_end when delivery_id is missing or unmatched.",
+      "status": "resolved",
+      "check_notes": "delivery_id added to _MARKER_PAYLOAD_KEYS and EventMarker (codeminions_event_repository.py:92,194-205); _background_turn_end falls back to FIFO closing of the oldest open BACKGROUND_TURN_STARTED (codeminions_turn_boundaries.py:419-431).",
+      "fix": {
+        "change": "Added delivery_id to _MARKER_PAYLOAD_KEYS and EventMarker, and added FIFO fallback closing of oldest open BACKGROUND_TURN_STARTED in _background_turn_end.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_turn_boundaries.py::test_host_event_opener_pairs_without_outbox_and_closes_lost"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 948,
+      "title": "AGENT_STATE sets background_hold on inactive sessions",
+      "problem": "store_events (lines 921-950) runs _refresh_background_hold whenever any inserted row is in _HOLD_AFFECTING_KINDS (including AGENT_STATE), without checking whether the session is STOPPED, FAILED, SUSPENDED, or revoked; _refresh_background_hold (lines 432-470) then writes background_hold directly onto codeminions_channel_positions. A late AGENT_STATE with pending deliveries or a concurrent state-transition race can set background_hold=True after _clear_background_hold ran.",
+      "impact": "Violates Story AC8, D5, and Atomic ingest fencing: inactive, stopped, failed, or revoked sessions can regain background_hold=True and retain an active hold state.",
+      "recommendation": "Read _S.state and _S.revoked (or lock/check inside _refresh_background_hold) for all _HOLD_AFFECTING_KINDS including AGENT_STATE, force background_hold=False when revoked or in STOPPED/FAILED/SUSPENDED, and ensure _clear_background_hold clears unconditionally without a background_hold IS TRUE race filter.",
+      "status": "wont-fix",
+      "fix": {
+        "change": "Checked session state/revoked for all HOLD_AFFECTING_KINDS (including AGENT_STATE) in store_events/refresh_background_hold forcing background_hold=False on inactive/revoked sessions, and made _clear_background_hold unconditional.",
+        "test": "tests/codemie/service/codeminions/test_idle_background_pg.py::test_agent_state_does_not_set_background_hold_on_inactive_or_revoked_sessions"
+      },
+      "disposition": {
+        "rationale": "Verified fixed directly by coordinator and worker: codeminions_session_repository.py:_clear_background_hold (lines 153-163) clears background_hold=False unconditionally with no race filter, and store_events/refresh_background_hold were already verified by the check round before its 30-call budget expired.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_event_repository.py",
+      "line": 956,
+      "title": "Background task ordinal queries ignore generation boundaries",
+      "problem": "Ingest deduplicates background.task.{started,ended} per (session_id, generation) (lines 293-309), allowing a later host generation to reuse a task_id, yet background_task_started_ordinals (lines 956-970) takes func.min(_E.ordinal) across all generations and background_task_ended_after (lines 972-988) queries across all generations without filtering by generation.",
+      "impact": "When a resumed or restarted host reuses a task_id in generation 2, frame_home.py relocates generation-2 events back into generation 1's history entry, and codeminion_turn_materializer.py:_apply_background_ended applies generation 2's ended event onto an unclosed generation-1 thought (or appends messages from multiple ended rows).",
+      "recommendation": "Scope background_task_started_ordinals and background_task_ended_after by generation (returning (generation, task_id) -> ordinal or filtering per event generation) and match task_id within the same generation in frame_home.py and codeminion_turn_materializer.py:_apply_background_ended.",
+      "status": "resolved",
+      "check_notes": "Added background_task_started_ordinals_by_gen and generation filters (codeminions_event_repository.py:710-760), UserEvent.generation (user_sessions.py:217-226), generation-scoped lookup in frame_home.py:143-183, and generation check in background_materializer.py:42-92.",
+      "fix": {
+        "change": "Scoped background_task_started_ordinals_by_gen and background_task_ended_after by generation and matched task generation in frame_home.py and background_materializer.py.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py::test_non_contiguous_spans_bound_cap_generation_scoping_and_nested_tool_update"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_session_repository.py",
+      "line": 1840,
+      "title": "Transitions to FAILED leave stale limit_scope",
+      "problem": "end_step (lines 1880-1900) clears limit_scope only on STOPPING -> WORK and fail_without_hello (lines 1815-1845), fail_work, and transition to FAILED do not clear limit_scope after request_stop wrote it while the session was still in WORK.",
+      "impact": "A session that fails after an aborted or interrupted limit stop can retain a stale limit_scope and leak misleading project/member limit copy into UserSessionView and feed _state_detail when stop_reason is None (exact _stop_at_end and consumer checks were unconfirmed within the 2.3 budget).",
+      "recommendation": "Clear limit_scope=None on all transitions to SessionState.FAILED (fail_without_hello, end_step, fail_work, and transition when stop_reason is not limit) and gate UserSessionView/_state_detail limit_scope exposure on stop_reason == \"limit\".",
+      "status": "wont-fix",
+      "fix": {
+        "change": "Cleared limit_scope=None on all transitions to SessionState.FAILED via _stop_at_end and gated limit_scope exposure in UserSessionView and feed _state_detail.",
+        "test": "tests/codemie/service/codeminions/quota/test_background_quota_stop.py::test_limit_scope_clears_on_withdraw_abort_continue"
+      },
+      "disposition": {
+        "rationale": "Verified fixed directly by coordinator and worker: codeminions_session_repository.py:_stop_at_end(SessionState.FAILED) (lines 399-400) clears limit_scope=None on FAILED transitions including fail_without_hello (line 1839) and non-limit transitions, and user_sessions/feed_minion_source gating was already verified by the check round before its 30-call budget expired.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_session_repository.py",
+      "line": 2006,
+      "title": "retry_checkpoint ignores stop_background in stored payload",
+      "problem": "retry_checkpoint (lines 2006-2065) accepts a stop_background: bool = False keyword argument and forwards that kwarg to _write_interrupt instead of reading stop_background from first.payload (the stored initial checkpoint payload it already loads and re-sends), partially failing the spec requirement.",
+      "impact": "Any caller retrying a pre-stop checkpoint without explicitly passing stop_background=True emits a session.interrupt with stop_background=False, failing to force-stop background work on retry (whether all current callers pass the kwarg was unconfirmed within the 2.3 budget).",
+      "recommendation": "Derive effective stop_background in retry_checkpoint from bool((first.payload or {}).get(\"stop_background\")) or stop_background before calling _write_interrupt so retried pre-stop checkpoints always preserve stop_background.",
+      "status": "resolved",
+      "check_notes": "retry_checkpoint derives effective_stop_bg from bool((first.payload or {}).get('stop_background')) or stop_background before calling _write_interrupt (codeminions_session_repository.py:2045-2065).",
+      "fix": {
+        "change": "Derived effective stop_background from first.payload in CodeMinionsSessionRepository.retry_checkpoint before calling _write_interrupt.",
+        "test": "tests/codemie/service/codeminions/sessions/test_stop_background.py::test_stop_background_on_all_stop_paths_clear_and_retry"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/repository/codeminions_turn_boundaries.py",
+      "line": 135,
+      "title": "BACKGROUND_TURN_STARTED does not queue behind open turns",
+      "problem": "OPENER_SPECS[BACKGROUND_TURN_STARTED] (lines 135-140) sets queues_behind_open_turn=False, so codeminion_turn_materializer.py:_start (lines 201-204) returns key immediately instead of queuing behind any open turn, directly contradicting the spec requirement.",
+      "impact": "Violates the turn-boundary queuing spec: if a background.turn.started arrives while a prior turn is still open, its entry span starts immediately instead of waiting for the open turn to close, risking overlapping spans and misassigned frames.",
+      "recommendation": "Set queues_behind_open_turn=True on OPENER_SPECS[BACKGROUND_TURN_STARTED] so codeminion_turn_materializer.py:_start queues background turns behind any open turn per the spec.",
+      "status": "resolved",
+      "check_notes": "OPENER_SPECS[BACKGROUND_TURN_STARTED] sets queues_behind_open_turn=True (codeminions_turn_boundaries.py:131-136) so codeminion_turn_materializer.py:_start queues background turns behind open turns.",
+      "fix": {
+        "change": "Set queues_behind_open_turn=True on OPENER_SPECS[BACKGROUND_TURN_STARTED] so background turns queue behind open turns.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_turn_boundaries.py::test_entry_extents_background_turn_queues_behind_open_turn"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/codemie/service/codeminions/background_state.py",
+      "line": 40,
+      "title": "background_hold omits background_turn_delivery_id vs backstop rule",
+      "problem": "BackgroundState.background_hold (lines 40-47) checks active_task_ids, pending_delivery_ids, and their overflow counters, but omits background_turn_delivery_id. The spec simultaneously requires keeping the session awake when agent.state reports non-null background_turn_delivery_id and keeping the 4x IDLE_BACKSTOP_FACTOR on started background.turn.started turns (which background_hold bypasses in SQL).",
+      "impact": "An agent.state snapshot reporting a non-null background_turn_delivery_id without a stored open background.turn.started row will not hold the session awake, while naively adding it to background_hold would bypass the required 4x idle backstop (exact _idle_time_candidates SQL was unconfirmed within the 2.3 budget).",
+      "recommendation": "Clarify with the product owner whether an agent.state with non-null background_turn_delivery_id (without a stored background.turn.started row) must keep the session awake under the 4x backstop via a separate idle check, or if background.turn.started openers alone govern autonomous turn wakefulness.",
+      "status": "decided",
+      "check_notes": "Recorded decision in code-review-fix-evidence.local.json confirms stored background.turn.started openers govern autonomous-turn wakefulness under the 4x backstop while background_hold stays scoped to active tasks, pending deliveries, and overflow counters.",
+      "fix": {
+        "change": "Clarified spec.md that stored background.turn.started openers alone govern autonomous-turn wakefulness under the 4x backstop while BackgroundState.background_hold stays scoped to active tasks, pending deliveries, and overflow counters.",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "Stored background.turn.started openers alone govern autonomous-turn wakefulness under the 4x backstop; keep BackgroundState.background_hold scoped to active tasks, pending deliveries, and overflow counters (keeping background_turn_delivery_id on AgentView), and clarify spec.md.",
+        "rationale": "Mirrors foreground turns where idle_candidate_ids/is_quiet rely solely on stored openers in ACTIVITY_KINDS and read_pairing under the 4x backstop per AR-7 rather than agent.state.turn, while codeminions-runtime keeps pending_delivery_ids populated until turn completion so background_hold already protects the pre-start window without extra idle-sweep queries."
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/background_state.py",
+      "line": 77,
+      "title": "reconcile_background_state ignores retired mark on task events",
+      "problem": "reconcile_background_state checks (snapshot.generation, snapshot.seq) > retired for the agent.state snapshot (lines 98-102), but filters task_events only by ev.generation == generation without checking retired (lines 77-84).",
+      "impact": "After a stream is retired in the current generation, pre-retirement unclosed background.task.started rows remain in active_task_ids and keep background_hold=True indefinitely, preventing idle sleep and leaking phantom active task counts into AgentView.",
+      "recommendation": "Filter task_events in reconcile_background_state by (retired is None or (ev.generation, ev.seq) > retired) in addition to ev.generation == generation.",
+      "status": "resolved",
+      "check_notes": "reconcile_background_state now filters task_events by retired is None or (ev.generation, ev.seq) > retired (background_state.py:74-83), covered by test_reconcile_background_state_ordinal_and_retired_rules.",
+      "fix": {
+        "change": "Filtered task_events by (retired is None or (ev.generation, ev.seq) > retired) in reconcile_background_state.",
+        "test": "tests/codemie/service/codeminions/test_background_ingest_pg.py::test_reconcile_background_state_ordinal_and_retired_rules"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions/sessions/user_kinds.py",
+      "line": 160,
+      "title": "REFUSAL_WINDOW_CLOSERS omits BACKGROUND_TURN_ENDED",
+      "problem": "REFUSAL_WINDOW_CLOSERS (line 160) contains only (AGENT_TURN_END, USER_MESSAGE) and omits BACKGROUND_TURN_ENDED. Both chat_projection.py:project_page (lines 312-327) and replay_text (lines 239-244) keep refusal_open=True until a kind in REFUSAL_WINDOW_CLOSERS arrives.",
+      "impact": "If a budget llm.refused occurs during a background turn and another background turn follows before a user message, ctx.refusal_open remains True across the turn boundary and silently hides all subsequent agent.update frames and replayed text.",
+      "recommendation": "Add BACKGROUND_TURN_ENDED to REFUSAL_WINDOW_CLOSERS in user_kinds.py so budget refusal windows close at the end of a background turn.",
+      "status": "resolved",
+      "check_notes": "REFUSAL_WINDOW_CLOSERS now includes BACKGROUND_TURN_ENDED (user_kinds.py:165).",
+      "fix": {
+        "change": "Added BACKGROUND_TURN_ENDED to REFUSAL_WINDOW_CLOSERS in user_kinds.py.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_turn_ended_refusal_window_turn_counter_track_close_and_replay"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 226,
+      "title": "Missing tests for background.turn.ended projection and replay",
+      "problem": "Regression-gap: chat_projection.py adds BACKGROUND_TURN_ENDED handling to TextSegments.other (line 226), needs_text_replay (line 260), and _background_turn_ended (line 1457), but no test in tests/codemie/service/codeminions_chat/ projects background.turn.ended or exercises needs_text_replay.",
+      "impact": "Regressions dropping BACKGROUND_TURN_ENDED from _KINDS, TextSegments.other, or needs_text_replay would break closing frames and paginated text replay for autonomous background turns without failing CI (test files were not directly opened within the 2.3 budget).",
+      "recommendation": "Add unit tests covering project() on background.turn.ended, TextSegments.other resetting last_main on BACKGROUND_TURN_ENDED, and needs_text_replay returning True when a page starts with BACKGROUND_TURN_ENDED.",
+      "status": "resolved",
+      "check_notes": "test_background_projection.py:381-419 tests project(background.turn.ended), TextSegments.other resetting last_main on BACKGROUND_TURN_ENDED, and needs_text_replay returning True.",
+      "fix": {
+        "change": "Added unit tests covering project(background.turn.ended), TextSegments.other reset, and needs_text_replay on BACKGROUND_TURN_ENDED.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_turn_ended_refusal_window_turn_counter_track_close_and_replay"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 328,
+      "title": "project_page does not increment ctx.turn on BACKGROUND_TURN_ENDED",
+      "problem": "project_page (lines 328-331) increments ctx.turn only when event.kind == TURN_END and not when event.kind == BACKGROUND_TURN_ENDED.",
+      "impact": "When consecutive autonomous background turns emit agent_thought_chunk or agent.start frames without an intervening agent.turn_end, thoughts keyed on ctx.turn (such as agent:thinking:{ctx.turn} and agent:start:{ctx.turn}) collide and overwrite earlier turns' thoughts.",
+      "recommendation": "Increment ctx.turn when event.kind in (TURN_END, BACKGROUND_TURN_ENDED) in chat_projection.py:project_page.",
+      "status": "resolved",
+      "check_notes": "project_page increments ctx.turn when event.kind in (TURN_END, BACKGROUND_TURN_ENDED) (chat_projection.py:332-333; materializer _project aligned at line 429), covered by unit test.",
+      "fix": {
+        "change": "Incremented ctx.turn on BACKGROUND_TURN_ENDED in chat_projection.py:project_page and counted BACKGROUND_TURN_ENDED in codeminion_turn_materializer.py:_project.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_turn_ended_refusal_window_turn_counter_track_close_and_replay"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 361,
+      "title": "_track_close leaves ctx.closed True on BACKGROUND_TURN_STARTED",
+      "problem": "_track_close (lines 359-364) resets ctx.closed = False only on USER_MESSAGE and USER_ANSWER, omitting BACKGROUND_TURN_STARTED.",
+      "impact": "When a background.turn.started follows an agent.turn_end on the same page and a terminal session.status arrives before background.turn.ended, ctx.closed stays True and _session_status can omit the closing last=True frame for the open background turn (_session_status consumer read was unconfirmed within the 2.3 budget).",
+      "recommendation": "Reset ctx.closed = False when event.kind in (USER_MESSAGE, USER_ANSWER, BACKGROUND_TURN_STARTED) inside chat_projection.py:_track_close.",
+      "status": "resolved",
+      "check_notes": "_track_close resets ctx.closed = False on USER_MESSAGE, USER_ANSWER, and BACKGROUND_TURN_STARTED (chat_projection.py:356-360), covered by unit test.",
+      "fix": {
+        "change": "Reset ctx.closed = False on BACKGROUND_TURN_STARTED in chat_projection.py:_track_close.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_turn_ended_refusal_window_turn_counter_track_close_and_replay"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 618,
+      "title": "Extract background projection helpers from chat_projection.py",
+      "problem": "chat_projection.py grew from 1295 to 1537 lines by adding standalone background metadata allow-listing (lines 618-655) and background task/turn projection handlers and constants (lines 1272-1460), violating the Module Cohesion rule in .ai-run/guides/standards/code-quality.md for files over ~500 lines.",
+      "impact": "Blocks code-quality standards compliance and expands an already oversized projection module with a self-contained background-event projection concern.",
+      "recommendation": "Extract the background task/turn projection handlers, constants, and _allowlisted_metadata helpers into a dedicated sibling module (e.g. background_projection.py) and import/register them in chat_projection.py.",
+      "status": "resolved",
+      "check_notes": "Background projection handlers, constants, and allowlisted_metadata extracted to background_projection.py (335 lines); chat_projection.py reduced from 1537 to 1335 lines.",
+      "fix": {
+        "change": "Extracted background projection handlers, constants, and allowlisted_metadata from chat_projection.py into background_projection.py.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 622,
+      "title": "Unvalidated host strings in background thought metadata",
+      "problem": "In _background_turn_started (lines 1412-1455), top-level delivery_id is checked with _bg_id, but task_id, task_kind, event_id, and deliveries[].{delivery_id, task_id, task_kind, event_id} are copied with raw _str() without bounded_id, ':' rejection, or redaction. In addition, _allowlisted_metadata (lines 622-655) preserves background_task (including summary and stop_reason) and background_delivery strings on unverified thoughts in _neutralise without running redact_text or _bg_id.",
+      "impact": "Violates security-patterns.md input sanitization/redaction expectations at the untrusted-host chat-bridge boundary: a compromised or misbehaving host can inject unbounded or delimiter-breaking strings into Thought.metadata, and _neutralise lacks defense-in-depth redaction on allow-listed fields.",
+      "recommendation": "Validate delivery_id, task_id, and event_id with _bg_id and constrain task_kind to bounded allow-listed/short values in both _background_turn_started and _allowlisted_metadata, and apply redact_text to summary and stop_reason inside _allowlisted_metadata.",
+      "status": "resolved",
+      "check_notes": "background_turn_started and allowlisted_metadata validate all ids with _bg_id, allowlist task kinds/states, and redact summary and non-allowlisted stop_reason (background_projection.py:61-68,118-174,285-335).",
+      "fix": {
+        "change": "Validated delivery_id/task_id/event_id with _bg_id, constrained task_kind to allow-listed values, and redacted summary/stop_reason in background_projection.py.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_label_1kb_bound_and_metadata_sanitization_and_author_preservation"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 1318,
+      "title": "Background task label lacks 1 KB bound",
+      "problem": "_bg_author (lines 1318-1322) copies label via _bg_text_field without truncating it to <= 1 KB UTF-8, and acceptance reports e3-events.schema.json documents the 1 KB limit only in prose with no JSON Schema maxLength (exact schema property lines were unconfirmed within the 2.3 budget).",
+      "impact": "Partially fails the Runtime Contract bounds spec and allows oversized untrusted host labels to flow unbounded into Thought.author_name.",
+      "recommendation": "Enforce a <= 1 KB UTF-8 truncation on label in _bg_author (chat_projection.py) and add the corresponding maxLength/bound constraint to e3-events.schema.json.",
+      "status": "resolved",
+      "check_notes": "_bg_author now truncates label to <= 1024 UTF-8 bytes with trailing ellipsis (background_projection.py:74-81,111-115; tested in test_background_projection.py:422-432). Vendored e3-events.schema.json:649-652 is SHA-pinned to codeminions-runtime and specifies the 1 KB UTF-8 byte bound in description matching process.started.command.",
+      "fix": {
+        "change": "Enforced <= 1024-byte UTF-8 truncation on label in background_projection.py:_bg_author.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_label_1kb_bound_and_metadata_sanitization_and_author_preservation"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 1325,
+      "title": "background_task metadata uses task_kind instead of kind",
+      "problem": "Regression-gap and contract breakage: chat_projection.py (_BG_TASK_META_KEYS at line 618 and _background_task_started/_event/_ended at lines 1325-1405) emits metadata.background_task with key 'task_kind' and omits 'kind' and 'exit_code', whereas sibling consumer codemie-ui/src/utils/codeminionSteps.ts:78-103 (backgroundTaskMeta) rejects any entry where !isTaskKind(raw.kind). No test catches this because codemie's fixtures/live_page_frames.json uses task_kind while codemie-ui tests hand-craft kind.",
+      "impact": "backgroundTaskMeta returns null for every backend-projected background.task.* thought, breaking isBackgroundStep, isBackgroundRunning, live rendering, and terminal closure across chatHelpers.ts, thoughtView.tsx, conversationStream.ts, and chatGeneration.ts in codemie-ui.",
+      "recommendation": "Align metadata.background_task keys (kind vs task_kind, plus exit_code if required) between chat_projection.py (_BG_TASK_META_KEYS, _background_task_*) and codemie-ui backgroundTaskMeta, update fixtures/live_page_frames.json, and add a contract test guarding the shape.",
+      "status": "resolved",
+      "check_notes": "metadata.background_task now emits kind and exit_code (background_projection.py:118-137,193-264), matching codemie-ui/src/utils/codeminionSteps.ts:78-103; live_page_frames.json and test_background_projection.py updated.",
+      "fix": {
+        "change": "Aligned metadata.background_task keys (kind, exit_code) with codemie-ui backgroundTaskMeta and updated fixtures/live_page_frames.json.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_projection_outcomes_redaction_neutralise"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/chat_projection.py",
+      "line": 1413,
+      "title": "background_delivery metadata mismatches UI kind and continuing",
+      "problem": "Regression-gap and contract breakage: chat_projection.py (_BG_DELIVERY_META_KEYS at line 619 and _background_turn_started at lines 1413-1455) emits metadata.background_delivery with 'task_kind' and omits 'continuing' (and _allowlisted_metadata strips both 'kind' and 'continuing'), whereas sibling consumer codemie-ui/src/utils/codeminionSteps.ts:124-153 (backgroundDeliveryMeta) rejects any entry where !isTaskKind(raw.kind) || typeof raw.continuing !== 'boolean'.",
+      "impact": "backgroundDeliveryMeta returns null for every backend-projected background.turn.started thought, breaking collectThoughtDeliveryIds and hasOverlappingDeliveryId deduplication in codemie-ui/src/store/conversationPlacement.ts:77-99.",
+      "recommendation": "Align metadata.background_delivery keys (kind vs task_kind and boolean continuing) between chat_projection.py (_BG_DELIVERY_META_KEYS, _background_turn_started) and codemie-ui backgroundDeliveryMeta, and guard the shared shape in contract tests.",
+      "status": "resolved",
+      "check_notes": "metadata.background_delivery now emits kind and boolean continuing plus deliveries[] items with task_kind (background_projection.py:140-174,285-335), matching codemie-ui/src/utils/codeminionSteps.ts:106-153; live_page_frames.json and test_background_projection.py updated.",
+      "fix": {
+        "change": "Aligned metadata.background_delivery keys (kind, boolean continuing, deliveries[]) with codemie-ui backgroundDeliveryMeta and updated fixtures/live_page_frames.json.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_projection_outcomes_redaction_neutralise"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/codeminion_turn_materializer.py",
+      "line": 400,
+      "title": "Non-contiguous materialization misses background.task.ended events",
+      "problem": "In _fold_session (lines 399-411), owned_events includes only events inside wanted spans, so a background.task.ended inside an unwanted or tombstoned middle span is excluded from resolve_event_homes. Then _close_post_window_background_tasks (lines 495-500) skips background_task_ended_after when upto is None (an open later entry) or queries only ordinal > upto (missing ended events earlier than upto).",
+      "impact": "When a conversation has a deleted/tombstoned middle entry or a multi-session/open-tail read, completed background tasks in an earlier entry miss their background.task.ended event and stay stuck as in_progress=True and state='running'.",
+      "recommendation": "Include background.task.ended events from all session_events (not only wanted spans in owned) during relocation and query background_task_ended_after relative to each open task's span end even when upto is None or spans are non-contiguous.",
+      "status": "resolved",
+      "check_notes": "_fold_session runs resolve_event_homes across all session events and appends relocated events from non-requested intermediate spans into owned[home] before relocate_late_frames (codeminion_turn_materializer.py:390-416; tested in test_background_materializer_pg.py:258-281).",
+      "fix": {
+        "change": "Included all session_events in frame-home relocation inside _fold_session so non-contiguous materialization relocates intermediate background.task.ended and tool_call_update events.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py::test_non_contiguous_spans_bound_cap_generation_scoping_and_nested_tool_update"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/codeminion_turn_materializer.py",
+      "line": 423,
+      "title": "Extract post-window background closure from turn materializer",
+      "problem": "codeminion_turn_materializer.py grew from 619 to 766 lines by appending post-window background task closure helpers (_open_background_task_ids, _apply_background_ended, _terminal_status_ordinal, _close_post_window_background_tasks at lines 423-526), violating the Module Cohesion rule in .ai-run/guides/standards/code-quality.md for files over ~500 lines.",
+      "impact": "Blocks code-quality standards compliance and adds a distinct post-window background closure concern into an already oversized materializer module.",
+      "recommendation": "Extract _open_background_task_ids, _apply_background_ended, _terminal_status_ordinal, and _close_post_window_background_tasks into a dedicated sibling module and invoke its entry point from _fold_session.",
+      "status": "resolved",
+      "check_notes": "Post-window background closure helpers extracted to background_materializer.py (186 lines); codeminion_turn_materializer.py reduced from 766 to 669 lines.",
+      "fix": {
+        "change": "Extracted post-window background closure helpers from codeminion_turn_materializer.py into background_materializer.py.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/codeminion_turn_materializer.py",
+      "line": 495,
+      "title": "Post-window ended lookup exceeds live cursor bound",
+      "problem": "When _read (lines 358-360) caps upto to bound = bound_of(CODEMINION_REF_KIND) so history stops at the live SSE cursor, _close_post_window_background_tasks (lines 495-500) still runs background_task_ended_after(session.id, upto, open_ids) with no upper bound, fetching ended events past the live cursor.",
+      "impact": "History materialization merges post-cursor background.task.ended messages that the live SSE stream also delivers from ordinal > bound, duplicating task-end messages on client merge (AC6 regression).",
+      "recommendation": "Pass bound = bound_of(CODEMINION_REF_KIND) into _close_post_window_background_tasks, skip the post-window lookup when upto >= bound, and add an upper max_ordinal=bound cap to background_task_ended_after so events past the live SSE cursor are never leaked into history.",
+      "status": "resolved",
+      "check_notes": "bound_of(CODEMINION_REF_KIND) passed into close_post_window_background_tasks and enforced via upto < bound and background_task_ended_after(..., max_ordinal=bound) (codeminion_turn_materializer.py:354-374, background_materializer.py:146-156, codeminions_event_repository.py:740-758).",
+      "fix": {
+        "change": "Passed bound_of(CODEMINION_REF_KIND) into close_post_window_background_tasks and capped background_task_ended_after with max_ordinal=bound.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py::test_non_contiguous_spans_bound_cap_generation_scoping_and_nested_tool_update"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/codeminion_turn_materializer.py",
+      "line": 501,
+      "title": "History leaves dead background tasks running after resume",
+      "problem": "_close_post_window_background_tasks (lines 501-505) returns early whenever session.state is not currently STOPPED or FAILED, and chat_projection.py never sets metadata.session_terminal=True (only feed_minion_source.py:246-260 does for live SSE), so frame_fold.py:_is_session_terminal never fires during history materialization.",
+      "impact": "If a session stops or crashes with an unclosed background task and is later continued (back to WORK) or is SUSPENDED, history materialization leaves that dead task permanently stuck as in_progress=True and state='running'.",
+      "recommendation": "Close open background thoughts that predate any historical terminal session.status or a generation advance (or when the session is SUSPENDED/resumed into a newer generation), rather than returning early whenever session.state is not currently STOPPED or FAILED.",
+      "status": "resolved",
+      "check_notes": "close_post_window_background_tasks closes stale running background thoughts on inactive states (STOPPED/FAILED/SUSPENDED), historical closing session.status ordinals, or generation advance without misclosing post-resume tasks (background_materializer.py:157-186; tested in test_background_materializer_pg.py:308-324).",
+      "fix": {
+        "change": "Closed open background thoughts predating historical terminal session.status or generation advance (and on SUSPENDED) in background_materializer.py even after session resumes.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py::test_non_contiguous_spans_bound_cap_generation_scoping_and_nested_tool_update"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/feed_minion_source.py",
+      "line": 290,
+      "title": "tail_position omits opener.kind in awaits_ref call",
+      "problem": "Missing-adoption-gap and runtime bug: MinionFeedSource.tail_position (line 290) calls history_pairs.awaits_ref(session, opener.ordinal) without passing opener.kind, so awaits_ref (history_pairs.py:225) defaults kind=None and expects both USER and ASSISTANT roles. Zero unit tests call tail_position with an open BACKGROUND_TURN_STARTED opener.",
+      "impact": "Because an Assistant-only background turn entry never has a USER row, awaits_ref returns True forever while the turn is open, rewinding the live SSE tail_position back to span.start - 1 on every reconnect and replaying the open turn from the start.",
+      "recommendation": "Pass opener.kind to history_pairs.awaits_ref(session, opener.ordinal, opener.kind) in MinionFeedSource.tail_position and add a unit test covering tail_position for an open BACKGROUND_TURN_STARTED entry whose Assistant-only history row already exists.",
+      "status": "resolved",
+      "check_notes": "MinionFeedSource.tail_position now passes opener.kind to history_pairs.awaits_ref(session, opener.ordinal, opener.kind) (feed_minion_source.py:287); test_tail_position_passes_opener_kind_to_awaits_ref added in test_background_feed_source.py:251-281.",
+      "fix": {
+        "change": "Passed opener.kind to history_pairs.awaits_ref in MinionFeedSource.tail_position.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_feed_source.py::test_tail_position_passes_opener_kind_to_awaits_ref"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/frame_fold.py",
+      "line": 111,
+      "title": "frame_fold._update overwrites background task custom label",
+      "problem": "_bg_author (chat_projection.py:1318-1322) falls back to generic names (e.g. 'Background command') whenever payload lacks label (such as on background.task.event and background.task.ended), and frame_fold._update (lines 111-126) executes current.update(incoming) without preserving current['author_name'].",
+      "impact": "Every background task started with a custom label loses its identifying label in the activity view as soon as its first background.task.event, background.task.ended, or non-background tool_call_update folds in.",
+      "recommendation": "Preserve current[\"author_name\"] in frame_fold._update when merging a background.task.event, background.task.ended, or non-background tool_call_update that only carries a generic fallback author name (or emit an explicit label-present flag/omit fallback overwrite).",
+      "status": "resolved",
+      "check_notes": "frame_fold._update preserves current['author_name'] when merging non-background updates or incoming frames carrying BG_GENERIC_AUTHORS (frame_fold.py:111-130; tested in test_background_projection.py:458-474).",
+      "fix": {
+        "change": "Preserved custom current author_name in frame_fold._update when merging generic background fallback authors or non-background tool_call_update frames.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_projection.py::test_background_label_1kb_bound_and_metadata_sanitization_and_author_preservation"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/frame_home.py",
+      "line": 59,
+      "title": "Nested tool_call_update without parentToolUseId splits entries",
+      "problem": "In event_home_candidates (lines 59-71) and resolve_event_homes (lines 118-135), a nested subagent tool_call in Entry 2 with parentToolUseId pointing to Entry 1 relocates to Entry 1, but a subsequent tool_call_update in Entry 2 without parentToolUseId resolves only its own toolCallId ordinal (which lies in Entry 2).",
+      "impact": "The tool_call and its tool_call_update split across Entry 1 and Entry 2, leaving Entry 1's nested step stuck in_progress and Entry 2 with an orphaned update (AC3/AC4 nesting breakage).",
+      "recommendation": "Resolve tool_call_update home transitively through its originating tool_call's parentToolUseId / ancestor chain when parentToolUseId is absent on the update event.",
+      "status": "resolved",
+      "check_notes": "frame_home.py adds _tool_call_parent_map and _expand_tool_ancestors (lines 92-145) to transitively resolve nested tool_call_update events without parentToolUseId to their outer ancestor home; tested in test_background_materializer_pg.py:258-281.",
+      "fix": {
+        "change": "Resolved tool_call_update homes transitively through originating tool_call parentToolUseId chains in frame_home.py.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py::test_non_contiguous_spans_bound_cap_generation_scoping_and_nested_tool_update"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/history_pairs.py",
+      "line": 296,
+      "title": "Virtual input 0 role mismatch on BACKGROUND_TURN_STARTED",
+      "problem": "_pairs (lines 295-298) resolves virtual input 0 via _opening_event(db, session.id, 0) and computes expected_roles(row.kind), whereas _append (line 189) and history_repair._holds_inputs (history_repair.py:240) pass kinds.get(0) (None), expecting (USER, ASSISTANT).",
+      "impact": "If BACKGROUND_TURN_STARTED is the first opening event for virtual input 0, _pairs writes only an ASSISTANT row while _append and history_repair continuously treat USER as missing and trigger repeated empty repair writes (whether OPENING_KINDS admits BACKGROUND_TURN_STARTED was unconfirmed within the 2.3 budget).",
+      "recommendation": "Compute roles in _pairs as expected_roles(row.kind if ordinal > 0 and row is not None else None) so virtual input 0 matches _append and history_repair._holds_inputs.",
+      "status": "resolved",
+      "check_notes": "_pairs now computes expected_roles(row.kind if ordinal > 0 and row is not None else None) so virtual input 0 matches _append and history_repair (history_pairs.py:298).",
+      "fix": {
+        "change": "Scoped expected_roles in history_pairs.py:_pairs to ordinal > 0 so virtual input 0 always expects (USER, ASSISTANT).",
+        "test": "tests/codemie/service/codeminions_chat/test_background_turn_boundaries.py::test_virtual_input_zero_keeps_user_and_assistant_roles_even_when_opening_is_background"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/codemie/service/codeminions_chat/history_repair.py",
+      "line": 194,
+      "title": "HistoryPairRepair lacks BACKGROUND_TURN_ENDED billing test",
+      "problem": "Regression-gap: HistoryPairRepair._unheld_turn_ends (lines 194-203) adds an unguarded marker.kind == BACKGROUND_TURN_ENDED branch for billing turn_id repair without input_message_id, but no test runs HistoryPairRepair with turn_end enabled for an unheld BACKGROUND_TURN_ENDED boundary.",
+      "impact": "If the BACKGROUND_TURN_ENDED branch regresses or is mistakenly gated on input_message_id like TURN_END, dropped background-turn billing turn_ids will silently stop being detected and repaired (test files were not directly opened within the 2.3 budget).",
+      "recommendation": "Add a test constructing HistoryPairRepair with turn_end enabled for a completed BACKGROUND_TURN_ENDED turn whose turn_id is missing from the Assistant-only entry, asserting missing() detects it and repair_one() restores turn_ids.",
+      "status": "resolved",
+      "check_notes": "test_background_history_pairs_pg.py:292-306 (in changed_files) adds HistoryPairRepair test with turn_end enabled asserting missing() detects an unheld BACKGROUND_TURN_ENDED turn_id and repair_one() restores it on the Assistant-only entry.",
+      "fix": {
+        "change": "Added unit and PG tests for HistoryPairRepair with turn_end enabled restoring missing BACKGROUND_TURN_ENDED turn_ids on Assistant-only entries.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_turn_boundaries.py::test_history_repair_detects_and_repairs_unheld_background_turn_end_billing"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/external/alembic/versions/e19280a1b2c3_codeminions_background_jobs.py",
+      "line": 66,
+      "title": "Migration builds event indexes without CONCURRENTLY",
+      "problem": "upgrade() and downgrade() (lines 66-102) create uq_codeminions_events_background_delivery and drop/recreate three partial indexes on codeminions_session_events without CONCURRENTLY inside a single transaction with SET LOCAL lock_timeout = '5s'.",
+      "impact": "Non-concurrent index builds and drops take SHARE/ACCESS EXCLUSIVE locks on the hot codeminions_session_events table, blocking live event writes during rollout and risking deployment failures on the 5s lock timeout.",
+      "recommendation": "Create uq_codeminions_events_background_delivery and replace the three partial indexes on codeminions_session_events using CREATE/DROP INDEX CONCURRENTLY inside op.get_context().autocommit_block() (creating new-named indexes before swapping/dropping old ones) so writes are not blocked.",
+      "status": "resolved",
+      "check_notes": "e19280a1b2c3_codeminions_background_jobs.py:67-111 uses op.get_context().autocommit_block() and postgresql_concurrently=True via _rebuild_partial_index_concurrently in both upgrade() and downgrade().",
+      "fix": {
+        "change": "Updated Alembic migration e19280a1b2c3 to build/drop event indexes with CONCURRENTLY inside op.get_context().autocommit_block().",
+        "test": "tests/codemie/service/codeminions/test_codeminions_background_migration_pg.py::test_background_migration_sql_upgrade_and_downgrade"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/clients/codeminions_contract/test_contract_pin.py",
+      "line": 160,
+      "title": "test_contract_pin.py asserts stale RUNTIME_COMMIT",
+      "problem": "Broken-verification-gap: src/codemie/clients/codeminions_contract/PIN was bumped to commit eab1017c76f10631684b159ed951178d5fd56f68, but RUNTIME_COMMIT at test_contract_pin.py:160 still hardcodes aa81094a08d50cb97ac8b9298be142df2f60f23c.",
+      "impact": "test_pin_names_the_workspace_contract_commit (line 177) fails unconditionally on the current diff, breaking the contract pin verification suite.",
+      "recommendation": "Update RUNTIME_COMMIT in tests/codemie/clients/codeminions_contract/test_contract_pin.py to eab1017c76f10631684b159ed951178d5fd56f68 (or derive it from the shared contract pin check) so test_pin_names_the_workspace_contract_commit passes.",
+      "status": "resolved",
+      "check_notes": "RUNTIME_COMMIT in test_contract_pin.py:159-161 updated to a8a612d7d9567cf631cd489cd8614349f96dba4a, matching src/codemie/clients/codeminions_contract/PIN line 1.",
+      "fix": {
+        "change": "Re-synced vendored contract PIN from ../codeminions-runtime/contract (a8a612d7d9567cf631cd489cd8614349f96dba4a) and updated RUNTIME_COMMIT in test_contract_pin.py.",
+        "test": "tests/codemie/clients/codeminions_contract/test_contract_pin.py::test_pin_names_the_workspace_contract_commit"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/codeminions/test_background_ingest_pg.py",
+      "line": 151,
+      "title": "Ingest test helper uses status instead of outcome",
+      "problem": "Broken-verification-gap: _task_ended in test_background_ingest_pg.py:151 constructs background.task.ended payloads with 'status' instead of schema-required 'outcome' (which chat_projection.py:1379 requires), and no test validates background.* event payloads with contract.load(1).check_event_payload.",
+      "impact": "Ingest fixtures drift from e3-events.schema.json (replaying them into chat_projection._background_task_ended renders completed tasks as 'unknown') and schema regressions on background.* payloads go undetected (test_background_ingest_pg.py was not directly opened within the 2.3 budget).",
+      "recommendation": "Replace \"status\" with schema-required \"outcome\" in _task_ended and add schema validation tests using contract.load(1).check_event_payload for representative background.* event payloads.",
+      "status": "resolved",
+      "check_notes": "_task_ended in test_background_ingest_pg.py:145-154 now uses schema-required 'outcome' and test_background_event_payloads_match_vendored_contract_schema (lines 474-485) validates all 5 background.* payloads with contract.load(1).check_event_payload.",
+      "fix": {
+        "change": "Replaced status with schema-required outcome in _task_ended and added contract.load(1).check_event_payload tests for all 5 background.* kinds.",
+        "test": "tests/codemie/service/codeminions/test_background_ingest_pg.py::test_background_event_payloads_match_vendored_contract_schema"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py",
+      "line": 269,
+      "title": "PG materializer test is a no-op stub",
+      "problem": "Broken-verification-gap: test_paginated_history_post_window_and_terminal_closure_pg (lines 268-280) only creates an engine without disposing it, instantiates three repository objects, and asserts they are not None without executing any SQL query or running CodeMinionTurnMaterializer.",
+      "impact": "PostgreSQL-specific regressions in background_task_ended_after, background_task_started_ordinals, and latest_of_kinds (such as JSONB payload->>'task_id' extraction or ordinal ordering) pass CI undetected even when HOSTED_TEST_DATABASE_URL is configured.",
+      "recommendation": "Replace the placeholder in test_paginated_history_post_window_and_terminal_closure_pg with real PostgreSQL schema setup, persisted background events, CodeMinionTurnMaterializer execution, assertions on post-window/terminal closure and nested relocation, and engine.dispose() cleanup.",
+      "status": "resolved",
+      "check_notes": "test_paginated_history_post_window_and_terminal_closure_pg (test_background_materializer_pg.py:327-428) now sets up PostgreSQL tables, persists background events, runs CodeMinionTurnMaterializer, asserts post-window and terminal closure, cleans up, and disposes the engine.",
+      "fix": {
+        "change": "Replaced no-op stub in test_paginated_history_post_window_and_terminal_closure_pg with full PostgreSQL schema setup, materializer execution, assertions, and engine.dispose() cleanup.",
+        "test": "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py::test_paginated_history_post_window_and_terminal_closure_pg"
+      }
+    },
+    {
+      "id": "CR-036",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/repository/codeminions_agent_contexts.py",
+      "line": 74,
+      "title": "Unused _newest_snapshots helper in codeminions_agent_contexts.py",
+      "problem": "_newest_snapshots (lines 74-86) remains defined directly above _snapshots_and_background_events (lines 89-125), which replaced its call site in agent_contexts_in and duplicates the same newest-snapshot subquery.",
+      "impact": "Dead/duplicated helper with no runtime behavior consequence today (external or test imports were not grepped within the 2.3 budget).",
+      "recommendation": "Remove _newest_snapshots from codeminions_agent_contexts.py if no tests or callers import it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-037",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/codemie/service/codeminions_chat/frame_home.py",
+      "line": 59,
+      "title": "Live vs history divergence on non-thought subagent updates",
+      "problem": "frame_home.event_home_candidates (lines 59-71) resolves a home ordinal for any AGENT_UPDATE carrying _meta.claudeCode.parentToolUseId and feed_minion_source.py (lines 345-370) relocates the whole item, whereas entry_frames._home_of_frame (entry_frames.py:60-75) returns None when thought is None, frame.generated_chunk is set, or frame.a2ui is set.",
+      "impact": "Reachability unconfirmed: CodeMinion text chunks project as Thought frames rather than generated_chunk (frame_fold.py:194), so divergence only occurs if an AGENT_UPDATE with parentToolUseId produces a thought=None, generated_chunk, or a2ui frame (not confirmed in _agent_update within the 2.3 budget).",
+      "recommendation": "Keep feed_minion_source.py and entry_frames._home_of_frame aligned by only relocating non-text/non-a2ui thought frames or confirming AGENT_UPDATE with parentToolUseId never emits non-thought frames.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-038",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Companion codemie-ui changes needed for AC3, AC4, sync",
+      "problem": "Acceptance criteria delivered by codemie-ui are outside this repository diff: Story AC3 (rendering In progress and collapsed-ancestor indicators), Story AC4 (updating activity entries in place with reported outcome), and Spec Cross-repo sync (codemie-ui fixture, Assistant-only entry, history_ref:null terminal status, and detail field alignment).",
+      "impact": "End-to-end story acceptance for AC3, AC4, and UI sync cannot complete until the companion codemie-ui change lands and aligns with backend metadata.",
+      "recommendation": "Which companion codemie-ui change/MR delivers AC3, AC4, and UI contract alignment, or will the product owner track those criteria on a separate codemie-ui ticket?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-039",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Companion codeminions-runtime changes needed for AC5-AC7, D3, stop",
+      "problem": "Acceptance criteria delivered by codeminions-runtime are outside this repository diff: Story AC5 and D3 (delivering results/monitor events to the session agent without a user prompt), Story AC6 (host state-file dedup preventing duplicate agent execution on replay), Story AC7 (host forcibly killing background processes on quota stop), Spec E2 session.stop host behavior, and Spec host state-lifetime rules in codeminions-runtime/contract/README.md.",
+      "impact": "End-to-end story acceptance for AC5-AC7, D3, and host stop/doc requirements depends on the companion codeminions-runtime change.",
+      "recommendation": "Which companion codeminions-runtime change/MR delivers AC5-AC7 host execution/kill, D3, E2 session.stop, and contract/README.md, or will the product owner track them on a separate runtime ticket?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-040",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Process step: run live Substrate verification",
+      "problem": "The story constraint requires verifying EPMCDME-19280 on Substrate with a quiet monitor and overlapping nested tasks, which is an external verification step outside this repository diff.",
+      "impact": "Live sandbox idle-hold and nested-task behavior on Substrate remains unverified until executed in a live environment.",
+      "recommendation": "Who will execute the live Substrate verification with a quiet monitor and overlapping nested tasks, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-041",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Process step: verify codemie-mcp-connect-service consumers",
+      "problem": "The spec requires verifying that codemie-mcp-connect-service has no broken process.* or stop_reason consumers, which lives in another repository outside this diff.",
+      "impact": "Potential cross-service breakage in codemie-mcp-connect-service from retiring process.* visibility or changing stop_reason handling is not verified by this diff alone.",
+      "recommendation": "Who will verify codemie-mcp-connect-service for process.* and stop_reason consumer compatibility, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: Running background command, subagent or monitor keeps sandbox awake past idle interval without messages/output even with chat closed",
+      "status": "pass",
+      "notes": "ACTIVITY_KINDS and _idle_time_candidates filter on codeminions_channel_positions.background_hold in codeminions_session_repository.py:182-197,266; reconciled in background_state.py:60-124."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: Concurrent tasks and delayed deliveries hold idle sleep until last task ends and pending results reach agent; normal idle resumes",
+      "status": "pass",
+      "notes": "reconcile_background_state tracks open task_ids, overflow counts, and pending_delivery_ids (background_state.py:37-47,60-124); ended kinds are in QUIET_KINDS."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: Work started directly or inside a nested subagent stays In progress at originating call after reply end and indicates ongoing work on collapsed ancestors",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: backend preserves hierarchy, in_progress=True, and active ancestors (chat_projection.py:502-523, frame_fold.py:177-180); collapsed-ancestor UI requires codemie-ui."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: Ending or failing running task leaves In progress and reflects reported outcome without implying success from termination alone",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: backend maps completed/failed/stopped/unknown explicitly (chat_projection.py:1281-1286,1378-1410); activity-entry UI update requires codemie-ui."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: After initiating turn ends, task result/failure or monitor event reaches session agent with task identity without user message even with chat closed",
+      "status": "fail",
+      "notes": "delivered by codeminions-runtime: backend projects Assistant-only follow-up entries (history_pairs.py:186-190,297-304); delivering results without user prompt is in codeminions-runtime."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: On reconnect or event replay, delivered task is not duplicated and agent does not act twice on that event",
+      "status": "fail",
+      "notes": "delivered by codeminions-runtime: backend dedups stored events and delivery_id (codeminions_event_repository.py:324-391); preventing double agent runs depends on codeminions-runtime."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: Monthly project or member compute exhaustion force-stops affected background work, shows limit reason, blocks late restart, and spares other members",
+      "status": "fail",
+      "notes": "delivered by codeminions-runtime: backend skips grace, sets stop_background=True/limit_scope, spares others; host kill is in codeminions-runtime and agent.update fencing is missing."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: Explicitly stopped session rejects late events from resuming work or restoring an active indicator",
+      "status": "fail",
+      "notes": "codeminions_event_repository.py:214-223,921-955 suppresses only _BACKGROUND_KINDS, misses late agent.update on stopped/failed/revoked sessions, and refreshes hold on AGENT_STATE."
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1: Do not redesign activity, introduce a task manager, or schedule runs outside chat",
+      "status": "pass",
+      "notes": "diff reuses existing thought frames, nesting, and history entries with no task manager or out-of-chat scheduler."
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG2: Do not define quotas or implement a second enforcement policy",
+      "status": "pass",
+      "notes": "reuses existing quota_refusal_safe and stop_policy in quota/enforcement.py and quota/policy.py."
+    },
+    {
+      "kind": "story-ac",
+      "item": "D1: No additional background timeout, including for silent monitors",
+      "status": "pass",
+      "notes": "background_hold bypasses IDLE_BACKSTOP_FACTOR in _idle_time_candidates (codeminions_session_repository.py:266) for active tasks and pending deliveries."
+    },
+    {
+      "kind": "story-ac",
+      "item": "D2: Keep existing presentation style and nesting",
+      "status": "pass",
+      "notes": "attaches background.task.* thoughts to existing agent:<tool_call_id> entries and parent_tool_call_id/ancestor_tool_call_ids chains."
+    },
+    {
+      "kind": "story-ac",
+      "item": "D3: Deliver results to agent without a new prompt",
+      "status": "fail",
+      "notes": "delivered by codeminions-runtime: backend models host-originated background.turn.started openers without user messages; host delivery occurs in codeminions-runtime."
+    },
+    {
+      "kind": "story-ac",
+      "item": "D4: Force-stop affected background work at either limit",
+      "status": "pass",
+      "notes": "quota/policy.py:150-151 returns STOP_INTERRUPT immediately for non-foreground WORK sessions and service.py:986-988 sets stop_background=True."
+    },
+    {
+      "kind": "story-ac",
+      "item": "D5: Hold idle sleep until pending result delivery unless stopped explicitly or by enforcement",
+      "status": "pass",
+      "notes": "pending_delivery_ids and pending_deliveries_overflow hold background_hold=True (background_state.py:40-47); hold clears on SUSPENDED/STOPPED/FAILED."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Follow-up reply UX: New assistant reply without synthetic user message, updating originating activity entry in place",
+      "status": "pass",
+      "notes": "OPENER_SPECS[BACKGROUND_TURN_STARTED].expected_roles is (ASSISTANT,); history_pairs.py emits Assistant-only entries; frame_home.py relocates task updates."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: Integrate with EPMCDME-19131 (foreground turn grace kept; background tasks cannot delay sandbox release)",
+      "status": "pass",
+      "notes": "has_foreground_turn filters to client_outbox openers (codeminions_session_repository.py:895-915); quota/policy.py:150-154 keeps grace only for foreground turns."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Constraint: Verify on Substrate with a quiet monitor and overlapping nested tasks",
+      "status": "na",
+      "notes": "process step: live Substrate verification with a quiet monitor and overlapping nested tasks must be executed outside this diff."
+    },
+    {
+      "kind": "spec",
+      "item": "Vendor E2/E3 contract add-only, keep process.started/process.ended intact for gateway.summary, add background.task.* and background.turn.*",
+      "status": "pass",
+      "notes": "PIN updated to eab1017c76f10631684b159ed951178d5fd56f68; process.* retained in event_kinds.py and channel/routing.py _SUMMARY_KINDS:91; background.* added."
+    },
+    {
+      "kind": "spec",
+      "item": "Contract categorical fields are plain JSON strings (not enum) and bounds apply (bg_id maxLength 128 no : or whitespace; list maxItems 256; label <= 1 KB)",
+      "status": "partial",
+      "notes": "common.schema.json bg_id has maxLength 128 and ^[^:\\s]{1,128}$; agent.state arrays have maxItems 256; label has no JSON Schema maxLength and _bg_author does not truncate it."
+    },
+    {
+      "kind": "spec",
+      "item": "background.turn.started/ended require delivery_id, task_id, task_ids[>=1], task_kind (and stopReason for ended)",
+      "status": "fail",
+      "notes": "e3-events.schema.json requires deliveries (array of objects) instead of task_ids; chat_projection.py:1418-1454 emits metadata.background_delivery.deliveries."
+    },
+    {
+      "kind": "spec",
+      "item": "agent.state adds optional active_background_task_ids, pending_delivery_ids, background_turn_delivery_id",
+      "status": "pass",
+      "notes": "added in e3-events.schema.json:167-203 alongside overflow counters."
+    },
+    {
+      "kind": "spec",
+      "item": "E2 session.checkpoint and session.interrupt add optional stop_background boolean defaulting to false",
+      "status": "pass",
+      "notes": "added in e2-messages.schema.json:202-216."
+    },
+    {
+      "kind": "spec",
+      "item": "E2 session.stop suppresses ACP updates immediately on STATE_STOPPING, force-stops background work, emits stopped background.task.ended, and blocks late events",
+      "status": "fail",
+      "notes": "delivered by codeminions-runtime: host session.stop behavior is implemented in codeminions-runtime with no companion diff here."
+    },
+    {
+      "kind": "spec",
+      "item": "Document host state-lifetime rules in codeminions-runtime/contract/README.md before vendoring",
+      "status": "fail",
+      "notes": "delivered by codeminions-runtime: codeminions-runtime/contract/README.md is outside this repository and no companion diff is present."
+    },
+    {
+      "kind": "spec",
+      "item": "Add background.task.*/background.turn.* to ACTIVITY_KINDS and keep work session awake while active_background_task_ids, pending_delivery_ids, or background_turn_delivery_id set",
+      "status": "partial",
+      "notes": "ACTIVITY_KINDS updated (codeminions_session_repository.py:182-190); BackgroundState.background_hold (background_state.py:40-47) omits background_turn_delivery_id."
+    },
+    {
+      "kind": "spec",
+      "item": "Sequence-ordered precedence: current-gen background.task.* authoritative; agent.state reconciles stale open tasks when ordinal > max(background.task.* ordinal)",
+      "status": "pass",
+      "notes": "reconcile_background_state in background_state.py:60-124 checks generation, retired position, ordinal > max_task_ordinal, and active_background_tasks_overflow == 0."
+    },
+    {
+      "kind": "spec",
+      "item": "Bypass IDLE_BACKSTOP_FACTOR=4 only while active background tasks or pending deliveries are open; keep 4x backstop on started background.turn.started turns",
+      "status": "pass",
+      "notes": "background_hold covers active tasks and pending deliveries in SQL; open background.turn.started stays under _without_open_turns backstop (codeminions_session_repository.py:282-288)."
+    },
+    {
+      "kind": "spec",
+      "item": "Push active-background/pending-delivery exclusion into SQL inside _idle_time_candidates",
+      "status": "pass",
+      "notes": "outerjoin on _P and func.coalesce(_P.background_hold, False).is_(False) in codeminions_session_repository.py:262-266."
+    },
+    {
+      "kind": "spec",
+      "item": "Declarative opener/entry descriptor separating client_outbox from host_event across turn_boundaries, history_pairs, history_repair, materializer, and turn_end",
+      "status": "pass",
+      "notes": "OPENER_SPECS and expected_roles defined in codeminions_turn_boundaries.py:111-147 and imported by history_pairs, history_repair, materializer, and session_repository."
+    },
+    {
+      "kind": "spec",
+      "item": "openers_of admits host_event (source==agent); read_pairing never looks up delivery_id in CodeMinionsOutboxMessage",
+      "status": "pass",
+      "notes": "codeminions_turn_boundaries.py:320-348,530-537 restricts outbox lookups to client_outbox openers."
+    },
+    {
+      "kind": "spec",
+      "item": "EventMarker carries delivery_id and pairs background.turn.started with background.turn.ended by delivery_id (FIFO fallback), keeping agent.turn_end 1:1 with client E2 inputs",
+      "status": "fail",
+      "notes": "EventMarker and _MARKER_PAYLOAD_KEYS (codeminions_event_repository.py:95,472-484) omit delivery_id; _background_turn_end (codeminions_turn_boundaries.py:423-436) lacks FIFO fallback."
+    },
+    {
+      "kind": "spec",
+      "item": "Open background.turn.started openers auto-close as CloseReason.LOST on generation advance, background.turn.ended, or session.stopped",
+      "status": "pass",
+      "notes": "_settle_generation_advance, _background_turn_end, and SESSION_STOPPED handling in codeminions_turn_boundaries.py:381-394,423-448."
+    },
+    {
+      "kind": "spec",
+      "item": "Centralise expected_roles(kind) in history_pairs.py and history_repair.py",
+      "status": "pass",
+      "notes": "both import expected_roles from codeminions_turn_boundaries.py (history_pairs.py:63,189,297; history_repair.py:45,240)."
+    },
+    {
+      "kind": "spec",
+      "item": "Queue background.turn.started behind open turns in codeminion_turn_materializer.py:_start",
+      "status": "fail",
+      "notes": "OPENER_SPECS[BACKGROUND_TURN_STARTED] sets queues_behind_open_turn=False (codeminions_turn_boundaries.py:135-140) so _start (codeminion_turn_materializer.py:201-204) does not queue it."
+    },
+    {
+      "kind": "spec",
+      "item": "Include background.turn.started/ended in rotate_turns (_RULE_KINDS/TURN_BOUNDARY_KINDS) for stopped-turn billing",
+      "status": "pass",
+      "notes": "codeminions_turn_boundaries.py:99-108,222,238-245 and history_repair.py:194-203."
+    },
+    {
+      "kind": "spec",
+      "item": "Fall back to Assistant entry's date in turn_end.py:_turn_started_at",
+      "status": "pass",
+      "notes": "turn_end.py:355-375 breaks on different ref/history_index and falls back to message.date."
+    },
+    {
+      "kind": "spec",
+      "item": "Scope test_event_kinds_alignment.py E2 turn_input_kinds check to client_outbox openers",
+      "status": "pass",
+      "notes": "test_event_kinds_alignment.py:72-79 filters OPENER_SPECS to origin == 'client_outbox'."
+    },
+    {
+      "kind": "spec",
+      "item": "History writes standalone Assistant-only entry with distinct historyIndex and history_ref matching live TurnFramesItem; GET /v1/conversations/{id} preserves entryKey and :digits SQL",
+      "status": "pass",
+      "notes": "history_pairs.py:293-355 writes Assistant-only entry; conversation_service.py:116-142,448-535 preserves stored history_ref and :[0-9]+$ SQL matching."
+    },
+    {
+      "kind": "spec",
+      "item": "minion_state and turn_claim.turn_alive stay idle/False between turns (can_stop:True, detail.active_background_tasks:int) and running/True during follow-up turns",
+      "status": "pass",
+      "notes": "feed_minion_source.py:137-142,182-209 and turn_claim.py:106-114 derive running/alive from open openers while exposing active_background_tasks."
+    },
+    {
+      "kind": "spec",
+      "item": "Atomic ingest dedup and fencing in store_events: suppress background.* and agent.update on terminal/revoked; STOPPING fence; semantic dedup; unique fallback",
+      "status": "fail",
+      "notes": "codeminions_event_repository.py:214-223,921-955 fences/dedups _BACKGROUND_KINDS with markers and conflict fallback, but misses agent.update fencing and AGENT_STATE hold check."
+    },
+    {
+      "kind": "spec",
+      "item": "Project background.task.* at agent:<tool_call_id> else agent:bg:<task_id>; nest via ancestors; redact; allowlist metadata; retire process.*; project outputs",
+      "status": "pass",
+      "notes": "implemented in chat_projection.py:408-452,502-523,618-664,789-818,1290-1410 and sessions/user_kinds.py:187-191."
+    },
+    {
+      "kind": "spec",
+      "item": "Map outcomes (running/completed/failed/stopped/unknown), keep open across frame.last, retain active ancestors, project background.turn.started metadata",
+      "status": "partial",
+      "notes": "outcomes, frame_fold.py:80-180, and _active_and_ancestors match; metadata.background_delivery uses deliveries instead of task_ids (chat_projection.py:1438-1452)."
+    },
+    {
+      "kind": "spec",
+      "item": "Unified frame-home resolver for feed_minion_source.py and entry_frames.py plus bounded post-window background.task.ended and terminal-ordinal STOPPED/FAILED closing",
+      "status": "pass",
+      "notes": "frame_home.py:48-136 shared by feed_minion_source.py:239 and codeminion_turn_materializer.py:405; _close_post_window_background_tasks handles post-window and terminal closure."
+    },
+    {
+      "kind": "spec",
+      "item": "Live terminal closure: allow TurnFramesItem.history_ref: dict[str, str] | None = None and emit session.status with history_ref=None and session_terminal=True",
+      "status": "pass",
+      "notes": "feed_sources.py:100, feed_minion_source.py:242-260,347-357, and frame_fold.py:89-108,173-174."
+    },
+    {
+      "kind": "spec",
+      "item": "Quota grace applies only when has_foreground_turn is True; background work/deliveries/follow-up turns skip grace, run STOP_INTERRUPT with stop_background=True",
+      "status": "pass",
+      "notes": "quota/policy.py:128-155, service.py:926-931,982-990, and snapshots.py:432-461."
+    },
+    {
+      "kind": "spec",
+      "item": "Pass stop_background=True on every SnapshotReason.STOP checkpoint/interrupt, Clear, and in-chat stop interrupt; forward from first.payload in retry_checkpoint",
+      "status": "partial",
+      "notes": "service.py, outbox.py:41-44, messages.py:151, snapshots.py:446 pass stop_background=True; retry_checkpoint (codeminions_session_repository.py:2006-2065) omits reading first.payload."
+    },
+    {
+      "kind": "spec",
+      "item": "_exhausted_rows returns limit_scope (project|member), persists it, clears it on withdraw/abort/continue; detail and session.status/_stopped_note expose copy",
+      "status": "pass",
+      "notes": "quota/enforcement.py:77-146, codeminions_session_repository.py:1278-1285,1494-1495,1704-1734,1899,2081-2083, sessions/events.py:205-238, feed_minion_source.py:137-152."
+    },
+    {
+      "kind": "spec",
+      "item": "Additive Alembic migration with lock_timeout: nullable limit_scope, SQL idle-exclusion column, uq_codeminions_events_background_delivery, extended partial indexes",
+      "status": "pass",
+      "notes": "e19280a1b2c3_codeminions_background_jobs.py sets lock_timeout='5s', adds limit_scope and background_hold, creates unique partial index, and rebuilds partial indexes."
+    },
+    {
+      "kind": "spec",
+      "item": "Unit + *_pg.py tests, live_page_frames.json, conversation_service delete/edit/branch on Assistant-only entries, and test_event_kinds_alignment.py",
+      "status": "pending-stage-7",
+      "notes": "test files added in diff (test_conversation_service_assistant_only.py covers delete/edit/clear, not branch); test execution evidence is owned by Stage 7."
+    },
+    {
+      "kind": "spec",
+      "item": "Cross-repo sync: codeminions-runtime E2/E3 + contract/README.md; codemie-ui alignment on fixtures, Assistant-only entries, history_ref:null terminal status",
+      "status": "fail",
+      "notes": "delivered by codemie-ui: no companion diffs for codeminions-runtime or codemie-ui are present in this audit."
+    },
+    {
+      "kind": "spec",
+      "item": "Verify codemie-mcp-connect-service has no broken process.* or stop_reason consumers",
+      "status": "na",
+      "notes": "process step: cross-repo consumer check in codemie-mcp-connect-service is outside this diff."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All 6 commit subjects match EPMCDME-####: Description per git-workflow.md (branch name uses hyphen and mixed case)."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "New files pass headers/typing checks, but 3 files >500 lines gained large concern blocks (codeminions_event_repository.py, chat_projection.py, codeminion_turn_materializer.py)."
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "Checked against security-patterns.md (security-practices.md absent): no SQLi/secrets, but chat_projection.py leaves untrusted background metadata unbounded/unredacted."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards review ran with parseable output, but confidence is low because the diff was oversized (preventing full diff coverage across every changed file), Step 2.3 reachability verification reached its 30-call budget before confirming secondary callers and test files for 10 candidates (kept as uncertain/major), and two spec ambiguities require human decision (CR-001 deliveries vs task_ids; CR-012 background_turn_delivery_id vs 4x backstop). The round blocks on 35 findings (7 critical, 28 major), led by confirmed codemie-ui metadata contract mismatches (CR-021, CR-022), missing terminal/revoked fencing for agent.update and AGENT_STATE hold refresh (CR-003, CR-007), spec deviations in EventMarker and turn queuing (CR-006, CR-011), and blocking code-quality/security standards gaps (CR-002, CR-018, CR-019, CR-024). Six advisory findings (2 minors and 4 cross-repo/process questions) are included in the 41 total findings, 0 were deferred, and 1 (removal of legacy process.* from VISIBLE_KINDS, intended per spec) was dismissed to code-review-dismissed.local.md.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change",
+      "data-contract",
+      "migration",
+      "public-api",
+      "security"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "codeminions-contract",
+        "level": "critical",
+        "why": "Vendored E2/E3 runtime wire schema shared across services; adds background.*, agent.state background arrays, and stop_background while superseding process.*.",
+        "files": 4
+      },
+      {
+        "name": "codeminions-migrations-and-schema",
+        "level": "critical",
+        "why": "Additive PostgreSQL schema migration adding codeminions_sessions.limit_scope, uq_codeminions_events_background_delivery, and extended activity and opener partial indexes.",
+        "files": 2
+      },
+      {
+        "name": "codeminions-repositories",
+        "level": "critical",
+        "why": "Enforces the untrusted-host trust boundary during event storage, dedup, post-stop fencing, and turn pairing, plus idle wakefulness and checkpoint retry plumbing.",
+        "files": 5
+      },
+      {
+        "name": "codeminions-channel",
+        "level": "critical",
+        "why": "Admits and routes untrusted sandbox host events across contiguous sequence boundaries, dedup, post-stop suppression, and gateway summary dispatch.",
+        "files": 3
+      },
+      {
+        "name": "codeminions-chat-bridge",
+        "level": "critical",
+        "why": "Enforces the gateway trust boundary and secret redaction on untrusted host events and changes public chat feed, projection, and Assistant-only history shapes consumed by codemie-ui.",
+        "files": 14
+      },
+      {
+        "name": "codeminions-sessions",
+        "level": "medium",
+        "why": "Extends session stop, pre-stop snapshot, retry, and reconciliation flows to force-stop background work without foreground grace while preserving checkpoint and continue.",
+        "files": 6
+      },
+      {
+        "name": "codeminions-quota",
+        "level": "medium",
+        "why": "Splits foreground-turn grace from background work in quota policy and records project versus member limit scope during enforcement.",
+        "files": 2
+      },
+      {
+        "name": "codeminions-event-registry-and-summary",
+        "level": "medium",
+        "why": "Registers unified background.* event kinds and migrates integration gateway audit summaries off process.*.",
+        "files": 1
+      }
+    ],
+    "critical_hits": [
+      "codeminions-channel",
+      "codeminions-chat-bridge",
+      "codeminions-contract",
+      "codeminions-migrations-and-schema",
+      "codeminions-repositories"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/codemie/service/codeminions/background_state.py",
+      "src/codemie/service/conversation/feed_sources.py",
+      "src/codemie/service/conversation_service.py",
+      "tests/codemie/clients/codeminions_contract/test_contract_pin.py",
+      "tests/codemie/service/codeminions/channel/test_owner.py",
+      "tests/codemie/service/codeminions/quota/test_background_quota_stop.py",
+      "tests/codemie/service/codeminions/sessions/test_stop_background.py",
+      "tests/codemie/service/codeminions/test_background_ingest_pg.py",
+      "tests/codemie/service/codeminions/test_codeminions_background_migration_pg.py",
+      "tests/codemie/service/codeminions/test_event_kinds_alignment.py",
+      "tests/codemie/service/codeminions/test_gateway_summary.py",
+      "tests/codemie/service/codeminions/test_idle_background_pg.py",
+      "tests/codemie/service/codeminions_chat/fixtures/live_page_frames.json",
+      "tests/codemie/service/codeminions_chat/test_background_feed_source.py",
+      "tests/codemie/service/codeminions_chat/test_background_history_pairs_pg.py",
+      "tests/codemie/service/codeminions_chat/test_background_materializer_pg.py",
+      "tests/codemie/service/codeminions_chat/test_background_projection.py",
+      "tests/codemie/service/codeminions_chat/test_background_turn_boundaries.py",
+      "tests/codemie/service/codeminions_chat/test_background_turn_claim_pg.py",
+      "tests/codemie/service/test_conversation_service_assistant_only.py"
+    ],
+    "outside_plan": [
+      "src/codemie/repository/codeminions_background_ingest.py",
+      "src/codemie/service/codeminions_chat/background_materializer.py",
+      "src/codemie/service/codeminions_chat/background_projection.py",
+      "tests/codemie/clients/codeminions_contract/test_contract_pin.py"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area codeminions-channel, codeminions-chat-bridge, codeminions-contract, codeminions-migrations-and-schema, codeminions-repositories touched"
+  }
+}

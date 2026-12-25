@@ -203,6 +203,9 @@ class FakeUserSessions:
         self.after_step = after_step
         return self._go("stop", session_id)
 
+    async def send_interrupt(self, session_id):
+        return self._go("send_interrupt", session_id)
+
 
 CONTENT = MessageContent.of_text("fix the test")
 CONTENT_WITH_MODEL = CONTENT.with_options({"model": "assistant-default"})  # every message carries the model
@@ -1096,6 +1099,53 @@ async def test_stop_with_the_flag_off_has_nothing_to_stop(monkeypatch):
     await _sender(service).stop("c-1", USER, SimpleNamespace())
 
     assert service.calls == []
+
+
+async def test_interrupt_sends_turn_only_interrupt_without_stopping_session():
+    service = FakeUserSessions([_view()])
+
+    await _sender(service).interrupt("c-1", USER, SimpleNamespace())
+
+    assert service.calls == [("send_interrupt", "s-1")]
+
+
+async def test_interrupt_with_no_live_session_is_noop():
+    service = FakeUserSessions([_view(state="stopped")])
+
+    await _sender(service).interrupt("c-1", USER, SimpleNamespace())
+
+    assert service.calls == []
+
+
+async def test_interrupt_with_flag_off_is_noop(monkeypatch):
+    monkeypatch.setattr(sender_module.feature, "codeminions_enabled", lambda: False)
+    service = FakeUserSessions([_view()])
+
+    await _sender(service).interrupt("c-1", USER, SimpleNamespace())
+
+    assert service.calls == []
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [Stopped("already stopped"), AlreadyStopping("stopping"), RuntimeError("not wired")],
+    ids=["stopped", "stopping", "unwired"],
+)
+async def test_interrupt_ignores_already_stopped_or_unwired_session(exc):
+    service = FakeUserSessions([_view()], exc=exc)
+
+    await _sender(service).interrupt("c-1", USER, SimpleNamespace())
+
+    assert service.calls == [("send_interrupt", "s-1")]
+
+
+async def test_interrupt_translates_session_error_to_http():
+    service = FakeUserSessions([_view()], exc=Busy("busy"))
+
+    with pytest.raises(ExtendedHTTPException) as raised:
+        await _sender(service).interrupt("c-1", USER, SimpleNamespace())
+
+    assert (raised.value.code, raised.value.details) == (409, {"reason": "busy"})
 
 
 # --- continue_after: the step after a decided CodeMinion item (AC3, AC5) ------------------------------------------

@@ -158,9 +158,7 @@ def test_recorded_agent_state_validates_against_a_schema_that_defines_it(sample:
     contract.load(1).check_event_payload("agent.state", payload)
 
 
-RUNTIME_COMMIT = (
-    "aa81094a08d50cb97ac8b9298be142df2f60f23c"  # the runtime HEAD whose reset text names reset_epoch and reset_id
-)
+RUNTIME_COMMIT = "8eccb01eff15e9083c2694a4f07e498373a12cf5"  # the runtime HEAD with background jobs/monitors contract
 WORKSPACE_EVENTS = {
     "workspace.file.put",
     "workspace.file.deleted",

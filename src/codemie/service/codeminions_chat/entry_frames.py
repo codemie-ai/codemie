@@ -21,49 +21,27 @@ the read), so every step id lives in one entry, closed there."""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from codemie.chains.base import StreamedGenerationResult
-from codemie.service.codeminions_chat.chat_projection import is_main_text
-
-_TOOL_STEP_PREFIX = "agent:"
 
 Owned = list[tuple[Any, list[StreamedGenerationResult] | None]]
 
 
-def is_tool_step(thought_id: Any) -> bool:
-    """A tool call's step id: ``agent:<toolCallId>`` (not a main text run or a question or other ``agent:`` id)."""
-    return (
-        isinstance(thought_id, str)
-        and thought_id.startswith(_TOOL_STEP_PREFIX)
-        and ":" not in thought_id[len(_TOOL_STEP_PREFIX) :]
-        and not is_main_text(thought_id)
-    )
-
-
-def tool_call_id_of(thought_id: str) -> str:
-    return thought_id[len(_TOOL_STEP_PREFIX) :]
-
-
-def tool_step_ids(owned: Mapping[int, Owned]) -> set[str]:
-    """The tool-call ids of the tool steps the frames of ``owned`` carry."""
-    return {
-        tool_call_id_of(frame.thought.id)
-        for pairs in owned.values()
-        for _, page in pairs
-        for frame in page or []
-        if frame.thought is not None and is_tool_step(frame.thought.id)
-    }
-
-
-def _home_of_frame(frame: StreamedGenerationResult, home_of: Mapping[str, int]) -> int | None:
-    """The entry that holds the step ``frame`` belongs to; None for a frame that is not a tool step's thought, or that
-    carries text or a2ui content (those stay where they came)."""
-    thought = frame.thought
-    if thought is None or not is_tool_step(thought.id) or frame.generated_chunk or frame.a2ui:
+def _home_of_frame(
+    event: Any,
+    frame: StreamedGenerationResult,
+    home_of: Mapping[int, int],
+) -> int | None:
+    """The entry that holds the step ``frame`` belongs to; None for a frame that carries text or a2ui content (those
+    stay where they came), or has no relocated home."""
+    if frame.thought is None or frame.generated_chunk or frame.a2ui:
         return None
-    return home_of.get(tool_call_id_of(thought.id))
+    seq = getattr(event, "seq", None)
+    if isinstance(seq, int):
+        return home_of.get(seq)
+    return None
 
 
 def _page_kept_in(
@@ -71,13 +49,13 @@ def _page_kept_in(
     event: Any,
     page: list[StreamedGenerationResult] | None,
     owned: dict[int, Owned],
-    home_of: Mapping[str, int],
+    home_of: Mapping[int, int],
 ) -> list[StreamedGenerationResult] | None:
     """The frames of ``page`` that stay in entry ``key``; the others go to their home entry's frames, or are dropped
     when that entry is not read."""
     kept: list[StreamedGenerationResult] = []
     for frame in page or []:
-        home = _home_of_frame(frame, home_of)
+        home = _home_of_frame(event, frame, home_of)
         if home is None or home == key:
             kept.append(frame)
         elif home in owned:
@@ -85,10 +63,10 @@ def _page_kept_in(
     return kept if page is not None else None
 
 
-def relocate_late_frames(owned: dict[int, Owned], home_of: Mapping[str, int]) -> None:
-    """Move, in place, each tool-step thought frame to the entry that holds its step (``home_of``: tool-call id -> the
-    key of the entry of its ``tool_call`` event), appended to that entry's frames; a frame whose entry is not in
-    ``owned`` is dropped (that entry is not read, and the step must not be repeated in this one)."""
+def relocate_late_frames(owned: dict[int, Owned], home_of: Mapping[int, int]) -> None:
+    """Move, in place, each relocated thought frame to the entry that holds its step (``home_of``: event ordinal ->
+    the key of its home entry), appended to that entry's frames; a frame whose entry is not in ``owned`` is dropped
+    (that entry is not read, and the step must not be repeated in this one)."""
     for key in owned:  # only the values change, never the keys
         owned[key] = [(event, _page_kept_in(key, event, page, owned, home_of)) for event, page in owned[key]]
 
@@ -96,9 +74,3 @@ def relocate_late_frames(owned: dict[int, Owned], home_of: Mapping[str, int]) ->
 def entry_key_of(spans: Sequence[Any], ordinal: int) -> int | None:
     """The key of the entry holding the event at ``ordinal``."""
     return next((span.key for span in spans if span.holds(ordinal)), None)
-
-
-def homes(opened: Mapping[str, int], spans: Sequence[Any], wanted: Collection[str]) -> dict[str, int]:
-    """Tool-call id -> key of the entry holding its ``tool_call`` event, for the ids of ``wanted`` that have one."""
-    found = {tool_id: entry_key_of(spans, ordinal) for tool_id, ordinal in opened.items() if tool_id in wanted}
-    return {tool_id: key for tool_id, key in found.items() if key is not None}

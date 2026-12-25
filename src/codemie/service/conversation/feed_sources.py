@@ -97,7 +97,7 @@ class TurnFramesItem(BaseModel):
 
     type: Literal["turn_frames"] = "turn_frames"
     source: str
-    history_ref: dict[str, str]
+    history_ref: dict[str, str] | None = None
     seq: int
     time: str
     kind: str

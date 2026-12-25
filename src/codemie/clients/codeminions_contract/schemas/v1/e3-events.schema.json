@@ -163,6 +163,43 @@
             }
           ],
           "description": "The open questions, each as the agent.question payload"
+        },
+        "active_background_task_ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "common.schema.json#/$defs/bg_id"
+          },
+          "description": "Currently active background task IDs (capped at 256, always emitted including empty array); never carries the marker. Non-empty keeps the sandbox awake"
+        },
+        "pending_delivery_ids": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "$ref": "common.schema.json#/$defs/bg_id"
+          },
+          "description": "Delivery IDs queued for autonomous post-turn delivery (capped at 256, always emitted including empty array); never carries the marker. Non-empty keeps the sandbox awake"
+        },
+        "background_turn_delivery_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/bg_id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The delivery_id of the currently running autonomous background turn, or null when idle (always emitted)"
+        },
+        "active_background_tasks_overflow": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of active background tasks omitted beyond the 256-item cap; non-zero keeps the sandbox awake"
+        },
+        "pending_deliveries_overflow": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of pending deliveries omitted beyond the 256-item cap; non-zero keeps the sandbox awake"
         }
       }
     },
@@ -537,6 +574,303 @@
         "reason": {
           "type": "string",
           "description": "Documented values: \"exited\" (none of its processes is left), \"stopped\" (session.stop or the host shutting down ended it). Readers ignore other values"
+        }
+      }
+    },
+    "background.task.started": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "task_kind",
+        "tool_call_id",
+        "ancestor_tool_call_ids"
+      ],
+      "description": "A background command, subagent, or monitor started. At most one per task_id per stream. Tagged Bash keeps process.started/process.ended for gateway.summary only, with process.ended emitted strictly before background.task.ended. Never carries the marker",
+      "properties": {
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "task_kind": {
+          "type": "string",
+          "description": "Documented values: \"command\", \"subagent\", \"monitor\". Readers ignore other values"
+        },
+        "tool_call_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "ancestor_tool_call_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/bg_id"
+          },
+          "description": "Enclosing tool call IDs ordered from immediate parent outward; empty array for top-level tasks"
+        },
+        "parent_tool_call_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/bg_id"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Immediate parent tool call ID when nested; null or absent for top-level tasks"
+        },
+        "label": {
+          "type": "string",
+          "description": "Display-stripped label for the task, at most 1 KB UTF-8 with a trailing \"…\" when cut"
+        },
+        "subagent_type": {
+          "type": "string",
+          "description": "Optional subagent type label when task_kind is \"subagent\""
+        }
+      }
+    },
+    "background.task.event": {
+      "type": "object",
+      "required": [
+        "event_id",
+        "task_id",
+        "task_kind",
+        "tool_call_id"
+      ],
+      "description": "Non-terminal event from a running background task (such as a continuing monitor); deduplicated by (task_id, event_id). Over the event cap the marker replaces summary only",
+      "properties": {
+        "event_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "task_kind": {
+          "type": "string",
+          "description": "Documented values: \"command\", \"subagent\", \"monitor\". Readers ignore other values"
+        },
+        "tool_call_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "status": {
+          "type": "string",
+          "description": "Documented value: \"running\". Readers ignore other values"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ],
+          "description": "Optional event summary text; replaced by the marker over the event cap"
+        },
+        "delivery_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        }
+      }
+    },
+    "background.task.ended": {
+      "type": "object",
+      "required": [
+        "task_id",
+        "task_kind",
+        "tool_call_id",
+        "outcome"
+      ],
+      "description": "Terminal event for a background task; at most one per task_id per stream. Never implies \"completed\" from termination alone. For tagged Bash commands, process.ended is emitted strictly before background.task.ended. Over the event cap the marker replaces summary and/or error only",
+      "properties": {
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "task_kind": {
+          "type": "string",
+          "description": "Documented values: \"command\", \"subagent\", \"monitor\". Readers ignore other values"
+        },
+        "tool_call_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "outcome": {
+          "type": "string",
+          "description": "Documented values: \"completed\", \"failed\", \"stopped\", \"unknown\". Readers ignore other values"
+        },
+        "stop_reason": {
+          "type": "string",
+          "description": "Optional reason when outcome is \"stopped\". Documented values: \"quota_limit\", \"session_stopped\", \"model_changed\", \"interrupted\", \"adapter_exited\". Readers ignore other values"
+        },
+        "parent_tool_call_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/bg_id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ancestor_tool_call_ids": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/bg_id"
+          }
+        },
+        "delivery_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ]
+        }
+      }
+    },
+    "background.turn.started": {
+      "type": "object",
+      "required": [
+        "delivery_id",
+        "deliveries",
+        "task_id",
+        "task_kind"
+      ],
+      "description": "Marks the start of an autonomous post-turn reply triggered by delivered background task completions or events (distinct from agent.turn_end, which stays 1:1 with host.turn_input_kinds). Never carries the marker",
+      "properties": {
+        "delivery_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "deliveries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "delivery_id",
+              "task_id",
+              "task_kind"
+            ],
+            "properties": {
+              "delivery_id": {
+                "$ref": "common.schema.json#/$defs/bg_id"
+              },
+              "task_id": {
+                "$ref": "common.schema.json#/$defs/bg_id"
+              },
+              "task_kind": {
+                "type": "string",
+                "description": "Documented values: \"command\", \"subagent\", \"monitor\""
+              },
+              "event_id": {
+                "$ref": "common.schema.json#/$defs/bg_id"
+              }
+            }
+          },
+          "description": "Batched deliveries handled by this autonomous turn"
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "task_kind": {
+          "type": "string",
+          "description": "Documented values: \"command\", \"subagent\", \"monitor\""
+        },
+        "event_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "trigger": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional autonomous turn trigger discriminator; documented value: \"background_delivery\". Readers ignore other values"
+        },
+        "model": {
+          "type": ["string", "null"]
+        }
+      }
+    },
+    "background.turn.ended": {
+      "type": "object",
+      "required": [
+        "delivery_id",
+        "deliveries",
+        "task_id",
+        "task_kind",
+        "stopReason"
+      ],
+      "description": "Marks the end of an autonomous post-turn reply. Over the event cap the marker replaces error only",
+      "properties": {
+        "delivery_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "deliveries": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": [
+              "delivery_id",
+              "task_id",
+              "task_kind"
+            ],
+            "properties": {
+              "delivery_id": {
+                "$ref": "common.schema.json#/$defs/bg_id"
+              },
+              "task_id": {
+                "$ref": "common.schema.json#/$defs/bg_id"
+              },
+              "task_kind": {
+                "type": "string",
+                "description": "Documented values: \"command\", \"subagent\", \"monitor\""
+              },
+              "event_id": {
+                "$ref": "common.schema.json#/$defs/bg_id"
+              }
+            }
+          }
+        },
+        "task_id": {
+          "$ref": "common.schema.json#/$defs/bg_id"
+        },
+        "task_kind": {
+          "type": "string",
+          "description": "Documented values: \"command\", \"subagent\", \"monitor\""
+        },
+        "stopReason": {
+          "type": "string",
+          "description": "Documented values: \"end_turn\", \"cancelled\", \"error\". Readers ignore other values"
+        },
+        "trigger": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Optional autonomous turn trigger discriminator; documented value: \"background_delivery\". Readers ignore other values"
+        },
+        "model": {
+          "type": ["string", "null"]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "common.schema.json#/$defs/omitted"
+            }
+          ]
         }
       }
     },

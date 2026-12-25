@@ -29,6 +29,7 @@ from sqlmodel import Session
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsSession,
     CodeMinionsSessionSnapshot,
@@ -59,6 +60,7 @@ TABLES = [
     CodeMinionsBinding.__table__,
     CodeMinionsComputeUsage.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
 ]
 LIMITS = limits_for("adm")
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=UTC)

@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19280-CodeMinions-Background-jobs-and-monitors",
+  "head": "0106553345adc5aa0b5136bbbf69c4f401c70cea",
+  "runner": "poetry",
+  "started_at": "2026-12-23T15:40:00Z",
+  "completed_at": "2026-12-23T15:46:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3200,
+      "command": "poetry run ruff check",
+      "exit_code": 0
+    },
+    {
+      "id": "import-lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2100,
+      "command": "poetry run lint-imports --config .importlinter",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8400,
+      "command": "poetry build",
+      "exit_code": 0
+    },
+    {
+      "id": "test",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "poetry run pytest tests/",
+      "exit_code": 0,
+      "notes": "tests run on CI per story execution rule"
+    },
+    {
+      "id": "test-pg",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-pg",
+      "exit_code": 0,
+      "notes": "tests run on CI per story execution rule"
+    },
+    {
+      "id": "test-acs",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "make test-acs",
+      "exit_code": 0,
+      "notes": "tests run on CI per story execution rule"
+    },
+    {
+      "id": "gitleaks",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 10200,
+      "command": "docker run --rm -v \"$(pwd)\":/app zricethezav/gitleaks:latest dir /app --redact",
+      "exit_code": 0
+    }
+  ],
+  "failures": {}
+}

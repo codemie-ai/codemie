@@ -173,6 +173,7 @@ class UserSessionView(BaseModel):
     status_since: datetime
     failure: Failure | None
     stop_reason: str | None
+    limit_scope: str | None = None
     continue_until: datetime | None
     pending_approvals: int
     open_question_id: str | None
@@ -194,6 +195,8 @@ class UserSessionView(BaseModel):
     recovered_at: datetime | None = Field(default=None, exclude=True)
     # The model the session was started with: read by the chat's send, not part of the user API.
     model: str | None = Field(default=None, exclude=True)
+    # Current channel generation: exposed in live SourceState.detail so UI unlatches stopped state on Continue.
+    generation: int | None = Field(default=None, exclude=True)
 
 
 class UserEvent(BaseModel):
@@ -206,17 +209,20 @@ class UserEvent(BaseModel):
     source: str
     payload: dict[str, Any]
     chat: list[StreamedGenerationResult] | None = None
+    generation: int | None = Field(default=None, exclude=True)
 
 
 def user_event(row: Any) -> UserEvent:
     """The user-facing event of a stored row. A setup.* payload and a gateway.decision request preview are redacted in
     a copy: the row stays as stored."""
+    gen = getattr(row, "generation", None)
     return UserEvent(
         seq=row.ordinal,
         time=row.time,
         kind=row.kind,
         source=row.source,
         payload=user_payload(row.kind, row.payload),
+        generation=gen if isinstance(gen, int) else None,
     )
 
 
@@ -664,6 +670,7 @@ def session_views(
             setups,
             asleep.get(session.id),
             session.id in saved,
+            contexts[session.id].generation if session.id in contexts else None,
         )
         for session in sessions
     ]
@@ -814,6 +821,7 @@ def _build(  # noqa: PLR0913  # the session and what each grouped read says abou
     setups: dict[str, Any],
     asleep_question_id: str | None = None,
     answer_saved: bool = False,
+    generation: int | None = None,
 ) -> UserSessionView:
     revoked = revoked_shape(session)
     stopped = revoked is None and session.state == SessionState.STOPPED
@@ -832,6 +840,11 @@ def _build(  # noqa: PLR0913  # the session and what each grouped read says abou
         status_since=_aware(revoked.since if revoked else session.state_since),
         failure=_failure(session, setups),
         stop_reason=revoked.stop_reason if revoked else session.stop_reason,
+        limit_scope=(
+            None
+            if revoked or session.state == SessionState.FAILED or (session.stop_reason not in (None, LIMIT_REASON))
+            else session.limit_scope
+        ),
         continue_until=_aware(session.continue_until) if stopped else None,
         pending_approvals=pending,
         open_question_id=agent.open_question_ids[0] if agent and agent.open_question_ids else None,
@@ -843,4 +856,5 @@ def _build(  # noqa: PLR0913  # the session and what each grouped read says abou
         recovery_snapshot_time=_aware(session.recovery_snapshot_time) if session.recovery_snapshot_time else None,
         recovered_at=_aware(session.recovered_at) if session.recovered_at else None,
         model=session.model,
+        generation=generation,
     )

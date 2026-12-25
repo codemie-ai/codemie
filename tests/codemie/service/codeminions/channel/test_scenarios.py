@@ -44,6 +44,7 @@ from codemie.repository.codeminions_lease_repository import CodeMinionsLeaseRepo
 from codemie.rest_api.models.codeminions_quota import CodeMinionsPendingAnswer
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsOwnerLease,
@@ -88,6 +89,7 @@ TABLES = [
     CodeMinionsBinding.__table__,
     *DECISION_TABLES,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsOutboxMessage.__table__,
@@ -767,7 +769,7 @@ async def test_work_stop_then_continue_admitted(stand):
     assert kinds[-3:] == ["session.interrupt", "session.checkpoint", "session.stop"]
     [interrupt] = received(host, "session.interrupt")
     checkpoint = received(host, "session.checkpoint")[-1]
-    assert interrupt["payload"] == {}
+    assert interrupt["payload"] == {"stop_background": True, "stop_reason": "session_stopped"}
     assert interrupt["message_id"] == interrupt_message_id(checkpoint["message_id"])
     assert checkpoint["message_id"] == control_message_id(stop_row_of(stand, sid).id)
     assert host.interrupts == [interrupt["message_id"]]

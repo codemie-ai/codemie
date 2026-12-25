@@ -29,6 +29,7 @@ from codemie.repository.codeminions_event_repository import CodeMinionsEventRepo
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOwnerLease,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsSession,
@@ -51,6 +52,7 @@ TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
 ]
 TS = "2026-11-18T00:00:01Z"

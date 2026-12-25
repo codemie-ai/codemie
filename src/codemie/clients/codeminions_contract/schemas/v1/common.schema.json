@@ -21,6 +21,13 @@
     "message_id": {"type": "string", "minLength": 1},
     "stream": {"type": "string", "minLength": 1},
     "session_id": {"type": "string", "minLength": 1},
+    "bg_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^:\\s]{1,128}$",
+      "description": "Bounded identifier for background tasks, deliveries, events, and correlated tool calls (no colons or whitespace, 1 to 128 characters)"
+    },
     "lease_epoch": {
       "type": "integer",
       "minimum": 1,

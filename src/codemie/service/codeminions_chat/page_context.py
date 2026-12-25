@@ -26,9 +26,9 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from codemie.repository.codeminions_turn_boundaries import ENDED_TURN_KINDS
 from codemie.service.codeminions_chat.chat_projection import (
     SETUP_DONE,
-    TURN_END,
     PageContext,
     TextSegments,
     ProjectedEvent,
@@ -74,13 +74,13 @@ def page_context(  # noqa: PLR0913
     A page that may continue a run of text, or end a turn, also replays the visible events before it
     (``visible_tail``, one bounded query) so its text thought ids and the turn's answer do not depend on where the
     page starts."""
-    counts = events.count_kinds_before(session_id, first_ordinal, (TURN_END, SETUP_DONE))
+    counts = events.count_kinds_before(session_id, first_ordinal, (*ENDED_TURN_KINDS, SETUP_DONE))
     ctx = build_context(
         events,
         approvals,
         session_id,
         page,
-        turn=counts[TURN_END],
+        turn=sum(counts[kind] for kind in ENDED_TURN_KINDS),
         setups=counts[SETUP_DONE],
         refusal_open=events.gateway_refusal_in_turn(session_id, BUDGET_EXCEEDED, before_ordinal=first_ordinal),
         aliases=aliases,

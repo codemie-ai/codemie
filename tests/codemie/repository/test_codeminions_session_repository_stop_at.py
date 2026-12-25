@@ -31,6 +31,7 @@ from codemie.repository.codeminions_session_repository import (
 )
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -47,6 +48,7 @@ from tests.codemie.sqlite_harness import constrained_sqlite_engine
 TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,

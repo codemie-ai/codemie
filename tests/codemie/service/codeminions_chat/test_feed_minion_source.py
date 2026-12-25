@@ -529,6 +529,8 @@ def test_an_input_without_a_later_turn_end_is_running():
         "recovery": None,
         "agent": None,
         "supports_files": True,
+        "active_background_tasks": 0,
+        "generation": 1,
     }
 
 
@@ -811,6 +813,12 @@ def test_a_running_session_shows_the_hosts_own_report():
         "turn": "working",
         "input_message_id": "m-42",
         "open_question_ids": [],
+        "active_background_task_ids": (),
+        "pending_delivery_ids": (),
+        "background_turn_delivery_id": None,
+        "active_background_tasks": 0,
+        "active_background_tasks_overflow": 0,
+        "pending_deliveries_overflow": 0,
     }
     assert state.detail["recovery"] is None
 
@@ -824,6 +832,12 @@ def test_a_session_awaiting_a_reply_lists_its_open_questions_and_keeps_the_waiti
         "turn": "awaiting_reply",
         "input_message_id": None,
         "open_question_ids": ["q-1", "q-2"],
+        "active_background_task_ids": (),
+        "pending_delivery_ids": (),
+        "background_turn_delivery_id": None,
+        "active_background_tasks": 0,
+        "active_background_tasks_overflow": 0,
+        "pending_deliveries_overflow": 0,
     }
 
 

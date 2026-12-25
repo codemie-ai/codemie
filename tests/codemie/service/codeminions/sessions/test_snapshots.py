@@ -36,6 +36,7 @@ from codemie.repository.codeminions_session_repository import (
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsOutboxMessage,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsSession,
     CodeMinionsSessionSnapshot,
@@ -90,6 +91,7 @@ pytestmark = pytest.mark.asyncio
 TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
@@ -761,7 +763,11 @@ async def test_work_stop_writes_an_interrupt_before_its_checkpoint(
     stop_row_id = repo.get(session_id).snapshot_in_progress
     interrupt, checkpoint = [r for r in outbox_rows(engine, session_id) if r.message_id not in before]
     assert (checkpoint.kind, checkpoint.message_id) == (KIND_CHECKPOINT, control_message_id(stop_row_id))
-    assert (interrupt.kind, interrupt.payload, interrupt.snapshot_id) == ("session.interrupt", {}, stop_row_id)
+    assert (interrupt.kind, interrupt.payload, interrupt.snapshot_id) == (
+        "session.interrupt",
+        {"stop_background": True, "stop_reason": "session_stopped"},
+        stop_row_id,
+    )
     assert interrupt.message_id == interrupt_message_id(checkpoint.message_id)
     assert interrupt.ordinal < checkpoint.ordinal  # delivery order is by ordinal
 

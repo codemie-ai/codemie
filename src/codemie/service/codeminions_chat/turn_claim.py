@@ -81,6 +81,19 @@ def claim_after_insert(conversation_id: str, session_id: str) -> None:
         )
 
 
+def claim_for_background(conversation_id: str, session_id: str) -> None:
+    """Best-effort claim of the conversation's turn row when a background turn starts. A row held by another live
+    source is logged and the background turn continues without raising."""
+    try:
+        claim(conversation_id)
+    except TurnRunning:
+        holder = turns.read(conversation_id).source
+        logger.warning(
+            f"CodeMinion background turn of conversation {conversation_id} (session {session_id}) could not claim "
+            f"turn row; holding source {holder}"
+        )
+
+
 def notice_gate(conversation_id: str) -> bool:
     """The reconcile pass's gate before a notice: claim the row; False (defer) while another source's turn runs."""
     try:

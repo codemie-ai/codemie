@@ -66,13 +66,14 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol, TypeVar
+from typing import Literal, Protocol, TypeVar
 from uuid import uuid4
 
 from sqlalchemy import ColumnElement, Select, and_, func, or_, select, true, update
 from sqlmodel import Session
 
 from codemie.configs import logger
+from codemie.core.constants import ChatRole
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -83,6 +84,8 @@ from codemie.rest_api.models.codeminions import (
 from codemie.service.codeminions.event_kinds import (
     AGENT_TURN_END,
     APPROVAL_DECIDED,
+    BACKGROUND_TURN_ENDED,
+    BACKGROUND_TURN_STARTED,
     MESSAGE_REFUSED,
     SESSION_STOPPED,
     USER_ANSWER,
@@ -93,15 +96,75 @@ from codemie.service.codeminions.channel.outbox import AGENT_KIND, approval_mess
 _E = CodeMinionsSessionEvent
 
 TURN_END = AGENT_TURN_END
-TURN_BOUNDARY_KINDS: tuple[str, ...] = (TURN_END, SESSION_STOPPED)
-# The kinds that place a stop: after an agent.turn_end, the user's next message opens the next turn.
-_RULE_KINDS: tuple[str, ...] = (TURN_END, SESSION_STOPPED, USER_MESSAGE)
-# What opens a history entry, and the inputs the host runs a turn for (the pairing's openers, spec F2).
-ENTRY_OPENING_KINDS: tuple[str, ...] = (USER_MESSAGE, USER_ANSWER)
-PAIRED_INPUT_KINDS: tuple[str, ...] = (USER_MESSAGE, APPROVAL_DECIDED)
+
+
+@dataclass(frozen=True)
+class OpenerSpec:
+    """Declarative behavior of one opener kind."""
+
+    origin: Literal["client_outbox", "host_event"]
+    end_kind: str
+    expected_roles: tuple[ChatRole, ...]
+    close_on_generation_advance: bool
+    queues_behind_open_turn: bool
+
+
+_DEFAULT_ROLES: tuple[ChatRole, ...] = (ChatRole.USER, ChatRole.ASSISTANT)
+OPENER_SPECS: Mapping[str, OpenerSpec] = {
+    USER_MESSAGE: OpenerSpec(
+        origin="client_outbox",
+        end_kind=AGENT_TURN_END,
+        expected_roles=_DEFAULT_ROLES,
+        close_on_generation_advance=False,
+        queues_behind_open_turn=True,
+    ),
+    APPROVAL_DECIDED: OpenerSpec(
+        origin="client_outbox",
+        end_kind=AGENT_TURN_END,
+        expected_roles=(),
+        close_on_generation_advance=False,
+        queues_behind_open_turn=False,
+    ),
+    BACKGROUND_TURN_STARTED: OpenerSpec(
+        origin="host_event",
+        end_kind=BACKGROUND_TURN_ENDED,
+        expected_roles=(ChatRole.ASSISTANT,),
+        close_on_generation_advance=True,
+        queues_behind_open_turn=True,
+    ),
+}
+
+# All turn-end, boundary, opener, and rule event sets derived from OPENER_SPECS (single source of truth).
+ENDED_TURN_KINDS: tuple[str, ...] = tuple(dict.fromkeys(spec.end_kind for spec in OPENER_SPECS.values()))
+_ENDED_TURN_KINDS: tuple[str, ...] = ENDED_TURN_KINDS
+TURN_BOUNDARY_KINDS: tuple[str, ...] = (*ENDED_TURN_KINDS, SESSION_STOPPED)
+PAIRED_INPUT_KINDS: tuple[str, ...] = tuple(
+    kind for kind, spec in OPENER_SPECS.items() if spec.origin == "client_outbox"
+)
+HOST_OPENER_KINDS: tuple[str, ...] = tuple(kind for kind, spec in OPENER_SPECS.items() if spec.origin == "host_event")
+_QUEUING_OPENER_KINDS: tuple[str, ...] = tuple(
+    kind for kind, spec in OPENER_SPECS.items() if spec.queues_behind_open_turn
+)
+# The kinds that place a stop: after a turn end, the next queuing opener opens the next turn.
+_RULE_KINDS: tuple[str, ...] = (*TURN_BOUNDARY_KINDS, *_QUEUING_OPENER_KINDS)
+
+
+def expected_roles(kind: str | None) -> tuple[ChatRole, ...]:
+    """The chat roles an entry of ``kind`` (None for virtual input 0) expects."""
+    spec = OPENER_SPECS.get(kind) if kind is not None else None
+    return spec.expected_roles if spec is not None and spec.expected_roles else _DEFAULT_ROLES
+
+
+# What opens a history entry, and the client inputs the host runs a turn for (the pairing's client openers, spec F2).
+ENTRY_OPENING_KINDS: tuple[str, ...] = (USER_MESSAGE, USER_ANSWER, *HOST_OPENER_KINDS)
 # The rows the pairing reads: the openers, the turn ends and the closing points. The opener-kinds partial index lists
 # a superset (it still names ``user.answer`` and ``session.status``).
-OPENER_RULE_KINDS: tuple[str, ...] = (*PAIRED_INPUT_KINDS, TURN_END, SESSION_STOPPED, MESSAGE_REFUSED)
+OPENER_RULE_KINDS: tuple[str, ...] = (
+    *OPENER_SPECS.keys(),
+    *ENDED_TURN_KINDS,
+    SESSION_STOPPED,
+    MESSAGE_REFUSED,
+)
 _AGENT_SOURCE = "agent"
 _M = CodeMinionsOutboxMessage
 
@@ -139,7 +202,7 @@ def turn_ends(rows: Iterable[_Row], previous: str | None = None) -> list[_Row]:
     """
     ended: list[_Row] = []
     for row in rows:
-        if row.kind == SESSION_STOPPED and previous == TURN_END:
+        if row.kind == SESSION_STOPPED and previous in _ENDED_TURN_KINDS:
             continue
         if row.kind in TURN_BOUNDARY_KINDS:
             ended.append(row)
@@ -149,8 +212,9 @@ def turn_ends(rows: Iterable[_Row], previous: str | None = None) -> list[_Row]:
 
 
 def is_boundary(row: _BoundaryRow) -> bool:
-    """Whether a stored row is a turn boundary: an ``agent.turn_end``, or a stop that ingest stamped with a turn id."""
-    return row.kind == TURN_END or (row.kind == SESSION_STOPPED and row.turn_id is not None)
+    """Whether a stored row is a turn boundary: an ``agent.turn_end`` or ``background.turn.ended``, or a stop that
+    ingest stamped with a turn id."""
+    return row.kind in _ENDED_TURN_KINDS or (row.kind == SESSION_STOPPED and row.turn_id is not None)
 
 
 def boundaries(rows: Iterable[_BoundaryRow]) -> list[Boundary]:
@@ -160,7 +224,7 @@ def boundaries(rows: Iterable[_BoundaryRow]) -> list[Boundary]:
 
 def boundary_condition() -> ColumnElement[bool]:
     """``is_boundary`` as a SQL condition on the session events table, for a count or a filter in one statement."""
-    return or_(_E.kind == TURN_END, and_(_E.kind == SESSION_STOPPED, _E.turn_id.is_not(None)))
+    return or_(_E.kind.in_(_ENDED_TURN_KINDS), and_(_E.kind == SESSION_STOPPED, _E.turn_id.is_not(None)))
 
 
 def rotate_turns(db: Session, session_id: str, first_ordinal: int, inserted: Sequence[_KindRow]) -> list[Boundary]:
@@ -176,13 +240,13 @@ def rotate_turns(db: Session, session_id: str, first_ordinal: int, inserted: Seq
         return []
     current = db.exec(select(CodeMinionsSession.current_turn_id).where(CodeMinionsSession.id == session_id)).scalar()
     if current is None:
-        return [Boundary(row.ordinal, row.kind, None) for row in rows if row.kind == TURN_END]
+        return [Boundary(row.ordinal, row.kind, None) for row in rows if row.kind in _ENDED_TURN_KINDS]
     previous = db.exec(
         select(_E.kind)
         .where(
             _E.session_id == session_id,
             _E.ordinal < first_ordinal,
-            or_(boundary_condition(), _E.kind == USER_MESSAGE),
+            or_(boundary_condition(), _E.kind.in_(_QUEUING_OPENER_KINDS)),
         )
         .order_by(_E.ordinal.desc())
         .limit(1)
@@ -213,6 +277,7 @@ class _OpenerRuleRow(Protocol):
     message_id: str | None
     input_message_id: str | None
     approval_id: str | None
+    delivery_id: str | None
 
 
 @dataclass(frozen=True)
@@ -257,22 +322,38 @@ class Pairing:
     unmatched: tuple[int, ...]
 
 
+def _client_opener_ids(row: _OpenerRuleRow, has_client_opener: bool, agent_ids: Collection[str]) -> frozenset[str]:
+    if row.kind == APPROVAL_DECIDED:
+        return frozenset({approval_message_id(row.approval_id)}) if row.approval_id else frozenset()
+    if row.message_id:
+        return frozenset({row.message_id})
+    return frozenset(agent_ids) if not has_client_opener else frozenset()
+
+
+def _host_opener(row: _OpenerRuleRow) -> Opener:
+    delivery_id = getattr(row, "delivery_id", None)
+    ids = frozenset({delivery_id}) if delivery_id else frozenset()
+    return Opener(row.ordinal, row.kind, delivery_id, ids)
+
+
 def openers_of(rows: Iterable[_OpenerRuleRow], agent_ids: Collection[str] = ()) -> list[Opener]:
     """The openers among ``rows`` (any kinds, in ordinal order) with the ids that name each: ``agent_ids`` (the
     session's ``session.agent`` outbox message ids) name the session's first ``user.message`` when it names no
-    message itself."""
+    message itself. Host-originated openers (``OpenerSpec.origin == "host_event"``) admit ``source == "agent"`` and
+    are named by their ``delivery_id``."""
     found: list[Opener] = []
+    has_client_opener = False
     for row in rows:
-        if row.kind not in PAIRED_INPUT_KINDS or row.source == _AGENT_SOURCE:
+        spec = OPENER_SPECS.get(row.kind)
+        if spec is None:
             continue
-        if row.kind == APPROVAL_DECIDED:
-            ids = frozenset({approval_message_id(row.approval_id)}) if row.approval_id else frozenset()
-        elif row.message_id:
-            ids = frozenset({row.message_id})
-        elif not found:
-            ids = frozenset(agent_ids)
-        else:
-            ids = frozenset()
+        if spec.origin != "client_outbox":
+            found.append(_host_opener(row))
+            continue
+        if row.source == _AGENT_SOURCE:
+            continue
+        ids = _client_opener_ids(row, has_client_opener, agent_ids)
+        has_client_opener = True
         found.append(Opener(row.ordinal, row.kind, row.message_id, ids))
     return found
 
@@ -287,11 +368,13 @@ class _Pairing:
         pending: dict[int, int],
         delivered: dict[int, int],
         refused: frozenset[int],
+        opener_generations: Mapping[int, int] | None = None,
     ) -> None:
         self.openers = openers
         self.pending = pending
         self.delivered = delivered
         self.refused = refused
+        self.opener_generations = opener_generations or {}
         self.found: list[Opener] = []
         self.closed: list[Closed] = []
         self.unmatched: list[int] = []
@@ -304,6 +387,20 @@ class _Pairing:
     def settle(self, upto: float) -> None:
         for opener in [o for o in self.found if o.ordinal in self.pending and self.pending[o.ordinal] <= upto]:
             self.close([opener], self.pending[opener.ordinal], CloseReason.LOST)
+
+    def _settle_generation_advance(self, row: _OpenerRuleRow) -> None:
+        row_gen = getattr(row, "generation", None)
+        if row_gen is None or row_gen < _FIRST_HOST_GENERATION:
+            return
+        stale = [
+            opener
+            for opener in self.found
+            if OPENER_SPECS[opener.kind].close_on_generation_advance
+            and (opener_gen := self.opener_generations.get(opener.ordinal)) is not None
+            and row_gen > opener_gen
+        ]
+        if stale:
+            self.close(stale, row.ordinal, CloseReason.LOST)
 
     def supersede(self, ended: Opener, ordinal: int) -> None:
         upto = self.delivered.get(ended.ordinal)
@@ -319,23 +416,44 @@ class _Pairing:
 
     def _turn_end(self, row: _OpenerRuleRow) -> None:
         if row.input_message_id is None:
-            self.close(self.found[:1], row.ordinal, CloseReason.FIFO)
+            client_open = [o for o in self.found if OPENER_SPECS[o.kind].origin == "client_outbox"]
+            self.close(client_open[:1], row.ordinal, CloseReason.FIFO)
             return
-        named = [opener for opener in self.found if row.input_message_id in opener.ids][:1]
+        named = [
+            opener
+            for opener in self.found
+            if OPENER_SPECS[opener.kind].origin == "client_outbox" and row.input_message_id in opener.ids
+        ][:1]
         self.close(named, row.ordinal, CloseReason.TURN_END)
         if named:
             self.supersede(named[0], row.ordinal)
         else:
             self.unmatched.append(row.ordinal)
 
+    def _background_turn_end(self, row: _OpenerRuleRow) -> None:
+        delivery_id = getattr(row, "delivery_id", None)
+        bg_open = [opener for opener in self.found if opener.kind == BACKGROUND_TURN_STARTED]
+        if delivery_id:
+            named = [opener for opener in bg_open if delivery_id in opener.ids][:1]
+            if named:
+                self.close(named, row.ordinal, CloseReason.TURN_END)
+                return
+        if bg_open:
+            self.close(bg_open[:1], row.ordinal, CloseReason.FIFO)
+        else:
+            self.unmatched.append(row.ordinal)
+
     def step(self, row: _OpenerRuleRow) -> None:
         self.settle(row.ordinal)
+        self._settle_generation_advance(row)
         if row.ordinal in self.openers:
             self._open(row)
         elif row.kind == SESSION_STOPPED:
             self.close(self.found, row.ordinal, CloseReason.STOPPED)
         elif row.kind == TURN_END:
             self._turn_end(row)
+        elif row.kind == BACKGROUND_TURN_ENDED:
+            self._background_turn_end(row)
         elif row.kind == MESSAGE_REFUSED and row.message_id is not None:
             gone = [opener for opener in self.found if row.message_id in opener.ids]
             self.close(gone, row.ordinal, CloseReason.REFUSED)
@@ -360,11 +478,17 @@ def pair_openers(
     ``REFUSED`` at its own ordinal.
     """
     rows = list(rows)
+    opener_generations = {
+        row.ordinal: row.generation
+        for row in rows
+        if isinstance(getattr(row, "generation", None), int) and row.generation >= _FIRST_HOST_GENERATION
+    }
     state = _Pairing(
         {opener.ordinal: opener for opener in openers_of(rows, agent_ids)},
         dict(closes or {}),
         dict(delivery or {}),
         frozenset(refused),
+        opener_generations,
     )
     for row in rows:
         state.step(row)
@@ -406,19 +530,29 @@ def read_pairing(db: Session, session_id: str) -> Pairing:
             payload["message_id"].astext.label("message_id"),
             payload["input_message_id"].astext.label("input_message_id"),
             payload["approval_id"].astext.label("approval_id"),
+            payload["delivery_id"].astext.label("delivery_id"),
         )
         .where(_E.session_id == session_id, _E.kind.in_(sorted(OPENER_RULE_KINDS)))
         .order_by(_E.ordinal)
     )
     rows = db.exec(statement).all()
-    named = {message_id: opener.ordinal for opener in openers_of(rows) for message_id in opener.ids}
+    all_openers = openers_of(rows)
+    named = {
+        message_id: opener.ordinal
+        for opener in all_openers
+        if OPENER_SPECS[opener.kind].origin == "client_outbox"
+        for message_id in opener.ids
+    }
     outbox = db.exec(
         select(_M.message_id, _M.kind, _M.state, _M.ordinal, _M.covered_generation).where(
             _M.session_id == session_id, or_(_M.kind == AGENT_KIND, _M.message_id.in_(sorted(named)))
         )
     ).all()
     agent_ids = {row.message_id for row in outbox if row.kind == AGENT_KIND}
-    first = next(iter(openers_of(rows, agent_ids)), None)
+    first = next(
+        (opener for opener in openers_of(rows, agent_ids) if OPENER_SPECS[opener.kind].origin == "client_outbox"),
+        None,
+    )
     if first is not None:
         named.update(dict.fromkeys(first.ids, first.ordinal))
     by_opener: dict[int, list[_OutboxRow]] = {}
@@ -426,6 +560,12 @@ def read_pairing(db: Session, session_id: str) -> Pairing:
         if row.message_id in named:
             by_opener.setdefault(named[row.message_id], []).append(row)
     delivery, refused, candidates = _classify(by_opener)
+    generations = {row.ordinal: row.generation for row in rows}
+    for opener in all_openers:
+        if OPENER_SPECS[opener.kind].close_on_generation_advance:
+            gen = generations.get(opener.ordinal)
+            if gen is not None and gen >= _FIRST_HOST_GENERATION:
+                candidates[opener.ordinal] = [gen]
     if candidates:
         candidates = _unsettled(rows, agent_ids, candidates, delivery=delivery, refused=refused)
     closes = _restart_closes(db, session_id, candidates) if candidates else {}

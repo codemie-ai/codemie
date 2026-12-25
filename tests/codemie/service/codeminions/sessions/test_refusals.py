@@ -25,6 +25,8 @@ from sqlmodel import Session, SQLModel
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
+    CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
     CodeMinionsSessionSnapshot,
@@ -63,6 +65,8 @@ TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
+    CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOutboxMessage.__table__,
 ]
 USER = User(id="u-1", username="user")

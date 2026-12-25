@@ -26,6 +26,7 @@ from codemie.repository.codeminions_session_repository import CodeMinionsSession
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOwnerLease,
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsOutboxMessage,
@@ -47,6 +48,7 @@ TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
 ]
 USER = User(id="admin-1", username="admin")

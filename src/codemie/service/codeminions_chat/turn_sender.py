@@ -520,12 +520,28 @@ class MinionTurnSender:
         live = await asyncio.to_thread(service.live_in_chat, user, conversation_id)
         if live is None:
             return
-        task = self._track(self._stop(service, user, live))
+        await self._run_bounded(conversation_id, "stop", self._stop(service, user, live))
+
+    async def interrupt(self, conversation_id: str, user: User, request: Request) -> None:
+        """Turn-only interrupt of the conversation's live session (unrecorded ``session.interrupt`` with
+        ``stop_background=False``): cancels only the active foreground reply while keeping the sandbox and running
+        background tasks/monitors alive. No live session, feature off, or an already-stopped session is a no-op."""
+        if not feature.codeminions_enabled():
+            return
+        service = self._user_sessions(request)
+        live = await asyncio.to_thread(service.live_in_chat, user, conversation_id)
+        if live is None:
+            return
+        await self._run_bounded(conversation_id, "interrupt", self._interrupt(service, live))
+
+    async def _run_bounded(self, conversation_id: str, action: str, coro: Coroutine[Any, Any, Any]) -> None:
+        task = self._track(coro)
         task.add_done_callback(self._stop_done)
         done, _ = await asyncio.wait({task}, timeout=config.CODEMINIONS_CHAT_STOP_DEADLINE_S)
         if not done:
             logger.warning(
-                f"CodeMinion stop of conversation {conversation_id} passed its deadline; it goes on in the background"
+                f"CodeMinion {action} of conversation {conversation_id} passed its deadline; "
+                "it goes on in the background"
             )
             return
         task.result()
@@ -543,6 +559,17 @@ class MinionTurnSender:
             return
         except CodeMinionsSessionError as exc:
             raise http_error(exc) from exc
+
+    @staticmethod
+    async def _interrupt(service: CodeMinionUserSessions, session_id: str) -> None:
+        try:
+            await service.send_interrupt(session_id)
+        except _STOP_DONE:
+            return
+        except CodeMinionsSessionError as exc:
+            raise http_error(exc) from exc
+        except RuntimeError as exc:
+            logger.warning(f"CodeMinion interrupt skipped for session {session_id}: {exc}")
 
     def _core_track(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task:
         """Run ``coro`` as a step of the core's ``SnapshotEngine`` (``track``: drained and cancelled at shutdown);

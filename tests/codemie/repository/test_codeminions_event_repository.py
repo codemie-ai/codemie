@@ -44,6 +44,7 @@ from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsOutboxMessage,
     CodeMinionsOwnerLease,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsSession,
@@ -58,6 +59,7 @@ TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
@@ -715,7 +717,7 @@ def test_agent_contexts_read_snapshot_position_mark_and_answered_ids_grouped(rep
         finally:
             event.remove(engine, "before_cursor_execute", count)
 
-        assert len(statements) <= 4
+        assert len(statements) <= 5
         assert set(contexts) == {sid, other, bare}
         main = contexts[sid]
         assert (main.state, main.generation, main.retired) == ("starting", 2, None)

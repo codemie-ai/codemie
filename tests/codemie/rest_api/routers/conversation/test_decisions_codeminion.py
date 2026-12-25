@@ -38,6 +38,7 @@ from codemie.rest_api.models.codeminions import (
     ApprovalKind,
     ApprovalState,
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsOutboxMessage,
@@ -75,6 +76,7 @@ TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsOutboxMessage.__table__,
 ]

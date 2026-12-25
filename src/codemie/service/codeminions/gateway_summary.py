@@ -58,6 +58,7 @@ from codemie.clients.postgres import get_session
 from codemie.configs.logger import logger
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_lease_repository import LeaseLost
+from codemie.repository.codeminions_turn_boundaries import ENDED_TURN_KINDS
 from codemie.repository.integration_gateway_audit_repository import (
     DecisionCount,
     IntegrationGatewayAuditRepository,
@@ -71,6 +72,8 @@ from codemie.service.codeminions.sessions.events import append_backend_event_in
 from codemie.service.codeminions.event_kinds import (
     AGENT_TURN_END,
     AGENT_UPDATE,
+    BACKGROUND_TASK_ENDED,
+    BACKGROUND_TASK_STARTED,
     GATEWAY_SUMMARY,
     PROCESS_ENDED,
     PROCESS_STARTED,
@@ -215,20 +218,30 @@ class GatewaySummaries:
 
     # --- worker thread ----------------------------------------------------------------------------------------------
 
+    def _on_agent_update(self, sid: str, row: CodeMinionsSessionEvent) -> None:
+        ended = terminal_tool_call(row.payload)
+        if ended is None:
+            return
+        call_id, status = ended
+        if status == "completed" and self._background(sid, call_id, row):
+            return  # its summary waits for background.task.ended / process.ended (or turn end)
+        self._summarize_tags(sid, [call_id], row.time)
+
+    @staticmethod
+    def _ended_parent(row: CodeMinionsSessionEvent) -> str | None:
+        payload = row.payload or {}
+        if row.kind == BACKGROUND_TASK_ENDED:
+            return _str(payload.get("tool_call_id")) or _str(payload.get("task_id"))
+        return _str(payload.get("parent_id")) or _str(payload.get("process_id"))
+
     def _on_row(self, sid: str, row: CodeMinionsSessionEvent) -> None:
         if row.kind == AGENT_UPDATE:
-            ended = terminal_tool_call(row.payload)
-            if ended is None:
-                return
-            call_id, status = ended
-            if status == "completed" and self._background(sid, call_id, row):
-                return  # its summary waits for process.ended (or the turn end when the host never announces it)
-            self._summarize_tags(sid, [call_id], row.time)
-        elif row.kind == PROCESS_ENDED:
-            parent = _str((row.payload or {}).get("parent_id")) or _str((row.payload or {}).get("process_id"))
+            self._on_agent_update(sid, row)
+        elif row.kind in (BACKGROUND_TASK_ENDED, PROCESS_ENDED):
+            parent = self._ended_parent(row)
             if parent is not None:
                 self._summarize_tags(sid, [parent], row.time)
-        elif row.kind == TURN_END:
+        elif row.kind in ENDED_TURN_KINDS:
             self._turn_ended(sid, row)
 
     def _close_previous(self, sid: str, generation: int) -> None:
@@ -348,9 +361,13 @@ class GatewaySummaries:
     def _open_processes(
         db: Session, sid: str, *, generation: int | None = None, before_generation: int | None = None
     ) -> set[str]:
-        """The parent tool calls of the background commands announced and not ended, per generation: in
-        ``generation``, or in every generation before ``before_generation``."""
-        conditions = [_E.session_id == sid, _E.kind.in_((PROCESS_STARTED, PROCESS_ENDED))]
+        """The parent tool calls of background tasks (``background.task.*``) and legacy background commands
+        (``process.*``) announced and not ended, per generation: in ``generation``, or in every generation before
+        ``before_generation``."""
+        conditions = [
+            _E.session_id == sid,
+            _E.kind.in_((BACKGROUND_TASK_STARTED, BACKGROUND_TASK_ENDED, PROCESS_STARTED, PROCESS_ENDED)),
+        ]
         if generation is not None:
             conditions.append(_E.generation == generation)
         if before_generation is not None:
@@ -359,19 +376,31 @@ class GatewaySummaries:
         return open_parents(db.exec(statement).all())
 
 
+_OPEN_PARENT_SPECS: dict[str, tuple[str, str, str, bool]] = {
+    BACKGROUND_TASK_STARTED: ("task", "task_id", "tool_call_id", True),
+    BACKGROUND_TASK_ENDED: ("task", "task_id", "tool_call_id", False),
+    PROCESS_STARTED: ("process", "process_id", "parent_id", True),
+    PROCESS_ENDED: ("process", "process_id", "parent_id", False),
+}
+
+
 def open_parents(rows: Iterable[tuple[int, str, Any]]) -> set[str]:
-    """The parents of the ``process.started`` rows with no ``process.ended`` of the same process in the same generation,
-    from ``(generation, kind, payload)`` rows in ordinal order. Pure."""
-    open_: dict[tuple[int, str], str] = {}
+    """The parents of ``background.task.started`` / ``process.started`` rows with no matching ended row in the same
+    generation, from ``(generation, kind, payload)`` rows in ordinal order. Pure."""
+    open_: dict[tuple[int, str, str], str] = {}
     for generation, kind, raw in rows:
-        payload = raw if isinstance(raw, dict) else {}
-        process = _str(payload.get("process_id"))
-        if process is None:
+        spec = _OPEN_PARENT_SPECS.get(kind)
+        if spec is None or not isinstance(raw, dict):
             continue
-        if kind == PROCESS_STARTED:
-            open_[(generation, process)] = _str(payload.get("parent_id")) or process
-        elif kind == PROCESS_ENDED:
-            open_.pop((generation, process), None)
+        family, id_field, parent_field, is_start = spec
+        item_id = _str(raw.get(id_field))
+        if item_id is None:
+            continue
+        key = (generation, family, item_id)
+        if is_start:
+            open_[key] = _str(raw.get(parent_field)) or item_id
+        else:
+            open_.pop(key, None)
     return set(open_.values())
 
 

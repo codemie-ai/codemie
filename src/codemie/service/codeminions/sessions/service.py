@@ -76,7 +76,12 @@ from codemie.service.codeminions.sessions.refusals import (
 )
 from codemie.service.codeminions.channel.errors import InvalidRequest, MessageTooLarge
 from codemie.service.codeminions.channel.content import MessageContent
-from codemie.service.codeminions.channel.outbox import AGENT_KIND, ControlMessage, text_content
+from codemie.service.codeminions.channel.outbox import (
+    AGENT_KIND,
+    ControlMessage,
+    text_content,
+    wire_stop_reason,
+)
 from codemie.service.codeminions.sessions.egress import (
     EgressNotConfigured,
     EgressPolicy,
@@ -926,8 +931,9 @@ class CodeMinionsSessionService:
             await asyncio.to_thread(self._repo.stamp_stop_requested_at, session.id, now)
             session = await asyncio.to_thread(self._repo.get, session.id) or session
         quiet = await asyncio.to_thread(self._repo.is_quiet, session.id, now)
+        has_fg = False if quiet else await asyncio.to_thread(self._repo.has_foreground_turn, session.id, now)
         grace_s = await asyncio.to_thread(read_limit_stop_grace_seconds)
-        return stop_policy(session, now, grace_s, quiet)
+        return stop_policy(session, now, grace_s, quiet, has_fg)
 
     async def _withdraw_if_restored(self, session: CodeMinionsSession, decision: StopDecision) -> bool:
         """True after dropping the ``limit`` intent of a session about to be stopped whose cap no longer
@@ -977,13 +983,22 @@ class CodeMinionsSessionService:
         the delete -> ``stopped`` (``SnapshotEngine``). The session reads ``stopping`` throughout. A lost actor is
         replaced first (``_unless_actor_lost``) and the stop runs on the new sandbox."""
         session = await self._unless_actor_lost(session, "stopped")
+        bg_stop_reason = wire_stop_reason(stop_reason)
         snapshot_id = await asyncio.to_thread(
             self._begin_snapshot,
             session,
             SnapshotReason.STOP,
             SessionState.STOPPING,
-            ControlMessage(KIND_CHECKPOINT, {"reason": SnapshotReason.STOP.value}),
+            ControlMessage(
+                KIND_CHECKPOINT,
+                {
+                    "reason": SnapshotReason.STOP.value,
+                    "stop_background": True,
+                    "stop_reason": bg_stop_reason,
+                },
+            ),
             interrupt=interrupt,
+            stop_background=True,
             stop_reason=stop_reason,
         )
         await self._snapshots.deliver(session.id)
@@ -1071,6 +1086,7 @@ class CodeMinionsSessionService:
         to_state: SessionState,
         message: ControlMessage,
         interrupt: bool = False,
+        stop_background: bool = False,
         **fields: Any,
     ) -> str:
         """Begin a snapshot moving the session to ``to_state`` (and setting ``fields``) in the same guarded update,
@@ -1085,6 +1101,7 @@ class CodeMinionsSessionService:
                 SnapshotStart(to_state=to_state, template_name=session.template),
                 message=message,
                 interrupt=interrupt,
+                stop_background=stop_background,
                 **fields,
             )
         except ValueError:

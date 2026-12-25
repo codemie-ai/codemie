@@ -26,8 +26,14 @@ from codemie.clients.codeminions_contract.contract import ROOT
 from codemie.repository import codeminions_turn_boundaries as boundaries
 from codemie.repository.codeminions_session_repository import ACTIVITY_KINDS, QUIET_KINDS
 from codemie.rest_api.models import codeminions as model
-from codemie.rest_api.models.codeminions import CodeMinionsSessionEvent
+from codemie.rest_api.models.codeminions import (
+    CodeMinionsBackgroundTask,
+    CodeMinionsChannelPosition,
+    CodeMinionsSession,
+    CodeMinionsSessionEvent,
+)
 from codemie.service.codeminions import event_kinds
+from codemie.service.codeminions.sessions.user_kinds import VISIBLE_KINDS
 from codemie.service.codeminions_chat.codeminion_turn_materializer import MARKER_KINDS
 
 # Kinds only the backend writes; the vendored schema does not define them.
@@ -37,6 +43,7 @@ BACKEND_ONLY = {
     event_kinds.SESSION_STATUS,
     event_kinds.LLM_REFUSED,
     event_kinds.QUOTA_WARNING,
+    event_kinds.BACKGROUND_EVENT_IGNORED,
 }
 
 
@@ -69,7 +76,9 @@ def _published_input_kinds() -> list[str]:
 def test_the_paired_input_kinds_map_onto_the_published_turn_input_kinds():
     """AC10 (AR-3): the inputs the pairing pairs are the inputs the pinned runtime gives a turn end."""
     published = _published_input_kinds()
-    mapped = set().union(*(_RUNTIME_INPUTS[kind] for kind in boundaries.PAIRED_INPUT_KINDS))
+    client_outbox = {kind for kind, spec in boundaries.OPENER_SPECS.items() if spec.origin == "client_outbox"}
+    assert client_outbox == set(boundaries.PAIRED_INPUT_KINDS)
+    mapped = set().union(*(_RUNTIME_INPUTS[kind] for kind in client_outbox))
 
     assert mapped == set(published)
     assert "session.answer" not in published
@@ -78,9 +87,85 @@ def test_the_paired_input_kinds_map_onto_the_published_turn_input_kinds():
 def test_the_pinned_runtime_defines_agent_state_and_it_is_named():
     first = (ROOT / "PIN").read_text().splitlines()[0]
 
-    assert first == "commit aa81094a08d50cb97ac8b9298be142df2f60f23c"
+    assert first == "commit 8eccb01eff15e9083c2694a4f07e498373a12cf5"
     assert event_kinds.AGENT_STATE == "agent.state"
     assert event_kinds.AGENT_STATE in _schema_kinds()
+
+
+def test_background_event_kinds_and_visible_aligned():
+    visible_background = {
+        event_kinds.BACKGROUND_TASK_STARTED,
+        event_kinds.BACKGROUND_TASK_EVENT,
+        event_kinds.BACKGROUND_TASK_ENDED,
+        event_kinds.BACKGROUND_TURN_STARTED,
+        event_kinds.BACKGROUND_TURN_ENDED,
+    }
+    assert visible_background == {
+        "background.task.started",
+        "background.task.event",
+        "background.task.ended",
+        "background.turn.started",
+        "background.turn.ended",
+    }
+    assert event_kinds.BACKGROUND_EVENT_IGNORED == "background.event.ignored"
+    assert event_kinds.BACKGROUND_EVENT_IGNORED in BACKEND_ONLY
+
+    assert visible_background <= VISIBLE_KINDS
+    assert event_kinds.PROCESS_STARTED not in VISIBLE_KINDS
+    assert event_kinds.PROCESS_ENDED not in VISIBLE_KINDS
+    assert event_kinds.BACKGROUND_EVENT_IGNORED not in VISIBLE_KINDS
+
+    index = json.loads((ROOT / "index.json").read_text())
+    version_dir = ROOT / "schemas" / f"v{index['current']}"
+    e3_defs = json.loads((version_dir / "e3-events.schema.json").read_text())["$defs"]
+    e2_defs = json.loads((version_dir / "e2-messages.schema.json").read_text())["$defs"]
+
+    assert visible_background <= set(e3_defs)
+    assert event_kinds.BACKGROUND_EVENT_IGNORED not in e3_defs
+
+    agent_state_props = e3_defs["agent.state"]["properties"]
+    assert {
+        "active_background_task_ids",
+        "pending_delivery_ids",
+        "background_turn_delivery_id",
+        "active_background_tasks_overflow",
+        "pending_deliveries_overflow",
+    } <= set(agent_state_props)
+
+    task_ended = e3_defs["background.task.ended"]
+    assert "stop_reason" in task_ended["properties"]
+    assert "stop_reason" not in task_ended.get("required", [])
+
+    for turn_kind in ("background.turn.started", "background.turn.ended"):
+        turn_def = e3_defs[turn_kind]
+        assert "deliveries" in turn_def["required"]
+        deliveries = turn_def["properties"]["deliveries"]
+        assert deliveries["type"] == "array"
+        assert {"delivery_id", "task_id", "task_kind", "event_id"} <= set(deliveries["items"]["properties"])
+
+    for message_kind in ("session.checkpoint", "session.interrupt"):
+        msg_def = e2_defs[message_kind]
+        assert msg_def["properties"]["stop_background"]["type"] == "boolean"
+        assert "stop_background" not in msg_def.get("required", [])
+        assert msg_def["properties"]["stop_reason"]["type"] == "string"
+        assert "stop_reason" not in msg_def.get("required", [])
+
+    assert "limit_scope" in CodeMinionsSession.__table__.columns
+    assert "background_hold" not in CodeMinionsChannelPosition.__table__.columns
+    assert "background_overflow_at" in CodeMinionsChannelPosition.__table__.columns
+    assert {"session_id", "generation", "task_id", "task_kind", "status", "pending_delivery_id"} <= set(
+        CodeMinionsBackgroundTask.__table__.columns.keys()
+    )
+
+    [bg_idx] = [
+        i for i in CodeMinionsSessionEvent.__table__.indexes if i.name == "uq_codeminions_events_background_delivery"
+    ]
+    assert bg_idx.unique is True
+    assert str(bg_idx.dialect_options["postgresql"]["where"]) == "kind = 'background.turn.started'"
+    [bg_ev_idx] = [
+        i for i in CodeMinionsSessionEvent.__table__.indexes if i.name == "ix_codeminions_events_background_task_event"
+    ]
+    assert str(bg_ev_idx.dialect_options["postgresql"]["where"]) == "kind = 'background.task.event'"
 
 
 def test_the_workspace_event_kinds_the_adapter_parses_are_in_the_vendored_schema():
@@ -147,15 +232,45 @@ def test_the_activity_index_covers_exactly_its_kinds():
     assert _sql_kinds(model.SESSION_EVENT_ACTIVITY_KINDS_SQL) == set(ACTIVITY_KINDS)
 
 
+def test_background_activity_and_quiet_kinds_aligned():
+    bg_activity = {
+        event_kinds.BACKGROUND_TASK_STARTED,
+        event_kinds.BACKGROUND_TASK_EVENT,
+        event_kinds.BACKGROUND_TASK_ENDED,
+        event_kinds.BACKGROUND_TURN_STARTED,
+        event_kinds.BACKGROUND_TURN_ENDED,
+    }
+    assert bg_activity <= set(ACTIVITY_KINDS)
+    assert bg_activity <= _sql_kinds(model.SESSION_EVENT_ACTIVITY_KINDS_SQL)
+    assert {event_kinds.BACKGROUND_TASK_ENDED, event_kinds.BACKGROUND_TURN_ENDED} <= set(QUIET_KINDS)
+    assert not {
+        event_kinds.BACKGROUND_TASK_STARTED,
+        event_kinds.BACKGROUND_TASK_EVENT,
+        event_kinds.BACKGROUND_TURN_STARTED,
+    } & set(QUIET_KINDS)
+
+
 def test_the_opener_and_boundary_sets_nest():
     paired = set(boundaries.PAIRED_INPUT_KINDS)
+    host_openers = {kind for kind, spec in boundaries.OPENER_SPECS.items() if spec.origin == "host_event"}
+    assert host_openers == {event_kinds.BACKGROUND_TURN_STARTED}
     assert paired <= set(boundaries.OPENER_RULE_KINDS)
-    assert set(boundaries.ENTRY_OPENING_KINDS) - paired == {event_kinds.USER_ANSWER}
+    assert host_openers <= set(boundaries.OPENER_RULE_KINDS)
+    assert host_openers <= set(boundaries.ENTRY_OPENING_KINDS)
+    assert not (host_openers & paired)
+    assert set(boundaries.ENTRY_OPENING_KINDS) - paired == {event_kinds.USER_ANSWER, *host_openers}
     assert boundaries.TURN_END in boundaries.OPENER_RULE_KINDS
+    assert event_kinds.BACKGROUND_TURN_ENDED in boundaries.TURN_BOUNDARY_KINDS
+    assert event_kinds.BACKGROUND_TURN_STARTED not in boundaries.TURN_BOUNDARY_KINDS
     assert set(boundaries.TURN_BOUNDARY_KINDS) <= set(boundaries.OPENER_RULE_KINDS)
     assert set(QUIET_KINDS) <= set(ACTIVITY_KINDS)
     assert set(boundaries.ENTRY_OPENING_KINDS) <= set(MARKER_KINDS)
     assert set(boundaries.TURN_BOUNDARY_KINDS) <= set(MARKER_KINDS)
+    assert event_kinds.BACKGROUND_TURN_ENDED in _sql_kinds(model.SESSION_EVENT_TURN_KINDS_SQL)
+    assert event_kinds.BACKGROUND_TURN_STARTED not in _sql_kinds(model.SESSION_EVENT_TURN_KINDS_SQL)
+    assert {event_kinds.BACKGROUND_TURN_STARTED, event_kinds.BACKGROUND_TURN_ENDED} <= _sql_kinds(
+        model.SESSION_EVENT_OPENER_KINDS_SQL
+    )
 
 
 def test_every_set_names_only_known_kinds():

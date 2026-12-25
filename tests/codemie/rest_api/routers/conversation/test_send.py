@@ -522,6 +522,55 @@ def test_abort_is_the_same_stop_and_reaches_every_sender(as_user, rows, chat, mi
     assert the_rest.workflows == ["c-minion"]
 
 
+class InterruptibleFakeSender(FakeSender):
+    def __init__(self, refuse: ExtendedHTTPException | None = None) -> None:
+        super().__init__(refuse=refuse)
+        self.interrupted: list[tuple[str, str]] = []
+
+    async def interrupt(self, conversation_id, user, request):
+        if self.refuse is not None:
+            raise self.refuse
+        self.interrupted.append((conversation_id, user.id))
+
+
+@pytest.mark.parametrize("payload", [None, {}, {"scope": "session"}], ids=["no-body", "empty-body", "session"])
+def test_stop_default_and_session_scope_calls_stop_not_interrupt(as_user, rows, chat, monkeypatch, payload):
+    as_user(OWNER)
+    minion = InterruptibleFakeSender()
+    monkeypatch.setattr(turn_senders, "_SENDERS", {"CodeMinion": minion})
+
+    kwargs = {"json": payload} if payload is not None else {}
+    response = client.post("/v1/conversations/c-minion/stop", **kwargs)
+
+    assert response.status_code == 200
+    assert chat.stopped == [("c-minion", OWNER.id)]
+    assert minion.stopped == [("c-minion", OWNER.id)]
+    assert minion.interrupted == []
+
+
+def test_stop_turn_scope_calls_interrupt_and_falls_back_to_stop(as_user, rows, chat, monkeypatch):
+    as_user(OWNER)
+    minion = InterruptibleFakeSender()
+    monkeypatch.setattr(turn_senders, "_SENDERS", {"CodeMinion": minion})
+
+    response = client.post("/v1/conversations/c-minion/stop", json={"scope": "turn"})
+
+    assert response.status_code == 200
+    assert minion.interrupted == [("c-minion", OWNER.id)]
+    assert minion.stopped == []
+    # Default sender has no interrupt method -> falls back to stop.
+    assert chat.stopped == [("c-minion", OWNER.id)]
+
+
+def test_stop_invalid_scope_returns_422(as_user, rows, chat, minion_sender):
+    as_user(OWNER)
+
+    response = client.post("/v1/conversations/c-minion/stop", json={"scope": "background"})
+
+    assert response.status_code == 422
+    assert chat.stopped == [] and minion_sender.stopped == []
+
+
 @pytest.mark.parametrize(
     "body_extra,headers",
     [({"stream_format": "sse"}, {}), ({}, {"Accept": "text/event-stream"})],

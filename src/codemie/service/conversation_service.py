@@ -2063,15 +2063,22 @@ class ConversationService:
             for history_message in conversation.history
             if history_message.history_index == history_index
         ]
-        user_message = messages[request.message_index * 2]
-        ai_message = messages[request.message_index * 2 + 1]
-        if user_message and ai_message:
-            new_user_message = copy.deepcopy(user_message)
-            new_ai_message = copy.deepcopy(ai_message)
-            new_ai_message.message = request.message
+        if any(m.role == ChatRole.USER for m in messages):
+            user_message = messages[request.message_index * 2]
+            ai_message = messages[request.message_index * 2 + 1]
+            if user_message and ai_message:
+                new_user_message = copy.deepcopy(user_message)
+                new_ai_message = copy.deepcopy(ai_message)
+                new_ai_message.message = request.message
 
-            conversation.history.append(new_user_message)
-            conversation.history.append(new_ai_message)
+                conversation.history.append(new_user_message)
+                conversation.history.append(new_ai_message)
+        elif messages:
+            ai_message = messages[request.message_index]
+            if ai_message:
+                new_ai_message = copy.deepcopy(ai_message)
+                new_ai_message.message = request.message
+                conversation.history.append(new_ai_message)
 
         conversation.update()
         return conversation

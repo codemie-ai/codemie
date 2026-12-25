@@ -348,19 +348,36 @@ class TurnEndStep:
             logger.exception(f"Could not record the workspace files of turn {turn_id}")
 
 
-def _turn_started_at(history: list[Any], ref: str) -> datetime | None:
-    """When the turn began: the date of the user message just before the entry that holds the turn's reference, in
-    naive UTC; None when no such entry or message exists."""
-    for position, message in enumerate(history):
-        held = message.history_ref
-        if held is None or held.kind != CODEMINION_REF_KIND or held.ref != ref or message.role != ChatRole.ASSISTANT:
+def _to_naive_utc(started: datetime) -> datetime:
+    return started.astimezone(UTC).replace(tzinfo=None) if started.tzinfo else started
+
+
+def _paired_user_date(history: list[Any], position: int, ref: str, msg_index: Any) -> datetime | None:
+    for earlier in reversed(history[:position]):
+        if earlier.role != ChatRole.USER or earlier.date is None:
             continue
-        for earlier in reversed(history[:position]):
-            if earlier.role == ChatRole.USER and earlier.date is not None:
-                started = earlier.date
-                return started.astimezone(UTC).replace(tzinfo=None) if started.tzinfo else started
-        return None
+        earlier_ref = getattr(earlier, "history_ref", None)
+        if earlier_ref is not None and earlier_ref.kind == CODEMINION_REF_KIND and earlier_ref.ref != ref:
+            return None
+        earlier_index = getattr(earlier, "history_index", None)
+        if msg_index is not None and earlier_index is not None and earlier_index != msg_index:
+            return None
+        return _to_naive_utc(earlier.date)
     return None
+
+
+def _turn_started_at(history: list[Any], ref: str) -> datetime | None:
+    """When the turn began: the date of the paired user message just before the entry that holds the turn's reference,
+    falling back to the Assistant entry's own date (for Assistant-only entries such as background turns), in naive
+    UTC; None when no such entry exists."""
+    position = _reference_entry_position(history, ref)
+    if position is None:
+        return None
+    message = history[position]
+    paired = _paired_user_date(history, position, ref, getattr(message, "history_index", None))
+    if paired is not None:
+        return paired
+    return _to_naive_utc(message.date) if message.date is not None else None
 
 
 def _reference_entry_position(history: list[Any], ref: str) -> int | None:

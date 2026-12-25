@@ -125,10 +125,18 @@ class StopDecision(StrEnum):
     STOP_INTERRUPT = "stop_interrupt"
 
 
-def stop_policy(session, now: datetime, grace_s: int, quiet: bool) -> StopDecision:  # noqa: ANN001  # any row with state and stop_requested_at
-    """The only grace test for a limit stop. Pure: the caller computes ``quiet`` (``repo.is_quiet``) and stamps
-    ``stop_requested_at`` first, so a null stamp waits. A quiet or suspended session stops at once; a busy WORK session
-    waits until ``stop_requested_at + grace_s``, then is interrupted."""
+def stop_policy(
+    session,  # noqa: ANN001  # any row with state and stop_requested_at
+    now: datetime,
+    grace_s: int,
+    quiet: bool,
+    has_foreground_turn: bool = True,
+) -> StopDecision:
+    """The only grace test for a limit stop. Pure: the caller computes ``quiet`` (``repo.is_quiet``) and
+    ``has_foreground_turn`` (``repo.has_foreground_turn``) and stamps ``stop_requested_at`` first, so a null stamp
+    waits when grace applies. A quiet or suspended session stops at once; a WORK session with no foreground turn
+    (background work, pending deliveries, or background follow-up turns) interrupts immediately; a STARTING session or
+    a WORK session with a foreground turn waits until ``stop_requested_at + grace_s``, then is interrupted."""
     if session.state == SessionState.STARTING:  # never stopped without the grace (the caller then re-checks the cap)
         if session.stop_requested_at is None or as_utc(now) < as_utc(session.stop_requested_at) + timedelta(
             seconds=grace_s
@@ -137,8 +145,12 @@ def stop_policy(session, now: datetime, grace_s: int, quiet: bool) -> StopDecisi
         return StopDecision.STOP_INTERRUPT
     if quiet or session.state == SessionState.SUSPENDED:
         return StopDecision.STOP_QUIET
-    if session.state != SessionState.WORK or session.stop_requested_at is None:
+    if session.state != SessionState.WORK:
         return StopDecision.WAIT
-    if as_utc(now) < as_utc(session.stop_requested_at) + timedelta(seconds=grace_s):
+    if not has_foreground_turn:
+        return StopDecision.STOP_INTERRUPT
+    if session.stop_requested_at is None or as_utc(now) < as_utc(session.stop_requested_at) + timedelta(
+        seconds=grace_s
+    ):
         return StopDecision.WAIT
     return StopDecision.STOP_INTERRUPT

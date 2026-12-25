@@ -29,6 +29,7 @@ from codemie.repository.codeminions_session_repository import CodeMinionsSession
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsOutboxMessage,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsSession,
     CodeMinionsSessionSnapshot,
@@ -59,6 +60,7 @@ pytestmark = pytest.mark.asyncio
 TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,

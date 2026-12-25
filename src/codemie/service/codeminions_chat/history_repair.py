@@ -31,14 +31,20 @@ turn end that failed, stayed held or never reached the schedule is sent once.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import select
 from sqlmodel import Session
 
 from codemie.core.constants import ChatRole
-from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, TURN_BOUNDARY_KINDS, TURN_END
+from codemie.repository.codeminions_turn_boundaries import (
+    ENTRY_OPENING_KINDS,
+    TURN_BOUNDARY_KINDS,
+    TURN_END,
+    expected_roles,
+)
+from codemie.service.codeminions.event_kinds import BACKGROUND_TURN_ENDED
 from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     CODEMINION_REF_KIND,
     entry_extents,
@@ -97,12 +103,21 @@ class HistoryPairRepair:
             markers.setdefault(marker.session_id, []).append(marker)
         # A session with no input event is the pair writer's alone (it knows whether its virtual entry started).
         inputs = {session_id: entry_keys(found) for session_id, found in markers.items()}
+        input_kinds = {
+            session_id: {m.ordinal: m.kind for m in found if m.kind in ENTRY_OPENING_KINDS}
+            for session_id, found in markers.items()
+        }
         done = self._turn_end.done_counts([c.session_id for c in taking]) if self._turn_end is not None else None
         dropping = self._dropping_turn_ids(taking, chats, markers) if self._turn_end is not None else set()
         return [
             c.session_id
             for c in taking
-            if not _holds_inputs(chats[c.conversation_id], c.session_id, inputs.get(c.session_id, []))
+            if not _holds_inputs(
+                chats[c.conversation_id],
+                c.session_id,
+                inputs.get(c.session_id, []),
+                input_kinds.get(c.session_id),
+            )
             or (done is not None and done.get(c.session_id, 0) < c.turn_count)
             or c.session_id in dropping
         ]
@@ -179,7 +194,9 @@ def _unheld_turn_ends(history: Sequence[Any], markers: Sequence[Any]) -> list[An
     return [
         marker
         for marker in markers
-        if marker.kind == TURN_END and marker.input_message_id and marker.turn_id and marker.turn_id not in held
+        if ((marker.kind == TURN_END and marker.input_message_id) or marker.kind == BACKGROUND_TURN_ENDED)
+        and marker.turn_id
+        and marker.turn_id not in held
     ]
 
 
@@ -206,13 +223,19 @@ def _takes_pairs(chat: Any, candidate: SweepCandidate) -> bool:
     return not finished_at and user_id == candidate.user_id and assistant_id == candidate.assistant_id
 
 
-def _holds_inputs(chat: Any, session_id: str, inputs: Sequence[int]) -> bool:
-    """Whether the chat holds both roles of, or a tombstone for, every input of the session."""
+def _holds_inputs(
+    chat: Any,
+    session_id: str,
+    inputs: Sequence[int],
+    kinds: Mapping[int, str] | None = None,
+) -> bool:
+    """Whether the chat holds the expected roles of, or a tombstone for, every input of the session."""
     held = _entry_ids(_history(chat))
     gone = tombstoned_refs(chat[5])
     for ordinal in inputs:
         ref = input_ref(session_id, ordinal)
-        if ref not in gone and not all((ref, role) in held for role in (ChatRole.USER, ChatRole.ASSISTANT)):
+        roles = expected_roles(kinds.get(ordinal) if kinds else None)
+        if ref not in gone and not all((ref, role) in held for role in roles):
             return False
     return True
 

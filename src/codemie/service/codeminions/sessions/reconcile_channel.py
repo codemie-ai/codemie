@@ -61,6 +61,10 @@ LIVE_STATES = (
     SessionState.RESUMING,
 )
 
+# Maximum concurrent stop-intent settlements per pass and per-session initiation timeout ceiling.
+STOP_INTENTS_CONCURRENCY = 8
+STOP_INTENT_TIMEOUT_CEILING_S = 30.0
+
 # Asked with the conversation id, blocking, before the reconcile pass writes a notice for a session in that
 # conversation: True writes it, False defers it to a later pass (another source's live turn holds the conversation).
 # The bridge fills it at registration with its turn claim; unset, notices are written with no claim.
@@ -145,20 +149,58 @@ class ChannelSteps:
 
     # --- stop intents -----------------------------------------------------------------------------------------------
 
-    async def stop_intents(self, budget_s: float = math.inf, clock: Callable[[], float] = time.monotonic) -> None:
-        """Settle each session holding a stop intent with no live step; settle runs the stop, bounded by
-        ``CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S``. No new stop starts once ``budget_s`` is spent (a stop already
-        started is not cut), and the rest wait for the next call. One failure is logged and the next session goes on."""
-        deadline = clock() + budget_s
-        for session_id in await asyncio.to_thread(self._repo.stop_intent_ids):
+    async def _settle_one_stop_intent(
+        self,
+        session_id: str,
+        sem: asyncio.Semaphore,
+        deadline: float,
+        clock: Callable[[], float],
+        per_session_timeout: float,
+    ) -> bool:
+        """Settle one session under ``sem`` if ``deadline`` has not passed; returns True when started, False when
+        skipped because the pass budget expired."""
+        async with sem:
             if clock() >= deadline:
-                return
+                return False
             try:
-                await asyncio.wait_for(
-                    self._snapshots.settle(session_id), timeout=config.CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S
-                )
+                await asyncio.wait_for(self._snapshots.settle(session_id), timeout=per_session_timeout)
             except Exception as exc:  # noqa: BLE001 - one session's failure must not end the step
                 logger.warning(f"CodeMinions reconcile stop intent failed for {session_id}: {type(exc).__name__}")
+            return True
+
+    async def stop_intents(
+        self,
+        budget_s: float = math.inf,
+        clock: Callable[[], float] = time.monotonic,
+        *,
+        concurrency: int = STOP_INTENTS_CONCURRENCY,
+    ) -> None:
+        """Settle sessions holding a stop intent with no live step using bounded concurrency, each bounded by
+        ``min(CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S, STOP_INTENT_TIMEOUT_CEILING_S)``. No new stop starts once
+        ``budget_s`` is spent (stops already started are not cut), and the rest wait for the next call."""
+        deadline = clock() + budget_s
+        ids = await asyncio.to_thread(self._repo.stop_intent_ids)
+        if not ids:
+            return
+        per_session_timeout = min(float(config.CODEMINIONS_SNAPSHOT_STEP_DEADLINE_S), STOP_INTENT_TIMEOUT_CEILING_S)
+        sem = asyncio.Semaphore(max(1, concurrency))
+        results = await asyncio.gather(
+            *(self._settle_one_stop_intent(sid, sem, deadline, clock, per_session_timeout) for sid in ids)
+        )
+        settled = sum(1 for started in results if started)
+        unsettled = len(ids) - settled
+        if unsettled > 0:
+            logger.warning(
+                f"CodeMinions reconcile stop intents budget expired: unsettled={unsettled} "
+                f"settled={settled} total={len(ids)} budget_s={budget_s}",
+                extra={
+                    "alert": "codeminions_stop_intents_backlog",
+                    "unsettled": unsettled,
+                    "settled": settled,
+                    "total": len(ids),
+                    "budget_s": budget_s,
+                },
+            )
 
     # --- stray wake -------------------------------------------------------------------------------------------------
 

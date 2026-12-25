@@ -26,6 +26,7 @@ from codemie.repository.codeminions_event_repository import CodeMinionsEventRepo
 from codemie.repository.codeminions_quota_repository import add_usage
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsOwnerLease,
@@ -48,6 +49,7 @@ TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsComputeUsage.__table__,
     CodeMinionsQuotaNotice.__table__,

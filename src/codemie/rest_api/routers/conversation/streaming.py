@@ -14,6 +14,7 @@
 
 import asyncio
 import queue
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, status
 from starlette.responses import StreamingResponse
@@ -70,21 +71,43 @@ async def abort_conversation_generation(
     return BaseResponse(message=CONVERSATION_ABORTED_SUCCESS_MSG)
 
 
+async def _stop_sender(
+    sender: turn_senders.TurnSender,
+    conversation_id: str,
+    user: User,
+    request: Request,
+    scope: Literal["session", "turn"],
+) -> None:
+    if scope == "turn":
+        interrupt = getattr(sender, "interrupt", None)
+        if interrupt is not None:
+            await interrupt(conversation_id, user, request)
+            return
+    await sender.stop(conversation_id, user, request)
+
+
 async def stop_conversation_work(
-    conversation_id: str, user: User, request: Request, conversation: Conversation | None = None
+    conversation_id: str,
+    user: User,
+    request: Request,
+    conversation: Conversation | None = None,
+    *,
+    scope: Literal["session", "turn"] = "session",
 ) -> None:
     """Stop whoever answers in the conversation; the one stop of ``/stop`` and ``/abort`` (review AR-1).
 
-    Every turn sender is asked first (the assistant's server-side turns are flagged and stop on their pods; a
-    CodeMinion's session stops). Then what no sender covers: this pod's other generations of the conversation (a turn
-    started on the routes kept for API clients; the server-side turns are left to their own flag), the conversation's
-    workflow executions, and an in-progress last history entry marked interrupted. The first sender refusal is raised
-    after all of it ran. Access is the caller's.
+    Every turn sender is asked first: with ``scope="session"`` (default), each sender stops what it runs in the
+    conversation (the assistant's server-side turns are flagged and stop on their pods; a CodeMinion's session stops);
+    with ``scope="turn"``, senders that expose ``interrupt`` cancel only the active foreground turn (falling back to
+    ``stop`` otherwise). Then what no sender covers: this pod's other generations of the conversation (a turn started
+    on the routes kept for API clients; the server-side turns are left to their own flag), the conversation's workflow
+    executions, and an in-progress last history entry marked interrupted. The first sender refusal is raised after all
+    of it ran. Access is the caller's.
     """
     refused: ExtendedHTTPException | None = None
     for sender in turn_senders.all_senders():
         try:
-            await sender.stop(conversation_id, user, request)
+            await _stop_sender(sender, conversation_id, user, request, scope)
         except ExtendedHTTPException as exc:
             refused = refused or exc
     await asyncio.to_thread(_abort_the_rest, conversation_id, user, conversation)

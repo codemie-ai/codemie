@@ -24,6 +24,7 @@ from codemie.repository.codeminions_event_repository import CodeMinionsEventRepo
 from codemie.repository.codeminions_quota_repository import saved_session_ids, stranded_answer_session_ids
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsOutboxMessage,
@@ -53,6 +54,7 @@ TABLES = [
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,

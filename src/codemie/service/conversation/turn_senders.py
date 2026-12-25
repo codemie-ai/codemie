@@ -21,9 +21,10 @@ message, refusing with an ``ExtendedHTTPException`` before any byte is streamed,
 returns its frames as NDJSON lines in the assistant streaming format. It continues a turn whose decision group was
 completed (``continue_after``, the one continuation path of ``/decisions``, AC19); a sender that has no such method
 streams nothing there (a registered sender may predate it). The same holds for the optional ``reset`` (the Clear of a
-chat that has more to end than its history) and ``effective_model`` (the model the next turn would use). It also
-stops whatever it runs in a conversation (``stop``): the stop route asks every sender (``all_senders``), so a stop
-stops whoever is answering (AR-4).
+chat that has more to end than its history), ``effective_model`` (the model the next turn would use), and
+``interrupt`` (turn-only cancellation for ``POST /stop`` with ``scope="turn"``, keeping background work alive). It
+also stops whatever it runs in a conversation (``stop``): the stop route asks every sender (``all_senders``), so a
+stop stops whoever is answering (AR-4).
 
 A message is the whole typed chat request (``TurnMessage.chat``: text, attachments, model and options), handed to the
 sender unchanged. A sender that cannot honour a part refuses the message (``refuse_unsupported``) instead of dropping
@@ -60,7 +61,7 @@ PART_MODEL = "model"
 PART_FILE = "file"  # a sandbox file part (AC18): honoured only by a sender whose runtime takes files
 _PART_NAMES = {"text": PART_TEXT, "content_raw": PART_TEXT, "file_names": PART_ATTACHMENTS, "llm_model": PART_MODEL}
 # The fields the send route sets on every message (``routers/conversation/send.py``): never the client's part.
-ROUTE_FIELDS = frozenset({"conversation_id", "stream", "background_task"})
+ROUTE_FIELDS = frozenset({"conversation_id", "stream", "stream_format", "background_task"})
 # The client's copy of the chat it sends with every message (the history and the position it expects): the server
 # keeps both itself, so a sender honours them by its own history. An edit or regenerate of an earlier message is not
 # told apart here: the client sends the same fields for it.
@@ -152,6 +153,9 @@ class TurnSender(Protocol):
     #
     # ``effective_model(assistant, stored_pick, user) -> ModelReport``: the model the next turn of a
     #     chat of this sender's assistant type would use (``ConversationResponse.effective_model``).
+    # ``interrupt(conversation_id, user, request) -> None``: cancel only the active foreground turn in the
+    #     conversation (leaving any session or background tasks alive); called by ``/stop`` when ``scope="turn"``,
+    #     falling back to ``stop`` when omitted.
 
 
 class ModelReport(NamedTuple):

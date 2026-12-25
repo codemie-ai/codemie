@@ -28,6 +28,7 @@ from codemie.repository import codeminions_outbox_repository as outbox_repo
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOwnerLease,
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -64,6 +65,7 @@ TABLES = [
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsOutboxMessage.__table__,
     CodeMinionsSessionEvent.__table__,  # read after an accepted reset or start row

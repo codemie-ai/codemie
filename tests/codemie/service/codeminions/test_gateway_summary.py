@@ -129,3 +129,27 @@ def test_open_background_commands_are_tracked_per_generation():
     ]
 
     assert open_parents(rows) == {"b"}
+
+
+def test_gateway_summary_preserves_process_attribution():
+    from codemie.service.codeminions.channel.routing import _SUMMARY_KINDS  # noqa: PLC0415
+    from codemie.service.codeminions.event_kinds import PROCESS_ENDED, PROCESS_STARTED  # noqa: PLC0415
+    from codemie.service.codeminions.sessions.user_kinds import VISIBLE_KINDS  # noqa: PLC0415
+    from codemie.service.codeminions_chat.chat_projection import PageContext, project  # noqa: PLC0415
+    from codemie.service.codeminions_chat.user_sessions import UserEvent  # noqa: PLC0415
+
+    # process.ended stays wired into gateway.summary routing and process.started/ended into open_parents tracking
+    assert PROCESS_ENDED in _SUMMARY_KINDS
+    assert open_parents([(1, PROCESS_STARTED, {"process_id": "tc-1", "parent_id": "tc-1"})]) == {"tc-1"}
+
+    # process.* is retired from user-visible chat projection
+    assert PROCESS_STARTED not in VISIBLE_KINDS
+    assert PROCESS_ENDED not in VISIBLE_KINDS
+    ev = UserEvent.model_construct(
+        seq=1,
+        time="2026-12-23T00:00:00Z",
+        kind=PROCESS_STARTED,
+        source="host",
+        payload={"process_id": "tc-1", "parent_id": "tc-1", "command": "npm start"},
+    )
+    assert project(ev, PageContext()) is None

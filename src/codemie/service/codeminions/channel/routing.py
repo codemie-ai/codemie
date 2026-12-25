@@ -48,6 +48,7 @@ from codemie.repository import codeminions_outbox_repository as outbox_repo
 from codemie.repository.codeminions_event_repository import CodeMinionsEventRepository
 from codemie.repository.codeminions_lease_repository import LeaseLost
 from codemie.repository.codeminions_session_repository import CodeMinionsSessionRepository
+from codemie.repository.codeminions_turn_boundaries import ENDED_TURN_KINDS
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOutboxMessage,
     CodeMinionsSessionEvent,
@@ -59,6 +60,8 @@ from codemie.service.codeminions.event_kinds import (
     AGENT_START,
     AGENT_TURN_END,
     AGENT_UPDATE,
+    BACKGROUND_TASK_ENDED,
+    BACKGROUND_TURN_STARTED,
     MESSAGE_REFUSED,
     PROCESS_ENDED,
     RESET_DONE,
@@ -71,6 +74,15 @@ CHECKPOINT_DONE = "checkpoint.done"
 _R = CodeMinionsSessionSnapshot
 _M = CodeMinionsOutboxMessage
 
+BackgroundTurnClaimer = Callable[[str, str], None]
+_background_turn_claimer: BackgroundTurnClaimer | None = None
+
+
+def set_background_turn_claimer(fn: BackgroundTurnClaimer | None) -> None:
+    """Fill the slot called when a ``background.turn.started`` event is routed (the bridge does, at registration)."""
+    global _background_turn_claimer  # noqa: PLW0603  # one slot per process, filled by the bridge
+    _background_turn_claimer = fn
+
 
 class SummaryWriter(Protocol):
     """``gateway_summary.GatewaySummaries``, as routing calls it."""
@@ -80,7 +92,7 @@ class SummaryWriter(Protocol):
     async def close_previous(self, session_id: str, generation: int) -> None: ...
 
 
-_SUMMARY_KINDS = frozenset({AGENT_UPDATE, PROCESS_ENDED, AGENT_TURN_END})
+_SUMMARY_KINDS = frozenset({AGENT_UPDATE, PROCESS_ENDED, BACKGROUND_TASK_ENDED, *ENDED_TURN_KINDS})
 
 
 class LifecycleHooks(Protocol):
@@ -111,6 +123,7 @@ class EventRouter:
         engine: Engine | None = None,
         max_attempts: int | None = None,
         summaries: SummaryWriter | None = None,
+        background_turn_claimer: BackgroundTurnClaimer | None = None,
     ) -> None:
         self._hooks = hooks
         self._events = events
@@ -120,6 +133,7 @@ class EventRouter:
         self._max_attempts = max_attempts or config.CODEMINIONS_OWNER_ROUTE_MAX_ATTEMPTS
         self._attempts: dict[tuple[str, int, int], int] = {}
         self._summaries = summaries
+        self._background_turn_claimer = background_turn_claimer
         self._generations: dict[str, int] = {}  # the newest generation whose predecessors were closed, per session
         self._routes: dict[str, Callable[[str, CodeMinionsSessionEvent], Awaitable[None]]] = {
             SETUP_DONE: self._setup_done,
@@ -129,6 +143,7 @@ class EventRouter:
             RESET_DONE: self._reset_done,
             AGENT_START: self._agent_start,
             AGENT_TURN_END: self._agent_turn_end,
+            BACKGROUND_TURN_STARTED: self._background_turn_started,
         }
 
     async def route_window(self, session_id: str) -> int | None:
@@ -213,6 +228,16 @@ class EventRouter:
         input_id = (row.payload or {}).get("input_message_id")
         stop_reason = (row.payload or {}).get("stopReason")
         await asyncio.to_thread(pending_reset.on_turn_end, self._engine, session_id, input_id, stop_reason)
+
+    async def _background_turn_started(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
+        """Best-effort claim of the conversation's turn row when a background turn starts."""
+        claimer = self._background_turn_claimer or _background_turn_claimer
+        if claimer is None:
+            return
+        session = await asyncio.to_thread(self._sessions.get, session_id)
+        if session is None or not session.conversation_id:
+            return
+        await asyncio.to_thread(claimer, session.conversation_id, session_id)
 
     async def _message_refused(self, session_id: str, row: CodeMinionsSessionEvent) -> None:
         """A refusal naming the session's pending ``session.reset`` is the reset's (``pending_reset.on_refused``). Else

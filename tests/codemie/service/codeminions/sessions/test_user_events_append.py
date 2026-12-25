@@ -131,7 +131,7 @@ def test_backend_sources_map():
     }
 
 
-def test_visible_kinds_are_the_twenty():
+def test_visible_kinds_are_the_twenty_three():
     assert {
         "user.message",
         "user.answer",
@@ -148,8 +148,11 @@ def test_visible_kinds_are_the_twenty():
         "gateway.decision",
         "gateway.summary",
         "agent.start",
-        "process.started",
-        "process.ended",
+        "background.task.started",
+        "background.task.event",
+        "background.task.ended",
+        "background.turn.started",
+        "background.turn.ended",
         "session.status",
         "llm.refused",
         "quota.warning",

@@ -32,6 +32,7 @@ from codemie.rest_api.models.assistant import AssistantType, ToolPermissionsConf
 from codemie.rest_api.models.codeminion_config import CodeMinionConfig
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsOutboxMessage,
@@ -58,6 +59,7 @@ TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
     *DECISION_TABLES,

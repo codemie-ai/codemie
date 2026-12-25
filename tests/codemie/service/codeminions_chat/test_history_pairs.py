@@ -40,6 +40,7 @@ from codemie.repository.codeminions_turn_boundaries import Boundary
 from codemie.rest_api.models.base import ConversationStatus
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOwnerLease,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
     CodeMinionsOutboxMessage,
@@ -74,6 +75,7 @@ EVENT_TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
     CodeMinionsTurnEnd.__table__,
     CodeMinionsOutboxMessage.__table__,  # the turn-end step reads the turn pairing

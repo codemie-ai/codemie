@@ -1200,5 +1200,608 @@
         ]
       }
     }
+  ],
+  "background_cases_comment": "EPMCDME-19280 background jobs and monitors shared UI cases: running background tasks survive frame.last and non-background tool_call_update; all 4 outcomes + optional stop_reason; structured background_delivery deliveries[]; continuing monitor events; nested parent_id preservation; gateway-verified terminal session closure.",
+  "background_cases": [
+    {
+      "name": "running_across_frame_last_and_tool_call_update",
+      "comment": "A running background task attached to agent:tc-bg stays in_progress=true across a non-background tool_call_update and frame.last, while sibling non-background tool_call closes.",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-fg",
+              "author_name": "Read",
+              "author_type": "Tool",
+              "message": "",
+              "in_progress": true
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-bg",
+              "author_name": "Run dev server",
+              "author_type": "Tool",
+              "message": "",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "task-1",
+                  "kind": "command",
+                  "state": "running",
+                  "exit_code": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-bg",
+              "author_name": "Bash",
+              "author_type": "Tool",
+              "message": "started pid 42",
+              "in_progress": false,
+              "metadata": {}
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "generated_chunk": "",
+            "time_elapsed": 0,
+            "last": true
+          }
+        }
+      ],
+      "expected": {
+        "thoughts": [
+          {
+            "id": "agent:tc-fg",
+            "in_progress": false
+          },
+          {
+            "id": "agent:tc-bg",
+            "message": "started pid 42",
+            "in_progress": true,
+            "metadata": {
+              "background_task": {
+                "task_id": "task-1",
+                "kind": "command",
+                "state": "running",
+                "exit_code": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "all_outcomes_and_stop_reason",
+      "comment": "All 4 background.task.ended outcomes (completed, failed, stopped with stop_reason, unknown).",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:bg:t-ok",
+              "author_name": "Background command",
+              "author_type": "Tool",
+              "message": "All tests passed",
+              "in_progress": false,
+              "error": false,
+              "aborted": false,
+              "metadata": {
+                "background_task": {
+                  "task_id": "t-ok",
+                  "kind": "command",
+                  "state": "completed",
+                  "exit_code": 0,
+                  "summary": "All tests passed"
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:bg:t-fail",
+              "author_name": "Background subagent",
+              "author_type": "Tool",
+              "message": "Exit code 1",
+              "in_progress": false,
+              "error": true,
+              "aborted": false,
+              "metadata": {
+                "background_task": {
+                  "task_id": "t-fail",
+                  "kind": "subagent",
+                  "state": "failed",
+                  "exit_code": 1
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:bg:t-stop",
+              "author_name": "Background monitor",
+              "author_type": "Tool",
+              "message": "Stopped",
+              "in_progress": false,
+              "error": false,
+              "aborted": false,
+              "metadata": {
+                "background_task": {
+                  "task_id": "t-stop",
+                  "kind": "monitor",
+                  "state": "stopped",
+                  "exit_code": null,
+                  "stop_reason": "quota_limit"
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:bg:t-unk",
+              "author_name": "Background command",
+              "author_type": "Tool",
+              "message": "Ended (outcome unknown)",
+              "in_progress": false,
+              "error": false,
+              "aborted": false,
+              "metadata": {
+                "background_task": {
+                  "task_id": "t-unk",
+                  "kind": "command",
+                  "state": "unknown",
+                  "exit_code": null
+                }
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "thoughts": [
+          {
+            "id": "agent:bg:t-ok",
+            "in_progress": false,
+            "error": false,
+            "aborted": false,
+            "metadata": {
+              "background_task": {
+                "task_id": "t-ok",
+                "kind": "command",
+                "state": "completed",
+                "exit_code": 0,
+                "summary": "All tests passed"
+              }
+            }
+          },
+          {
+            "id": "agent:bg:t-fail",
+            "in_progress": false,
+            "error": true,
+            "aborted": false
+          },
+          {
+            "id": "agent:bg:t-stop",
+            "in_progress": false,
+            "error": false,
+            "aborted": false,
+            "metadata": {
+              "background_task": {
+                "task_id": "t-stop",
+                "kind": "monitor",
+                "state": "stopped",
+                "exit_code": null,
+                "stop_reason": "quota_limit"
+              }
+            }
+          },
+          {
+            "id": "agent:bg:t-unk",
+            "message": "Ended (outcome unknown)",
+            "in_progress": false,
+            "error": false,
+            "aborted": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "background_delivery_batch",
+      "comment": "background.turn.started marker carries structured deliveries[] in metadata.background_delivery.",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:bg-turn:deliv-1",
+              "author_name": "Background update",
+              "author_type": "System",
+              "message": "",
+              "in_progress": false,
+              "metadata": {
+                "background_delivery": {
+                  "delivery_id": "deliv-1",
+                  "task_id": "mon-1",
+                  "kind": "monitor",
+                  "continuing": true,
+                  "event_id": "ev-1",
+                  "deliveries": [
+                    {
+                      "delivery_id": "deliv-1",
+                      "task_id": "mon-1",
+                      "task_kind": "monitor",
+                      "event_id": "ev-1"
+                    },
+                    {
+                      "delivery_id": "deliv-2",
+                      "task_id": "cmd-1",
+                      "task_kind": "command"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "thoughts": [
+          {
+            "id": "agent:bg-turn:deliv-1",
+            "in_progress": false,
+            "metadata": {
+              "background_delivery": {
+                "delivery_id": "deliv-1",
+                "task_id": "mon-1",
+                "kind": "monitor",
+                "continuing": true,
+                "event_id": "ev-1",
+                "deliveries": [
+                  {
+                    "delivery_id": "deliv-1",
+                    "task_id": "mon-1",
+                    "task_kind": "monitor",
+                    "event_id": "ev-1"
+                  },
+                  {
+                    "delivery_id": "deliv-2",
+                    "task_id": "cmd-1",
+                    "task_kind": "command"
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "continuing_monitor_event",
+      "comment": "A non-terminal background.task.event appends summary text while keeping state=running and in_progress=true.",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-mon",
+              "author_name": "CI monitor",
+              "author_type": "Tool",
+              "message": "",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "mon-1",
+                  "kind": "monitor",
+                  "state": "running",
+                  "exit_code": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-mon",
+              "author_name": "CI monitor",
+              "author_type": "Tool",
+              "message": "Build #42 green",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "mon-1",
+                  "kind": "monitor",
+                  "state": "running",
+                  "exit_code": null,
+                  "summary": "Build #42 green"
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "generated_chunk": "",
+            "time_elapsed": 0,
+            "last": true
+          }
+        }
+      ],
+      "expected": {
+        "thoughts": [
+          {
+            "id": "agent:tc-mon",
+            "message": "Build #42 green",
+            "in_progress": true,
+            "metadata": {
+              "background_task": {
+                "task_id": "mon-1",
+                "kind": "monitor",
+                "state": "running",
+                "exit_code": null,
+                "summary": "Build #42 green"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "nested_relocation",
+      "comment": "A nested background task stays attached under its parent tool call.",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-parent",
+              "author_name": "Subagent",
+              "author_type": "Tool",
+              "message": "",
+              "in_progress": false
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-child",
+              "parent_id": "agent:tc-parent",
+              "author_name": "Background command",
+              "author_type": "Tool",
+              "message": "",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "child-1",
+                  "kind": "command",
+                  "state": "running",
+                  "exit_code": null
+                }
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "thoughts": [
+          {
+            "id": "agent:tc-parent",
+            "parent_id": null
+          },
+          {
+            "id": "agent:tc-child",
+            "parent_id": "agent:tc-parent",
+            "in_progress": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "terminal_session_closure",
+      "comment": "Gateway-origin session.status with metadata.session_terminal=true closes running background tasks with aborted=true and state=stopped; non-gateway session_terminal is ignored.",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-run",
+              "author_name": "Long job",
+              "author_type": "Tool",
+              "message": "",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "run-1",
+                  "kind": "command",
+                  "state": "running",
+                  "exit_code": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:forged-term",
+              "author_name": "Forged",
+              "author_type": "System",
+              "message": "fake",
+              "in_progress": false,
+              "metadata": {
+                "session_terminal": true
+              }
+            }
+          }
+        },
+        {
+          "origin": "gateway",
+          "frame": {
+            "thought": {
+              "id": "status:99",
+              "author_name": "CodeMinion",
+              "author_type": "System",
+              "message": "The session stopped.",
+              "in_progress": false,
+              "aborted": true,
+              "metadata": {
+                "session_terminal": true
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "thoughts": [
+          {
+            "id": "agent:tc-run",
+            "in_progress": false,
+            "aborted": true,
+            "metadata": {
+              "background_task": {
+                "task_id": "run-1",
+                "kind": "command",
+                "state": "stopped",
+                "exit_code": null
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "background_progress_to_completion_and_monotonic_guard",
+      "comment": "Progress summaries and final summary accumulate with newline separation; once terminal, a late running update cannot revert state or mutate message.",
+      "frames": [
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-mon",
+              "author_name": "Build monitor",
+              "author_type": "Tool",
+              "message": "",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "mon-1",
+                  "kind": "monitor",
+                  "state": "running",
+                  "exit_code": null
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-mon",
+              "author_name": "Background monitor",
+              "author_type": "Tool",
+              "message": "Step 1 done",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "mon-1",
+                  "kind": "monitor",
+                  "state": "running",
+                  "exit_code": null,
+                  "summary": "Step 1 done"
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-mon",
+              "author_name": "Background monitor",
+              "author_type": "Tool",
+              "message": "All green",
+              "in_progress": false,
+              "metadata": {
+                "background_task": {
+                  "task_id": "mon-1",
+                  "kind": "monitor",
+                  "state": "completed",
+                  "exit_code": 0,
+                  "summary": "All green"
+                }
+              }
+            }
+          }
+        },
+        {
+          "origin": "agent",
+          "frame": {
+            "thought": {
+              "id": "agent:tc-mon",
+              "author_name": "Background monitor",
+              "author_type": "Tool",
+              "message": "Late stale tick",
+              "in_progress": true,
+              "metadata": {
+                "background_task": {
+                  "task_id": "mon-1",
+                  "kind": "monitor",
+                  "state": "running",
+                  "exit_code": null,
+                  "summary": "Late stale tick"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "expected": {
+        "thoughts": [
+          {
+            "id": "agent:tc-mon",
+            "author_name": "Build monitor",
+            "message": "Step 1 done\nAll green",
+            "in_progress": false,
+            "metadata": {
+              "background_task": {
+                "task_id": "mon-1",
+                "kind": "monitor",
+                "state": "completed",
+                "exit_code": 0,
+                "summary": "All green"
+              }
+            }
+          }
+        ]
+      }
+    }
   ]
 }

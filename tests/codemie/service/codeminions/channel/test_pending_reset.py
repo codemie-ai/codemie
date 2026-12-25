@@ -1266,7 +1266,10 @@ def _host_works(world, ordinal: int = 1) -> None:
 
 
 def _reset_wire(epoch: int) -> list[tuple[str, dict]]:
-    return [("session.interrupt", {"drop_approvals": True}), ("session.reset", {"reset_epoch": epoch})]
+    return [
+        ("session.interrupt", {"drop_approvals": True, "stop_background": True, "stop_reason": "session_stopped"}),
+        ("session.reset", {"reset_epoch": epoch}),
+    ]
 
 
 async def test_the_reset_row_carries_the_reset_epoch_it_asks_the_host_to_persist(world):

@@ -291,9 +291,17 @@ class OwnerSupervisor:
     async def _warn_unowned(self) -> None:
         remaining = await asyncio.to_thread(lambda: self._leases.free_count(current=contract_module.current()))
         if remaining:
+            held = len(self._tasks)
             logger.warning(
-                f"CodeMinions pollable sessions without an owner: count={remaining} owner={self._owner_id} "
-                f"capacity={self._limit}"
+                f"CodeMinions pollable sessions without an owner: unowned={remaining} held={held} "
+                f"capacity={self._limit} owner={self._owner_id}",
+                extra={
+                    "alert": "codeminions_owner_capacity",
+                    "unowned": remaining,
+                    "held": held,
+                    "capacity": self._limit,
+                    "owner": self._owner_id,
+                },
             )
 
     async def _wake_hello_due(self) -> None:

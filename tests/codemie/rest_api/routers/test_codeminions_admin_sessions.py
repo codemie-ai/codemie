@@ -41,6 +41,7 @@ from codemie.rest_api.models.codeminions import (
     ApprovalKind,
     ApprovalState,
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -83,6 +84,8 @@ TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
+    CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOutboxMessage.__table__,
 ]
 SID = "11111111-1111-1111-1111-111111111111"
@@ -495,7 +498,6 @@ MESSAGE_TABLES = [
     *TABLES,
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
-    CodeMinionsChannelPosition.__table__,
     CodeMinionsOwnerLease.__table__,
 ]
 

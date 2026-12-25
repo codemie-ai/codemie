@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Implement EPMCDME-19280 (CodeMinions background jobs and monitors) in the codemie backend: sync vendored E2/E3 runtime contract, keep sandboxes awake for running background tasks/monitors and pending result delivery without extra timeout, deliver background results/events idempotently to the agent without a synthetic user message while updating originating nested activity entries in place, and forcibly stop background work on compute quota exhaustion or explicit stop without allowing late-event revival.",
+  "generated": "2026-12-23T13:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Spans multiple subsystems across codeminions (sessions/reconcile, service, snapshots, quota/policy, quota/enforcement, channel/routing, gateway_summary), codeminions_chat (chat_projection, frame_fold, entry_frames, codeminion_turn_materializer, feed_minion_source, history_pairs, turn_end, turn_claim), repositories (codeminions_session_repository, codeminions_turn_boundaries, codeminions_event_repository), partial indexes in models/codeminions.py, and vendored clients/codeminions_contract/." },
+    { "dimension": "technical_risk", "reason": "Breaks three core existing assumptions: frame_fold closes all open thoughts on frame.last; history_pairs requires User+Assistant pairs and entry_frames excludes agent:process:* from relocation; idle_candidate_ids/is_quiet apply IDLE_BACKSTOP_FACTOR=4 while EPMCDME-19131 avoids session.stop and aborts busy checkpoints without interrupt. Also requires semantic delivery dedup beyond (generation, seq) and live Substrate verification." },
+    { "dimension": "file_change_estimate", "reason": "Around 20 source files listed across clients/codeminions_contract/, rest_api/models/, repository/, service/codeminions/, and service/codeminions_chat/, plus unit and *_pg.py integration tests." },
+    { "dimension": "affected_layers", "reason": "Touches DB-Persistence (models/codeminions.py partial indexes, repositories), Service (lifecycle, quota, routing, gateway_summary), API (chat feed/history contract consumed by codemie-ui), and External (codeminions-runtime E2/E3 contract, integration_gateway). Calibrated against epmcdme-10401 (L, 22) and epmcdme-10303 (XL, 27): stays in L (25) rather than XL because dependencies is S (2) with no new external packages." }
+  ],
+  "red_flags_applied": [
+    "Component Scope & Affected Layers: coordinated contract change with external service codeminions-runtime (E2/E3) and touches core shared utilities (event_kinds, codeminions_turn_boundaries, frame_fold, history_pairs)",
+    "Technical Risk: defensive edge/replay/error-path cases (AC2, AC4, AC6, AC7, AC8) with no existing test template, plus quota force-stop vs EPMCDME-19131 reconciliation"
+  ],
+  "split_recommendation": null
+}

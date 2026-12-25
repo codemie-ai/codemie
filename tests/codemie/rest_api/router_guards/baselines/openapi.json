@@ -33234,6 +33234,22 @@
         "title": "StepConfigEntry",
         "type": "object"
       },
+      "StopConversationRequest": {
+        "description": "Optional body for ``POST /v1/conversations/{conversation_id}/stop``: ``scope=\"turn\"`` cancels only the\nactive foreground reply (keeping a CodeMinion sandbox and its background tasks alive), while ``scope=\"session\"``\n(default) stops the entire session.",
+        "properties": {
+          "scope": {
+            "default": "session",
+            "enum": [
+              "session",
+              "turn"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "title": "StopConversationRequest",
+        "type": "object"
+      },
       "StopRequest": {
         "description": "Optional audit note of an admin stop or revoke; written to the log line only.",
         "properties": {
@@ -75221,7 +75237,7 @@
     },
     "/v1/conversations/{conversation_id}/stop": {
       "post": {
-        "description": "Stop whoever is answering in the conversation; nothing running is no error. The same stop as ``/abort``\n(``stop_conversation_work``): every sender is asked, then the rest is aborted (other generations, workflow\nexecutions, the in-progress entry marked interrupted); the first sender refusal is raised after all of it.",
+        "description": "Stop whoever is answering in the conversation; nothing running is no error. With ``scope=\"session\"``\n(default, the same stop as ``/abort``) every sender stops what it runs there; with ``scope=\"turn\"`` each sender\nthat supports ``interrupt`` cancels only the active foreground turn. Then the rest is aborted (other generations,\nworkflow executions, the in-progress entry marked interrupted); the first sender refusal is raised after all of\nit.",
         "operationId": "stop_conversation_v1_conversations__conversation_id__stop_post",
         "parameters": [
           {
@@ -75234,6 +75250,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StopConversationRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

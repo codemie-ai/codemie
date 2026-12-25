@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from codemie.service import conversation_hooks
 from codemie.service.codeminions import wiring as core_wiring
+from codemie.service.codeminions.channel import routing as core_routing
 from codemie.service.codeminions.sessions import reconcile_channel as core_reconcile_channel
 from codemie.service.codeminions.sessions import session_inserted as core_session_inserted
 from codemie.service.codeminions_chat import wiring as chat_wiring
@@ -67,3 +68,4 @@ def register() -> None:
     core_wiring.set_history_repairs_factory(chat_wiring.history_repairs_for)
     core_session_inserted.set_session_inserted_hook(turn_claim.claim_after_insert)
     core_reconcile_channel.set_notice_gate(turn_claim.notice_gate)
+    core_routing.set_background_turn_claimer(turn_claim.claim_for_background)

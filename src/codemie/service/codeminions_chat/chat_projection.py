@@ -75,6 +75,13 @@ from codemie.service.codeminions.integration_names import integration_id
 from codemie.service.codeminions.repository_origin import matching_repository
 from codemie.service.integration_gateway.audit import bounded_id
 from codemie.service.codeminions_chat.answer_links import drop_file_links
+from codemie.service.codeminions_chat.background_projection import (
+    allowlisted_metadata as _allowlisted_metadata,
+    background_task_ended as _bg_task_ended_impl,
+    background_task_event as _bg_task_event_impl,
+    background_task_started as _bg_task_started_impl,
+    background_turn_started as _bg_turn_started_impl,
+)
 from codemie.service.codeminions.event_kinds import (
     AGENT_QUESTION,
     AGENT_START,
@@ -82,12 +89,15 @@ from codemie.service.codeminions.event_kinds import (
     AGENT_UPDATE,
     APPROVAL_DECIDED,
     APPROVAL_REQUESTED,
+    BACKGROUND_TASK_ENDED,
+    BACKGROUND_TASK_EVENT,
+    BACKGROUND_TASK_STARTED,
+    BACKGROUND_TURN_ENDED,
+    BACKGROUND_TURN_STARTED,
     GATEWAY_DECISION,
     GATEWAY_SUMMARY,
     LLM_REFUSED,
     MESSAGE_REFUSED,
-    PROCESS_ENDED,
-    PROCESS_STARTED,
     QUOTA_WARNING,
     SESSION_STATUS,
     SETUP_DONE,
@@ -131,9 +141,7 @@ _LLM_REFUSED = LLM_REFUSED
 _LLM_REFUSED_MESSAGE = "The model budget is used up. Top it up, then send a message to continue."
 _PARENT_TAG = "parent_id"
 _OLD_TOOL_CALL_TAG = "tool_call_id"  # the tag's key on gateway events stored before contract 257a937
-_PROCESS_STARTED = PROCESS_STARTED
-_PROCESS_ENDED = PROCESS_ENDED
-_PROCESS_KINDS = frozenset({_PROCESS_STARTED, _PROCESS_ENDED})
+_BACKGROUND_TASK_KINDS = frozenset({BACKGROUND_TASK_STARTED, BACKGROUND_TASK_EVENT, BACKGROUND_TASK_ENDED})
 _AGENT_START = AGENT_START
 _UNSUPPORTED = "unsupported"
 _AGENT_UPDATE = AGENT_UPDATE
@@ -222,7 +230,7 @@ class TextSegments:
     def other(self, kind: str) -> None:
         """Any projected event that is not a message chunk ends the open run; a turn end closes the turn."""
         self.key, self.start = None, None
-        if kind == TURN_END:
+        if kind in (TURN_END, BACKGROUND_TURN_ENDED):
             self.last_main = ""
 
 
@@ -256,7 +264,7 @@ def needs_text_replay(page: Sequence[ProjectedEvent], entry_starts: Sequence[int
     for event in page:
         if any(page[0].seq <= start <= event.seq for start in entry_starts):
             return False
-        if _is_message_chunk(event) or event.kind == TURN_END:
+        if _is_message_chunk(event) or event.kind in (TURN_END, BACKGROUND_TURN_ENDED):
             return True
     return False
 
@@ -323,7 +331,7 @@ def project_page(events: Sequence[ProjectedEvent], ctx: PageContext) -> list[Fra
             ctx.refusal_open = True
         elif event.kind in REFUSAL_WINDOW_CLOSERS:
             ctx.refusal_open = False
-        if event.kind == TURN_END:
+        if event.kind in (TURN_END, BACKGROUND_TURN_ENDED):
             ctx.turn += 1
         elif event.kind == SETUP_DONE:
             ctx.setups += 1
@@ -350,8 +358,8 @@ def open_step_after(kind: Any, payload: Any, setups: int) -> str | None:
 
 
 def _track_close(event: ProjectedEvent, frames: Frames | None, ctx: PageContext) -> None:
-    """``ctx.closed`` is on from a frame with ``last`` until the next input (a message or an answer)."""
-    if event.kind in (USER_MESSAGE, USER_ANSWER):
+    """``ctx.closed`` is on from a frame with ``last`` until the next input (a message, answer, or background turn)."""
+    if event.kind in (USER_MESSAGE, USER_ANSWER, BACKGROUND_TURN_STARTED):
         ctx.closed = False
     if any(frame.last for frame in frames or []):
         ctx.closed = True
@@ -404,27 +412,54 @@ def _subagent_parent(payload: Any) -> str | None:
     return _tag(claude_code.get("parentToolUseId")) if isinstance(claude_code, dict) else None
 
 
+def _bg_tool_tag(value: Any) -> str | None:
+    """A background task's tool-call tag: passes ``_tag`` and forbids ``:`` so it stays a valid tool-step id."""
+    tag = _tag(value)
+    return None if tag is None or ":" in tag else tag
+
+
+def _event_page_ids(event: ProjectedEvent) -> list[str]:
+    if _is_gateway(event) and isinstance(event.payload, dict):
+        tag = _tag(_parent_value(event.payload))
+        return [tag] if tag is not None else []
+    if event.kind in _BACKGROUND_TASK_KINDS and isinstance(event.payload, dict):
+        return _bg_page_tool_ids(event.payload)
+    if event.kind == _AGENT_UPDATE:
+        tag = _subagent_parent(event.payload)
+        return [tag] if tag is not None else []
+    return []
+
+
 def page_ids(page: Sequence[ProjectedEvent], approval_tags: dict[str, tuple[str | None, int | None]]) -> list[str]:
     """The distinct valid tool-call ids the page's nesting needs: the tag (``parent_id``, or ``tool_call_id`` on an
-    older row) of every gateway event's payload, the ``parent_id`` of every background command event, the subagent
+    older row) of every gateway event's payload, the tool/ancestor ids of every background task event, the subagent
     parent of every agent update and the tag of every decided approval row. Empty: the page needs no existence
     query."""
     ids: dict[str, None] = {}
     for event in page:
-        tag = None
-        if _is_gateway(event) and isinstance(event.payload, dict):
-            tag = _tag(_parent_value(event.payload))
-        elif event.kind in _PROCESS_KINDS and isinstance(event.payload, dict):
-            tag = _tag(event.payload.get(_PARENT_TAG))
-        elif event.kind == _AGENT_UPDATE:
-            tag = _subagent_parent(event.payload)
-        if tag is not None:
-            ids[tag] = None
+        for candidate in _event_page_ids(event):
+            ids[candidate] = None
     for tag_value, _ in approval_tags.values():
         tag = _tag(tag_value)
         if tag is not None:
             ids[tag] = None
     return list(ids)
+
+
+def _bg_page_tool_ids(payload: dict[str, Any]) -> list[str]:
+    """Distinct valid tool-call ids referenced by a ``background.task.*`` payload."""
+    found: list[str] = []
+    for key in ("tool_call_id", "parent_tool_call_id"):
+        tag = _bg_tool_tag(payload.get(key))
+        if tag is not None and tag not in found:
+            found.append(tag)
+    ancestors = payload.get("ancestor_tool_call_ids")
+    if isinstance(ancestors, list):
+        for item in ancestors:
+            tag = _bg_tool_tag(item)
+            if tag is not None and tag not in found:
+                found.append(tag)
+    return found
 
 
 def _is_setup_time(event: ProjectedEvent, setups: int) -> bool:
@@ -474,18 +509,32 @@ def _setup_parent(url: Any, ctx: PageContext) -> str:
     return ctx.open_step or top
 
 
+def _background_task_placement(event: ProjectedEvent, ctx: PageContext) -> str | None:
+    payload = event.payload if isinstance(event.payload, dict) else {}
+    own = _bg_tool_tag(payload.get("tool_call_id"))
+    candidates: list[Any] = [payload.get("parent_tool_call_id")]
+    ancestors = payload.get("ancestor_tool_call_ids")
+    if isinstance(ancestors, list):
+        candidates.extend(ancestors)
+    for cand in candidates:
+        tag = _bg_tool_tag(cand)
+        if tag is None or tag == own:
+            continue
+        ordinal = ctx.tool_calls.get(tag)
+        if ordinal is not None and ordinal < event.seq:
+            return f"{_AGENT_PREFIX}{tag}"
+    return None
+
+
 def agent_placement(event: ProjectedEvent, ctx: PageContext) -> str | None:
     """The parent of a subagent update: ``agent:<parent>`` only when its ``parentToolUseId`` names a ``tool_call``
     stored at a lower ordinal than the update's own event and is not the update's own tool call; of a background
-    command event (``process.started`` / ``process.ended``): ``agent:<parent_id>`` by the same ordinal rule. Else
-    ``None``."""
+    task event (``background.task.*``): ``agent:<parent_tool_call_id>`` or the nearest ancestor in
+    ``ancestor_tool_call_ids`` by the same ordinal rule. Else ``None``."""
     if _is_gateway(event):
         return None
-    if event.kind in _PROCESS_KINDS:
-        payload = event.payload if isinstance(event.payload, dict) else {}
-        tag = _tag(payload.get(_PARENT_TAG))
-        ordinal = ctx.tool_calls.get(tag) if tag is not None else None
-        return f"{_AGENT_PREFIX}{tag}" if ordinal is not None and ordinal < event.seq else None
+    if event.kind in _BACKGROUND_TASK_KINDS:
+        return _background_task_placement(event, ctx)
     if event.kind != _AGENT_UPDATE:
         return None
     parent = _subagent_parent(event.payload)
@@ -581,10 +630,11 @@ def _clear_parents(thought: Thought) -> None:
 
 
 def _neutralise(thought: Thought) -> None:
-    """Clears the gateway-only flags and metadata and prefixes reserved ids and author names, children included."""
+    """Clears the gateway-only flags and non-allowlisted metadata and prefixes reserved ids and author names,
+    children included."""
     thought.interrupted = False
     thought.aborted = False
-    thought.metadata = {}
+    thought.metadata = _allowlisted_metadata(thought.metadata)
     if isinstance(thought.id, str) and thought.id.startswith(_RESERVED_ID_PREFIXES):
         thought.id = _AGENT_PREFIX + thought.id
     author = thought.author_name
@@ -711,6 +761,21 @@ def _tool_call(event: ProjectedEvent, update: dict[str, Any], ctx: PageContext) 
     )
 
 
+def _tool_output(update: dict[str, Any]) -> str:
+    """The tool output text: ``content`` (or ``text``) when present, else redacted ``rawOutput``."""
+    text = _text(update)
+    if text:
+        return text
+    raw = update.get("rawOutput")
+    if raw is None or raw == {} or raw == "":
+        return ""
+    if _is_omitted(raw):
+        return _OVERSIZE_MESSAGE
+    if isinstance(raw, str):
+        return redact_text(raw)
+    return json.dumps(redact_values(raw), ensure_ascii=False)
+
+
 def _tool_call_update(
     event: ProjectedEvent,  # noqa: ARG001  # shared handler signature
     update: dict[str, Any],
@@ -725,7 +790,7 @@ def _tool_call_update(
     return thought_frame(
         title,
         ThoughtAuthorType.Tool,
-        _text(update) if terminal else "",
+        _tool_output(update) if terminal else "",
         id=f"agent:{tool_call_id}",
         in_progress=not terminal,
         error=status == "failed",
@@ -1019,10 +1084,14 @@ def _stopped_note(payload: dict[str, Any], reason: str | None) -> str:
     until = _str(payload.get("continue_until"))
     if reason == _STATUS_LIMIT:
         tail = f" Work that was not pushed is kept until {until}." if until else ""
-        return (
-            "The session was stopped: the monthly compute limit was reached. "
-            f"Send a message to continue once the limit allows (a new UTC month).{tail}"
-        )
+        limit_scope = _str(payload.get("limit_scope"))
+        if limit_scope == "project":
+            headline = "The session was stopped: the project's monthly compute limit was reached."
+        elif limit_scope == "member":
+            headline = "The session was stopped: your monthly compute limit was reached."
+        else:
+            headline = "The session was stopped: the monthly compute limit was reached."
+        return f"{headline} Send a message to continue once the limit allows (a new UTC month).{tail}"
     notice = (
         f" Work that was not pushed is kept until {until}; send a message to continue."
         if until
@@ -1175,48 +1244,27 @@ def _budget_error_frame(payload: dict[str, Any]) -> StreamedGenerationResult:
     return failed_frame(chunk, code.value, details)
 
 
-# process.started, process.ended, agent.start (host kinds, display only)
-
-_PROCESS_AUTHOR = "Background command"
-_PROCESS_ENDINGS = {"exited": "Finished", "stopped": "Stopped"}
+# background.task.*, background.turn.*, agent.start (host kinds, display only)
 
 
-def _process_id(payload: dict[str, Any]) -> str | None:
-    return _tag(payload.get("process_id"))
+def _background_task_started(event: ProjectedEvent, ctx: PageContext) -> Frames | None:
+    return _bg_task_started_impl(event, ctx, _bg_tool_tag)
 
 
-def _process_started(event: ProjectedEvent, ctx: PageContext) -> Frames | None:  # noqa: ARG001  # shared handler signature
-    """A command a tool call left running in the background: an open step ``agent:process:<process_id>`` under that
-    tool call, its command (redacted) as the input."""
-    payload = event.payload if isinstance(event.payload, dict) else {}
-    process = _process_id(payload)
-    if process is None:
-        return None
-    command = payload.get("command")
-    return [
-        thought_frame(
-            _PROCESS_AUTHOR,
-            ThoughtAuthorType.Tool,
-            "",
-            id=f"{_AGENT_PREFIX}process:{process}",
-            in_progress=True,
-            input_text=redact_text(command) if isinstance(command, str) else None,
-        )
-    ]
+def _background_task_event(event: ProjectedEvent, ctx: PageContext) -> Frames | None:
+    return _bg_task_event_impl(event, ctx, _bg_tool_tag)
 
 
-def _process_ended(event: ProjectedEvent, ctx: PageContext) -> Frames | None:  # noqa: ARG001  # shared handler signature
-    """Closes the background command's step: ``Finished`` (exited), ``Stopped`` (session stop), else ``Ended``."""
-    payload = event.payload if isinstance(event.payload, dict) else {}
-    process = _process_id(payload)
-    if process is None:
-        return None
-    message = _PROCESS_ENDINGS.get(_str(payload.get("reason")), "Ended")
-    return [
-        thought_frame(
-            _PROCESS_AUTHOR, ThoughtAuthorType.Tool, message, id=f"{_AGENT_PREFIX}process:{process}", in_progress=False
-        )
-    ]
+def _background_task_ended(event: ProjectedEvent, ctx: PageContext) -> Frames | None:
+    return _bg_task_ended_impl(event, ctx, _bg_tool_tag)
+
+
+def _background_turn_started(event: ProjectedEvent, _ctx: PageContext) -> Frames | None:
+    return _bg_turn_started_impl(event)
+
+
+def _background_turn_ended(event: ProjectedEvent, ctx: PageContext) -> Frames:
+    return _turn_end(event, ctx, note=False)
 
 
 _AGENT_START_TEXT = {"started": "Starting the agent", "ready": "The agent is ready"}
@@ -1289,7 +1337,10 @@ _KINDS: dict[str, Callable[[ProjectedEvent, PageContext], Frames | None]] = {
     _LLM_REFUSED: _llm_refused,
     QUOTA_WARNING: _quota_warning,
     _GATEWAY_SUMMARY: _gateway_summary,
-    _PROCESS_STARTED: _process_started,
-    _PROCESS_ENDED: _process_ended,
+    BACKGROUND_TASK_STARTED: _background_task_started,
+    BACKGROUND_TASK_EVENT: _background_task_event,
+    BACKGROUND_TASK_ENDED: _background_task_ended,
+    BACKGROUND_TURN_STARTED: _background_turn_started,
+    BACKGROUND_TURN_ENDED: _background_turn_ended,
     _AGENT_START: _agent_start,
 }

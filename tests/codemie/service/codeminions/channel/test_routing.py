@@ -33,6 +33,7 @@ from codemie.repository.codeminions_session_repository import CodeMinionsSession
 from codemie.rest_api.models.codeminions import (
     CodeMinionsOwnerLease,
     CodeMinionsBinding,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -79,6 +80,7 @@ TABLES = [
     CodeMinionsSessionEvent.__table__,
     CodeMinionsEventCounter.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsOwnerLease.__table__,
 ]
 USER = User(id="admin-1", username="admin")
@@ -538,7 +540,7 @@ async def test_busy_retry_writes_an_interrupt_for_the_new_attempt_before_the_ret
         ("session.interrupt", interrupt_message_id(retry_id)),
         ("session.checkpoint", retry_id),
     ]
-    assert rows[2].payload == {}
+    assert rows[2].payload == {"stop_background": True, "stop_reason": "session_stopped"}
 
 
 async def test_checkpoint_done_after_retries_covers_every_attempt(engine, repo, events, runtime, started):

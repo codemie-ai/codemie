@@ -25,6 +25,7 @@ from sqlmodel import Session, SQLModel, select
 from codemie.repository import codeminions_outbox_repository as outbox_repo
 from codemie.repository.conversation_decision_repository import CLOSED_BY_RESET, ConversationDecisionRepository
 from codemie.rest_api.models.codeminions import (
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsOutboxMessage,
     CodeMinionsSession,
@@ -52,6 +53,7 @@ _TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionEvent.__table__,
     CodeMinionsOutboxMessage.__table__,
     ConversationDecision.__table__,
@@ -242,7 +244,7 @@ def test_a_clear_of_a_host_that_holds_an_agent_inserts_the_first_interrupt_and_r
     assert (interrupt.kind, interrupt.state, interrupt.payload) == (
         "session.interrupt",
         OutboxState.PENDING,
-        {"drop_approvals": True},
+        {"drop_approvals": True, "stop_background": True, "stop_reason": "session_stopped"},
     )
     assert interrupt.ordinal < rows[reset_id].ordinal
 

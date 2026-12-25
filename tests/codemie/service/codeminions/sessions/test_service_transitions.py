@@ -28,6 +28,7 @@ from codemie.repository.codeminions_session_repository import CodeMinionsSession
 from codemie.rest_api.models.codeminions import (
     CodeMinionsBinding,
     CodeMinionsOutboxMessage,
+    CodeMinionsBackgroundTask,
     CodeMinionsChannelPosition,
     CodeMinionsSession,
     CodeMinionsSessionSnapshot,
@@ -68,6 +69,7 @@ pytestmark = pytest.mark.asyncio
 TABLES = [
     CodeMinionsSession.__table__,
     CodeMinionsChannelPosition.__table__,
+    CodeMinionsBackgroundTask.__table__,
     CodeMinionsSessionSnapshot.__table__,
     CodeMinionsBinding.__table__,
     CodeMinionsOutboxMessage.__table__,
@@ -361,7 +363,10 @@ async def test_stop_from_work_takes_stop_snapshot_then_deletes(service, repo, sn
     assert view.latest_snapshot_reason == SnapshotReason.STOP
     assert view.stop_reason == "admin"
     row = _marker_row(engine, repo, session_id)
-    assert (row.kind, row.payload) == (KIND_CHECKPOINT, {"reason": SnapshotReason.STOP.value})
+    assert (row.kind, row.payload) == (
+        KIND_CHECKPOINT,
+        {"reason": SnapshotReason.STOP.value, "stop_background": True, "stop_reason": "session_stopped"},
+    )
     assert fake_host.calls == [("deliver", UUID(session_id))]
     # The bound actor is read first; the pending phase_switch row is re-read after entering stopping.
     assert fake_port.calls == [("get", actor), ("get_snapshot", phase_switch_tag)]

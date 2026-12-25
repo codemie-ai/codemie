@@ -48,8 +48,9 @@ from codemie.repository.codeminions_lease_repository import POLLABLE_STATES
 from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, Opener
 from codemie.rest_api.models.codeminions import SessionState
 from codemie.service.codeminions import feature
-from codemie.service.codeminions.event_kinds import AGENT_UPDATE
+from codemie.service.codeminions.event_kinds import SESSION_STATUS
 from codemie.service.codeminions.sessions.session_model import is_after_clear
+from codemie.service.codeminions_chat.chat_projection import is_closing_status
 from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     CODEMINION_REF_KIND,
     EntrySpan,
@@ -60,6 +61,7 @@ from codemie.service.codeminions_chat.codeminion_turn_materializer import (
     span_of,
 )
 from codemie.service.codeminions_chat import history_pairs
+from codemie.service.codeminions_chat.frame_home import resolve_event_homes
 from codemie.service.codeminions_chat.page_context import configured_repositories
 from codemie.service.codeminions_chat.user_sessions import (
     UserEvent,
@@ -132,7 +134,12 @@ def _stop_phase(view: UserSessionView) -> StopPhase | None:
 def _state_detail(view: UserSessionView, supports_files: bool) -> dict[str, Any]:
     """The ``detail`` of the session's state: its id and phase, plus each of the stop, failure, continue and
     stop-reason facts the view carries, and whether the sandbox takes file parts (EPMCDME-18557, decision 4)."""
-    detail: dict[str, Any] = {"session_id": view.id, "phase": view.phase, "supports_files": supports_files}
+    detail: dict[str, Any] = {
+        "session_id": view.id,
+        "phase": view.phase,
+        "supports_files": supports_files,
+        "active_background_tasks": view.agent.active_background_tasks if view.agent is not None else 0,
+    }
     if view.stop_requested:
         detail["stop_requested"] = True
     if view.failure is not None:
@@ -141,8 +148,12 @@ def _state_detail(view: UserSessionView, supports_files: bool) -> dict[str, Any]
         detail["continue_until"] = view.continue_until.isoformat()
     if view.stop_reason is not None:
         detail["stop_reason"] = view.stop_reason
+    if view.limit_scope is not None and (view.stop_reason == "limit" or view.stop_requested):
+        detail["limit_scope"] = view.limit_scope
     if view.answer_saved is not None:
         detail["answer_saved"] = view.answer_saved
+    if view.generation is not None:
+        detail["generation"] = view.generation
     detail["recovery"] = _recovery(view)
     detail["agent"] = _agent(view)
     return detail
@@ -223,22 +234,37 @@ def _entry_ref(session_id: str, spans: Sequence[EntrySpan], seq: int) -> dict[st
 def _tool_step_homes(
     deps: MinionFeedDeps, session_id: str, spans: Sequence[EntrySpan], page: Sequence[Any]
 ) -> dict[int, int]:
-    """For the ``tool_call_update`` events of a page that complete a step an earlier entry opened (the answer to a
-    question opens the next entry before the question's tool call completes): the event's ordinal -> the ordinal of the
-    step's own ``tool_call`` event, whose entry the frame belongs to. One read, only for a session with several
-    entries."""
+    """Event ordinal -> home event ordinal for late tool updates, nested subagent events, and background tasks.
+    Skipped when the session has fewer than two entries."""
     if len(spans) < _SEVERAL_ENTRIES:
         return {}
-    wanted: dict[int, str] = {}
-    for event in page:
-        update = event.payload.get("update") if event.kind == AGENT_UPDATE and isinstance(event.payload, dict) else None
-        tool_call_id = update.get("toolCallId") if isinstance(update, dict) else None
-        if isinstance(update, dict) and update.get("sessionUpdate") == "tool_call_update" and tool_call_id:
-            wanted[event.seq] = str(tool_call_id)
-    if not wanted:
-        return {}
-    opened = deps.events.tool_call_ordinals(session_id, sorted(set(wanted.values())))
-    return {seq: opened[tool_id] for seq, tool_id in wanted.items() if opened.get(tool_id, seq) < seq}
+    return resolve_event_homes(deps.events, session_id, page)
+
+
+def _is_terminal_status(event: UserEvent) -> bool:
+    return (
+        event.kind == SESSION_STATUS
+        and event.source == "platform"
+        and isinstance(event.payload, dict)
+        and is_closing_status(event.payload)
+    )
+
+
+def _terminal_status_frames(frames: Sequence[Any]) -> list[Any]:
+    """Mark terminal ``session.status`` thought frames as gateway-verified session-terminal closures."""
+    marked: list[Any] = []
+    for frame in frames:
+        if frame.thought is not None:
+            thought = frame.thought.model_copy(
+                update={
+                    "aborted": True,
+                    "metadata": {**(frame.thought.metadata or {}), "session_terminal": True},
+                }
+            )
+            marked.append(frame.model_copy(update={"thought": thought}))
+        else:
+            marked.append(frame)
+    return marked
 
 
 class MinionFeedSource:
@@ -268,7 +294,7 @@ class MinionFeedSource:
         # may land between the cursor and the page): the stream from the cursor delivers it whole.
         pairing = deps.events.pairings([session.id])[session.id]
         opener = pairing.open[-1] if pairing.open else None
-        if opener is not None and history_pairs.awaits_ref(session, opener.ordinal):
+        if opener is not None and history_pairs.awaits_ref(session, opener.ordinal, opener.kind):
             spans = entry_extents(deps.events.markers([session.id], ENTRY_OPENING_KINDS), pairing)
             span = next((span for span in spans if span.key == opener.ordinal), None)
             if span is not None and span.start is not None:
@@ -319,21 +345,36 @@ class MinionFeedSource:
             entry_starts=entry_starts(spans),
         )
         homes = _tool_step_homes(deps, session.id, spans, page)
-        items = [
-            TurnFramesItem(
-                source=MINION_SOURCE,
-                history_ref=_entry_ref(session.id, spans, homes.get(event.seq, event.seq)),
-                seq=event.seq,
-                time=event.time,
-                kind=event.kind,
-                origin=_origin(event),
-                chat=event.chat,
-            )
-            for event in page
+        items: list[TurnFramesItem] = []
+        for event in page:
             # A frame stored after the Clear was marked (``begin``) can still belong to a cleared entry (the turn was
             # stopping): the entry's key, not the frame's ordinal, says whether it is after the Clear.
-            if event.chat is not None and is_after_clear(session, _entry_key(spans, homes.get(event.seq, event.seq)))
-        ]
+            if event.chat is None or not is_after_clear(session, _entry_key(spans, homes.get(event.seq, event.seq))):
+                continue
+            if _is_terminal_status(event):
+                items.append(
+                    TurnFramesItem(
+                        source=MINION_SOURCE,
+                        history_ref=None,
+                        seq=event.seq,
+                        time=event.time,
+                        kind=event.kind,
+                        origin="gateway",
+                        chat=_terminal_status_frames(event.chat),
+                    )
+                )
+            else:
+                items.append(
+                    TurnFramesItem(
+                        source=MINION_SOURCE,
+                        history_ref=_entry_ref(session.id, spans, homes.get(event.seq, event.seq)),
+                        seq=event.seq,
+                        time=event.time,
+                        kind=event.kind,
+                        origin=_origin(event),
+                        chat=event.chat,
+                    )
+                )
         # The scan stopped at its row limit (events with no frames are rows but not items), or read only hidden rows
         # and moved on: more rows may follow, and a quiet session sends no wake for them.
         more = limit > 0 and (len(page) >= limit or (not page and cursor != after))

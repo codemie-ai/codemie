@@ -33,14 +33,24 @@ from uuid import uuid4
 
 from sqlalchemy import Engine, and_, exists, func, insert, literal_column, or_, select, update
 from sqlalchemy.dialects import postgresql, sqlite
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.sql.functions import Function
 from sqlmodel import Session
 
 from codemie.clients.postgres import get_session
 from codemie.configs import logger
 from codemie.repository import codeminions_agent_contexts
+from codemie.repository.codeminions_background_ingest import (
+    BG_STATE_AFFECTING_KINDS as _BG_STATE_AFFECTING_KINDS,
+    FENCED_KINDS as _FENCED_KINDS,
+    apply_background_task_events as _apply_background_task_events,
+    filter_background_rows as _filter_background_rows,
+    insert_rows_with_delivery_fallback as _insert_rows_with_delivery_fallback,
+    is_background_delivery_conflict as _is_background_delivery_conflict,
+)
 from codemie.repository.codeminions_quota_repository import saved_session_ids
 from codemie.repository.codeminions_turn_boundaries import (
+    TURN_BOUNDARY_KINDS,
     TURN_END,
     Boundary,
     Opener,
@@ -55,11 +65,17 @@ from codemie.rest_api.models.codeminions import (
     SESSION_EVENT_TURN_KINDS_SQL,
     CodeMinionsChannelPosition,
     CodeMinionsEventCounter,
+    CodeMinionsSession,
     CodeMinionsSessionEvent,
     EventOrigin,
     utcnow,
 )
 from codemie.service.codeminions.channel.outbox import BUSY_CODE, REFUSED_KIND
+from codemie.service.codeminions.event_kinds import (
+    BACKGROUND_TASK_ENDED,
+    BACKGROUND_TASK_EVENT,
+    BACKGROUND_TASK_STARTED,
+)
 from codemie.service.codeminions.sessions.user_kinds import (
     LLM_REFUSED,
     REFUSAL_WINDOW_CLOSERS,
@@ -73,11 +89,12 @@ from codemie.service.feed_wake import mark, session_key
 _P = CodeMinionsChannelPosition
 _E = CodeMinionsSessionEvent
 _C = CodeMinionsEventCounter
+_S = CodeMinionsSession
 _EVENT_KEY = ["session_id", "origin", "generation", "seq"]
 _FIRST_GENERATION = 1
 _CHECKPOINT_DONE = "checkpoint.done"
 _TURN_ENDS_KEY = "codeminions_turn_ends"
-_MARKER_PAYLOAD_KEYS = ("reason", "message_id", "input_message_id", "approval_id")
+_MARKER_PAYLOAD_KEYS = ("reason", "message_id", "input_message_id", "approval_id", "delivery_id")
 
 
 def _mark_wake(db: Session, session_id: str) -> None:
@@ -177,7 +194,8 @@ def _warn_unpaired_turn_ends(session_id: str, rows: list[dict[str, Any]], insert
 class EventMarker(NamedTuple):
     """One event's position and the few fields the history read and the turn pairing need, with no payload: the
     payload's string ``reason`` (an ``llm.refused``'s), ``message_id`` (an input's or a refusal's outbox message),
-    ``input_message_id`` (the input a turn end served) and ``approval_id`` (a decided approval's)."""
+    ``input_message_id`` (the input a turn end served), ``approval_id`` (a decided approval's) and ``delivery_id``
+    (a background turn's)."""
 
     session_id: str
     ordinal: int
@@ -187,6 +205,7 @@ class EventMarker(NamedTuple):
     message_id: str | None = None
     input_message_id: str | None = None
     approval_id: str | None = None
+    delivery_id: str | None = None
 
 
 class CodeMinionsEventRepository:
@@ -561,7 +580,13 @@ class CodeMinionsEventRepository:
         guarded write, so a crash never leaves the new generation committed without it. ``False`` means another writer
         moved the generation first (or created the first row); nothing is changed then and ``then`` does not run.
         """
-        values = {"stream": stream, "stored_seq": start_seq, "acked_seq": start_seq, "updated_at": utcnow()}
+        values = {
+            "stream": stream,
+            "stored_seq": start_seq,
+            "acked_seq": start_seq,
+            "background_overflow_at": None,
+            "updated_at": utcnow(),
+        }
         with get_session(self._engine) as db:
             if expected_generation == 0:
                 statement = (
@@ -584,48 +609,235 @@ class CodeMinionsEventRepository:
             db.commit()
         return True
 
+    @staticmethod
+    def _lock_session_fence_state(db: Session, session_id: str, need_lock: bool) -> tuple[str | None, bool]:
+        """Acquire the session row lock FIRST (global lock order: ``sessions -> channel_positions ->
+        background_tasks -> event_counters``) whenever a batch fences events, updates background state, or
+        rotates turn IDs."""
+        if not need_lock:
+            return None, False
+        stmt = select(_S.state, _S.revoked).where(_S.id == session_id)
+        if _is_postgres(db):
+            stmt = stmt.with_for_update()
+        session_row = db.exec(stmt).first()
+        if session_row is None:
+            return None, False
+        return session_row[0], bool(session_row[1])
+
+    @staticmethod
+    def _insert_event_rows(db: Session, rows: list[dict[str, Any]]) -> list[Any]:
+        table = _E.__table__
+        insert_stmt = (
+            _insert(db, table)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=_EVENT_KEY)
+            .returning(table.c.ordinal, table.c.kind, table.c.turn_id)
+        )
+        try:
+            with db.begin_nested():
+                return list(db.exec(insert_stmt).all())
+        except IntegrityError as exc:
+            if not _is_background_delivery_conflict(db, exc):
+                raise
+            return _insert_rows_with_delivery_fallback(db, table, rows)
+
+    def _store_event_batch(
+        self,
+        db: Session,
+        session_id: str,
+        generation: int,
+        events: list[dict[str, Any]],
+        retired: tuple[int, int] | None,
+        *,
+        session_state: str | None,
+        session_revoked: bool,
+    ) -> None:
+        has_fenced = any(e["kind"] in _FENCED_KINDS for e in events)
+        first, _ = _allocate(db, session_id, len(events), gateway_seq=False)
+        stored_at = utcnow()
+        rows = [
+            _event_row(session_id, EventOrigin.HOST, generation, first + i, e, stored_at) for i, e in enumerate(events)
+        ]
+        if has_fenced:
+            rows = _filter_background_rows(db, session_id, generation, rows, session_state, session_revoked)
+        inserted = self._insert_event_rows(db, rows)
+        if any(row.kind in _BG_STATE_AFFECTING_KINDS for row in inserted):
+            inserted_ordinals = {row.ordinal for row in inserted}
+            _apply_background_task_events(
+                db,
+                session_id,
+                generation,
+                rows,
+                inserted_ordinals,
+                retired,
+                state=session_state,
+                revoked=session_revoked,
+            )
+        _warn_unpaired_turn_ends(session_id, rows, inserted)
+        _mark_turn_ends(db, session_id, rotate_turns(db, session_id, first, inserted))
+        _mark_wake(db, session_id)
+
     def store_events(self, session_id: str, generation: int, events: list[dict[str, Any]]) -> StoreResult:
         """Store ``events`` (E3 event dicts) of ``generation``; ``STALE`` when it is no longer current.
 
-        The generation guard (which also raises ``stored_seq`` to the batch's highest seq) runs first, then the
-        batch's ordinals are taken from the session's counter; the ``host`` rows go in the same transaction. An empty
-        batch runs only the guard. A batch whose lowest seq is above ``stored_seq + 1`` would leave a hole below it and
-        stores nothing: ``GAP``. Each inserted turn boundary takes the session's turn id, which then rotates
-        (``rotate_turns``); a re-sent boundary is not inserted and rotates nothing.
+        When the batch carries fenced events, background-state events, or turn boundaries, the session row is locked
+        FIRST (enforcing the global lock order ``sessions -> channel_positions -> background_tasks ->
+        event_counters``). The generation guard (which also raises ``stored_seq`` to the batch's highest seq) runs
+        next, then the batch's ordinals are taken from the session's counter; the ``host`` rows go in the same
+        transaction. An empty batch runs only the guard. A batch whose lowest seq is above ``stored_seq + 1`` would
+        leave a hole below it and stores nothing: ``GAP``. Each inserted turn boundary takes the session's turn id,
+        which then rotates (``rotate_turns``); a re-sent boundary is not inserted and rotates nothing.
         """
+        need_session_lock = bool(events) and any(
+            e["kind"] in _FENCED_KINDS or e["kind"] in _BG_STATE_AFFECTING_KINDS or e["kind"] in TURN_BOUNDARY_KINDS
+            for e in events
+        )
         with get_session(self._engine) as db:
+            session_state, session_revoked = self._lock_session_fence_state(db, session_id, need_session_lock)
             values: dict[str, Any] = {"updated_at": utcnow()}
             conditions = [_P.session_id == session_id, _P.generation == generation]
             if events:
                 seqs = [e["seq"] for e in events]
                 values["stored_seq"] = _greatest(db, _P.stored_seq, max(seqs))
                 conditions.append(_P.stored_seq >= min(seqs) - 1)
-            guard = update(_P).where(*conditions).values(**values).execution_options(synchronize_session=False)
-            if db.exec(guard).rowcount != 1:
+            guard = (
+                update(_P)
+                .where(*conditions)
+                .values(**values)
+                .returning(_P.retired_generation, _P.retired_seq)
+                .execution_options(synchronize_session=False)
+            )
+            guard_row = db.exec(guard).first()
+            if guard_row is None:
                 db.rollback()
                 position = db.get(_P, session_id)
                 return (
                     StoreResult.GAP if position is not None and position.generation == generation else StoreResult.STALE
                 )
+            retired_generation, retired_seq = guard_row
+            retired = None if retired_generation is None else (retired_generation, retired_seq)
             if events:
-                first, _ = _allocate(db, session_id, len(events), gateway_seq=False)
-                stored_at = utcnow()
-                rows = [
-                    _event_row(session_id, EventOrigin.HOST, generation, first + i, e, stored_at)
-                    for i, e in enumerate(events)
-                ]
-                table = _E.__table__
-                inserted = db.exec(
-                    _insert(db, table)
-                    .values(rows)
-                    .on_conflict_do_nothing(index_elements=_EVENT_KEY)
-                    .returning(table.c.ordinal, table.c.kind, table.c.turn_id)
-                ).all()
-                _warn_unpaired_turn_ends(session_id, rows, inserted)
-                _mark_turn_ends(db, session_id, rotate_turns(db, session_id, first, inserted))
-                _mark_wake(db, session_id)
+                self._store_event_batch(
+                    db,
+                    session_id,
+                    generation,
+                    events,
+                    retired,
+                    session_state=session_state,
+                    session_revoked=session_revoked,
+                )
             db.commit()
         return StoreResult.STORED
+
+    def background_task_started_ordinals(
+        self, session_id: str, task_ids: Collection[str], *, generation: int | None = None
+    ) -> dict[str, int]:
+        """The lowest ordinal of the session's ``background.task.started`` event per id in ``task_ids`` that has one,
+        optionally scoped to ``generation``."""
+        if not task_ids:
+            return {}
+        task_id = _E.payload["task_id"].astext
+        conditions = [
+            _E.session_id == session_id,
+            _E.kind == BACKGROUND_TASK_STARTED,
+            task_id.in_(list(task_ids)),
+        ]
+        if generation is not None:
+            conditions.append(_E.generation == generation)
+        statement = select(task_id, func.min(_E.ordinal)).where(*conditions).group_by(task_id)
+        with get_session(self._engine) as db:
+            return dict(db.exec(statement).all())
+
+    def background_task_started_ordinals_by_gen(
+        self, session_id: str, task_ids: Collection[str]
+    ) -> dict[tuple[int, str], int]:
+        """The lowest ordinal of ``background.task.started`` per ``(generation, task_id)``."""
+        if not task_ids:
+            return {}
+        task_id = _E.payload["task_id"].astext
+        statement = (
+            select(_E.generation, task_id, func.min(_E.ordinal))
+            .where(
+                _E.session_id == session_id,
+                _E.kind == BACKGROUND_TASK_STARTED,
+                task_id.in_(list(task_ids)),
+            )
+            .group_by(_E.generation, task_id)
+        )
+        with get_session(self._engine) as db:
+            return {(gen, tid): ordinal for gen, tid, ordinal in db.exec(statement).all()}
+
+    def background_task_ended_after(
+        self,
+        session_id: str,
+        after_ordinal: int,
+        task_ids: Collection[str] | None = None,
+        *,
+        max_ordinal: int | None = None,
+        generation: int | None = None,
+    ) -> list[CodeMinionsSessionEvent]:
+        """The session's ``background.task.ended`` events with ordinal > ``after_ordinal`` (and <= ``max_ordinal`` when
+        set) in ordinal order, optionally filtered to ``task_ids`` and ``generation``."""
+        if task_ids is not None and not task_ids:
+            return []
+        conditions = [
+            _E.session_id == session_id,
+            _E.kind == BACKGROUND_TASK_ENDED,
+            _E.ordinal > after_ordinal,
+        ]
+        if max_ordinal is not None:
+            conditions.append(_E.ordinal <= max_ordinal)
+        if generation is not None:
+            conditions.append(_E.generation == generation)
+        if task_ids is not None:
+            conditions.append(_E.payload["task_id"].astext.in_(list(task_ids)))
+        statement = select(_E).where(*conditions).order_by(_E.ordinal)
+        with get_session(self._engine) as db:
+            return list(db.exec(statement).scalars().all())
+
+    def background_task_events_after(
+        self,
+        session_id: str,
+        after_ordinal: int,
+        task_ids: Collection[str] | None = None,
+        *,
+        max_ordinal: int | None = None,
+        before_ordinal: int | None = None,
+        per_task_limit: int = 50,
+    ) -> list[CodeMinionsSessionEvent]:
+        """Up to the newest ``per_task_limit`` ``background.task.event`` rows per ``(generation, task_id)`` with
+        ordinal > ``after_ordinal`` (and <= ``max_ordinal`` / < ``before_ordinal`` when set), returned in
+        chronological ordinal order."""
+        if task_ids is not None and not task_ids:
+            return []
+        conditions = [
+            _E.session_id == session_id,
+            _E.kind == BACKGROUND_TASK_EVENT,
+            _E.ordinal > after_ordinal,
+        ]
+        if max_ordinal is not None:
+            conditions.append(_E.ordinal <= max_ordinal)
+        if before_ordinal is not None:
+            conditions.append(_E.ordinal < before_ordinal)
+        if task_ids is not None:
+            conditions.append(_E.payload["task_id"].astext.in_(list(task_ids)))
+        rn = (
+            func.row_number()
+            .over(
+                partition_by=(_E.generation, _E.payload["task_id"].astext),
+                order_by=_E.ordinal.desc(),
+            )
+            .label("rn")
+        )
+        ranked = select(_E.ordinal.label("ord"), rn).where(*conditions).subquery()
+        statement = (
+            select(_E)
+            .join(ranked, and_(_E.session_id == session_id, _E.ordinal == ranked.c.ord))
+            .where(ranked.c.rn <= per_task_limit)
+            .order_by(_E.ordinal.asc())
+        )
+        with get_session(self._engine) as db:
+            return list(db.exec(statement).scalars().all())
 
     def mark_acked(self, session_id: str, generation: int, seq: int) -> StoreResult:
         """Move ``acked_seq`` forward to ``seq``, never past ``stored_seq``; ``STALE`` for a non-current generation."""

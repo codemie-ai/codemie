@@ -31,10 +31,10 @@ stop function, review AR-1). A send while a live assistant turn runs in the conv
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, status
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 from starlette.responses import StreamingResponse
 
@@ -133,17 +133,29 @@ async def send_conversation_message(  # noqa: PLR0913 - explicit collaborators a
 STOPPED_MSG = "Conversation stopped"
 
 
+class StopConversationRequest(BaseModel):
+    """Optional body for ``POST /v1/conversations/{conversation_id}/stop``: ``scope="turn"`` cancels only the
+    active foreground reply (keeping a CodeMinion sandbox and its background tasks alive), while ``scope="session"``
+    (default) stops the entire session."""
+
+    scope: Literal["session", "turn"] = "session"
+
+
 @router.post("/conversations/{conversation_id}/stop", response_model=BaseResponse)
 async def stop_conversation(
     raw_request: Request,
     conversation_id: str,
+    body: StopConversationRequest | None = None,
     user: User = Depends(authenticate),  # noqa: B008 - FastAPI dependency injection
 ) -> BaseResponse:
-    """Stop whoever is answering in the conversation; nothing running is no error. The same stop as ``/abort``
-    (``stop_conversation_work``): every sender is asked, then the rest is aborted (other generations, workflow
-    executions, the in-progress entry marked interrupted); the first sender refusal is raised after all of it."""
+    """Stop whoever is answering in the conversation; nothing running is no error. With ``scope="session"``
+    (default, the same stop as ``/abort``) every sender stops what it runs there; with ``scope="turn"`` each sender
+    that supports ``interrupt`` cancels only the active foreground turn. Then the rest is aborted (other generations,
+    workflow executions, the in-progress entry marked interrupted); the first sender refusal is raised after all of
+    it."""
     await _writable_conversation(conversation_id, user)
-    await stop_conversation_work(conversation_id, user, raw_request)
+    scope: Literal["session", "turn"] = body.scope if body is not None else "session"
+    await stop_conversation_work(conversation_id, user, raw_request, scope=scope)
     return BaseResponse(message=STOPPED_MSG)
 
 

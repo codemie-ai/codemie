@@ -60,9 +60,9 @@ from sqlmodel import Session
 from codemie.clients.postgres import get_session
 from codemie.configs.logger import logger
 from codemie.core.constants import ChatRole
-from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, TURN_END
+from codemie.repository.codeminions_turn_boundaries import ENTRY_OPENING_KINDS, TURN_END, expected_roles
 from codemie.rest_api.models.codeminions import CodeMinionsSession, CodeMinionsSessionEvent
-from codemie.service.codeminions.event_kinds import AGENT_UPDATE, APPROVAL_REQUESTED
+from codemie.service.codeminions.event_kinds import AGENT_UPDATE, APPROVAL_REQUESTED, BACKGROUND_TURN_STARTED
 from codemie.service.codeminions.sessions.session_model import is_after_clear
 from codemie.service.codeminions.sessions.user_kinds import AGENT_QUESTION, USER_ANSWER, USER_MESSAGE
 from codemie.service.codeminions_chat.codeminion_turn_materializer import (
@@ -80,6 +80,7 @@ if TYPE_CHECKING:
 OPENING_KINDS: tuple[str, ...] = (
     USER_MESSAGE,
     USER_ANSWER,
+    BACKGROUND_TURN_STARTED,
     AGENT_UPDATE,
     AGENT_QUESTION,
     APPROVAL_REQUESTED,
@@ -126,7 +127,7 @@ class HistoryPairWriter:
 
     def write(self, session_id: str, *, force: bool = False) -> PairOutcome:
         """Append the pairs the session's chat misses; ``force`` ignores what this writer already wrote."""
-        inputs = self.present_inputs(session_id)
+        inputs, kinds = self._present_inputs_with_kinds(session_id)
         if not inputs:
             return PairOutcome.NO_TURN
         if not force and self._seen.get(session_id, 0) >= len(inputs):
@@ -137,7 +138,7 @@ class HistoryPairWriter:
         with self._lock.acquire(session.conversation_id) as held:
             if not held:
                 return PairOutcome.HELD_ELSEWHERE
-            outcome = self._append(session, inputs)
+            outcome = self._append(session, inputs, kinds)
         if outcome in (PairOutcome.WRITTEN, PairOutcome.ALREADY_WRITTEN, PairOutcome.FINISHED, PairOutcome.NOT_OWNER):
             self._remember(session_id, len(inputs))
         return outcome
@@ -145,19 +146,26 @@ class HistoryPairWriter:
     def present_inputs(self, session_id: str) -> list[int]:
         """The ordinals of the session's inputs that have an entry: its input events, or the virtual input 0 once a
         session with none has an opening event; empty when nothing has started."""
-        inputs = entry_keys(self._events.markers([session_id], ENTRY_OPENING_KINDS))
+        return self._present_inputs_with_kinds(session_id)[0]
+
+    def _present_inputs_with_kinds(self, session_id: str) -> tuple[list[int], dict[int, str]]:
+        markers = self._events.markers([session_id], ENTRY_OPENING_KINDS)
+        inputs = entry_keys(markers)
+        kinds = {marker.ordinal: marker.kind for marker in markers if marker.kind in ENTRY_OPENING_KINDS}
         if inputs[0] != 0:
-            return inputs
+            return inputs, kinds
         with get_session(self._engine) as db:
             started = _opening_event(db, session_id, 0) is not None
-        return inputs if started else inputs[1:]
+        return (inputs if started else inputs[1:]), kinds
 
     def _remember(self, session_id: str, present: int) -> None:
         if len(self._seen) >= _MEMO_MAX:
             self._seen.clear()
         self._seen[session_id] = present
 
-    def _append(self, session: CodeMinionsSession, inputs: Sequence[int]) -> PairOutcome:
+    def _append(
+        self, session: CodeMinionsSession, inputs: Sequence[int], kinds: Mapping[int, str] | None = None
+    ) -> PairOutcome:
         from codemie.rest_api.models.conversation import Conversation  # noqa: PLC0415 - keeps the chat models lazy
 
         with Session(Conversation.get_engine()) as db:
@@ -175,7 +183,11 @@ class HistoryPairWriter:
             history = list(conversation.history or [])
             held = held_refs(history)
             gone = tombstoned_refs(conversation.history_tombstones)
-            missing = [ordinal for ordinal in inputs if _is_missing(session, ordinal, held, gone)]
+            missing = [
+                ordinal
+                for ordinal in inputs
+                if _is_missing(session, ordinal, held, gone, expected_roles(kinds.get(ordinal) if kinds else None))
+            ]
             if not missing:
                 return PairOutcome.ALREADY_WRITTEN
             added = _pairs(db, session, missing, held, Conversation.next_history_index(history))
@@ -189,11 +201,16 @@ class HistoryPairWriter:
 
 
 def _is_missing(
-    session: CodeMinionsSession, ordinal: int, held: Mapping[tuple[str, ChatRole], int | None], gone: Collection[str]
+    session: CodeMinionsSession,
+    ordinal: int,
+    held: Mapping[tuple[str, ChatRole], int | None],
+    gone: Collection[str],
+    roles: Sequence[ChatRole] = _ROLES,
 ) -> bool:
-    """Whether the input at ``ordinal`` still needs its pair: after the last Clear, not tombstoned, a role not held."""
+    """Whether the input at ``ordinal`` still needs its expected roles: after the last Clear, not tombstoned, a role
+    not held."""
     ref = input_ref(session.id, ordinal)  # an input before the last Clear is not written back
-    return is_after_clear(session, ordinal) and ref not in gone and any((ref, role) not in held for role in _ROLES)
+    return is_after_clear(session, ordinal) and ref not in gone and any((ref, role) not in held for role in roles)
 
 
 def _conversation_row(session: CodeMinionsSession) -> Conversation | None:
@@ -205,14 +222,18 @@ def _conversation_row(session: CodeMinionsSession) -> Conversation | None:
         return db.exec(statement).scalars().first()
 
 
-def awaits_ref(session: CodeMinionsSession, ordinal: int) -> bool:
+def awaits_ref(session: CodeMinionsSession, ordinal: int, kind: str | None = None) -> bool:
     """Whether the pair writer will still write the input at ``ordinal`` into the session's chat: the chat takes the
-    session's entries (``chat_refusal``) and the input's pair is missing (the rule of ``_append``)."""
+    session's entries (``chat_refusal``) and the input's expected roles are missing (the rule of ``_append``)."""
     conversation = _conversation_row(session)
     if chat_refusal(conversation, session) is not None:
         return False
     return _is_missing(
-        session, ordinal, held_refs(conversation.history or []), tombstoned_refs(conversation.history_tombstones)
+        session,
+        ordinal,
+        held_refs(conversation.history or []),
+        tombstoned_refs(conversation.history_tombstones),
+        expected_roles(kind),
     )
 
 
@@ -266,20 +287,21 @@ def _pairs(
     held: Mapping[tuple[str, ChatRole], int | None],
     index: int,
 ) -> list[GeneratedMessage]:
-    """The missing roles of each input's pair, in input order, each new pair at the next position, dated by its
+    """The missing roles of each input's entry, in input order, each new entry at the next position, dated by its
     input event (the virtual input: by the session's first opening event)."""
     rows = {row.ordinal: row for row in _input_events(db, session.id, ordinals)}
     entries: list[GeneratedMessage] = []
     for ordinal in ordinals:
         ref = input_ref(session.id, ordinal)
         row = rows.get(ordinal) or (_opening_event(db, session.id, 0) if ordinal == 0 else None)
+        roles = expected_roles(row.kind if ordinal > 0 and row is not None else None)
         date, text = _pair_date_and_text(session, row)
         names = _attachment_names(row)
-        held_index = next((held[(ref, role)] for role in _ROLES if (ref, role) in held), None)
+        held_index = next((held[(ref, role)] for role in roles if (ref, role) in held), None)
         position = held_index if held_index is not None else index
         if held_index is None:
             index += 1
-        entries.extend(_missing_roles(ref, held, _PairEntry(text, position, date, names)))
+        entries.extend(_missing_roles(ref, held, _PairEntry(text, position, date, names), roles))
     return entries
 
 
@@ -310,9 +332,12 @@ class _PairEntry:
 
 
 def _missing_roles(
-    ref: str, held: Mapping[tuple[str, ChatRole], int | None], entry: _PairEntry
+    ref: str,
+    held: Mapping[tuple[str, ChatRole], int | None],
+    entry: _PairEntry,
+    roles: Sequence[ChatRole] = _ROLES,
 ) -> list[GeneratedMessage]:
-    """The roles of ``ref``'s pair that ``held`` lacks, at the entry's position; the user's entry shows its files."""
+    """The roles of ``ref``'s entry that ``held`` lacks, at the entry's position; the user's entry shows its files."""
     from codemie.rest_api.models.conversation import GeneratedMessage, HistoryRef  # noqa: PLC0415
 
     history_ref = HistoryRef(kind=CODEMINION_REF_KIND, ref=ref)
@@ -325,7 +350,7 @@ def _missing_roles(
             date=entry.date,
             history_ref=history_ref,
         )
-        for role in _ROLES
+        for role in roles
         if (ref, role) not in held
     ]
 
