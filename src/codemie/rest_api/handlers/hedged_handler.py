@@ -19,6 +19,7 @@ import json
 import queue
 import threading
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from time import time
@@ -32,6 +33,7 @@ from codemie.chains.base import StreamedGenerationResult, Thought, ThoughtAuthor
 from codemie.configs import logger
 from codemie.core.dependecies import set_disable_prompt_cache
 from codemie.core.errors import ErrorDetailLevel
+from codemie.core.exceptions import CohortAccessUnavailableException
 from codemie.core.models import AssistantChatRequest, BaseModelResponse
 from codemie.core.thread_context import ContextThread
 from codemie.core.otel_tracing import attach_otel_context, detach_otel_context, get_otel_context_for_thread
@@ -487,9 +489,11 @@ class HedgedAssistantHandler(StandardAssistantHandler):
         )
         logging_ctx = copy_logging_context()
         # Both workers restore this snapshot and so share the request's model-access scope. Read the cohort here,
-        # before they start, so the two of them racing to resolve a model cannot each read it.
+        # before they start, so the two of them racing to resolve a model cannot each read it. A failed read is
+        # raised where the cohort decides; a project list or an override does not need it.
         if current_user_id() is not None:
-            cohort_list("hedged_chat")
+            with suppress(CohortAccessUnavailableException):
+                cohort_list("hedged_chat")
         set_disable_prompt_cache(request.disable_cache or False)
 
         def _fast_path_with_winner():

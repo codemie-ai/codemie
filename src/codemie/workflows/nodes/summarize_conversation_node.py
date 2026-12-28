@@ -166,7 +166,9 @@ class SummarizeConversationNode(BaseNode[AgentMessages]):
         )
 
         llm = get_llm_by_credentials(
-            request_id=self.request_id, llm_model=actual_model or llm_service.default_llm_model
+            request_id=self.request_id,
+            llm_model=actual_model or llm_service.default_llm_model,
+            model_check=self.model_check,
         )
         response = llm.invoke(messages + [HumanMessage(content=result_summarizer_prompt)])
         return response.content
@@ -295,7 +297,9 @@ class SummarizeConversationCommandNode(BaseNode[AgentMessages]):
 
         batch_summaries = []
         llm = get_llm_by_credentials(
-            request_id=self.request_id, llm_model=resolved_model or llm_service.default_llm_model
+            request_id=self.request_id,
+            llm_model=resolved_model or llm_service.default_llm_model,
+            model_check=self.model_check,
         )
         for batch in message_batches:
             response = llm.invoke(batch + [HumanMessage(content=result_summarizer_prompt)])
@@ -326,7 +330,9 @@ class SummarizeConversationCommandNode(BaseNode[AgentMessages]):
             f"added_prompt=result_summarizer_prompt"
         )
         llm = get_llm_by_credentials(
-            request_id=self.request_id, llm_model=resolved_model or llm_service.default_llm_model
+            request_id=self.request_id,
+            llm_model=resolved_model or llm_service.default_llm_model,
+            model_check=self.model_check,
         )
         response = llm.invoke(messages + [HumanMessage(content=result_summarizer_prompt)])
         result = str(response.content)

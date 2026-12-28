@@ -26,7 +26,7 @@ from codemie.enterprise.litellm import proxy_router, register_proxy_endpoints  #
 from codemie.repository.application_repository import application_repository
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
-from codemie.service.llm.model_access_pickers import cohort_default_models
+from codemie.service.llm.model_access_pickers import picker_access
 from codemie.service.llm.model_availability_service import USER_MODEL_OVERRIDE_FEATURE
 from codemie.service.llm_service.llm_service import llm_service
 
@@ -54,14 +54,15 @@ def _get_accessible_chat_choices(
         )
     )
 
-    # Default chain, as execution picks: the user override's default, then the project's default, then the
-    # platform default, then the defaults of the user's cohorts. A model the list leaves out is skipped.
+    # The default is marked as execution picks it; a model the list leaves out is skipped.
+    access = picker_access(user, project, "picker_default") if apply_cohort_limit else None
+    if access is not None:
+        return _apply_project_default(models, *access.default_order())
     user_override = llm_service.get_user_model_override(user, project)
     override_default = user_override.default_model if user_override else None
     project_default = project.default_model if project else None
-    cohort_defaults = cohort_default_models(user) if apply_cohort_limit else ()
-    if override_default or project_default or cohort_defaults:
-        return _apply_project_default(models, override_default, project_default, cohort_defaults=cohort_defaults)
+    if override_default or project_default:
+        return _apply_project_default(models, override_default, project_default)
     return models
 
 
@@ -72,18 +73,11 @@ def _first_named(selectable: list[ChatChoice], names: tuple[str | None, ...]) ->
     )
 
 
-def _apply_project_default(
-    models: list[ChatChoice], *default_names: str | None, cohort_defaults: tuple[str, ...] = ()
-) -> list[ChatChoice]:
+def _apply_project_default(models: list[ChatChoice], *default_names: str | None) -> list[ChatChoice]:
     """Give models and routers one consistent effective default: the first selectable of default_names,
-    else the platform default, else the first selectable cohort default, else the first selectable."""
+    else the platform default, else the first selectable."""
     selectable = [m for m in models if m.enabled and m.status in (None, ModelStatus.ENABLED)]
-    selected = (
-        _first_named(selectable, default_names)
-        or _platform_default(selectable)
-        or _first_named(selectable, cohort_defaults)
-        or next(iter(selectable), None)
-    )
+    selected = _first_named(selectable, default_names) or _platform_default(selectable) or next(iter(selectable), None)
     return [
         m.model_copy(
             update=llm_service._global_default_fields(

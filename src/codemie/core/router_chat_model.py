@@ -50,6 +50,7 @@ from langchain_core.tools import BaseTool
 from codemie.configs.logger import logger
 from codemie.core.router import Router, RoutingDecision
 from codemie.core.routing_info import stamp_routing_info
+from codemie.service.llm.model_check import ModelCheck
 
 # Key under which (router, decision) is stashed in a call's RunnableConfig.metadata — read by
 # TokensCalculationCallback.on_chat_model_start. Not serialized: this is all in-process Python,
@@ -292,7 +293,14 @@ class RouterChatModel(BaseChatModel):
         )
 
 
-def build_chat_model_for(router: Router, *, model_name: str, request_id: str, llm_params: LLMParams) -> BaseChatModel:
+def build_chat_model_for(
+    router: Router,
+    *,
+    model_name: str,
+    request_id: str,
+    llm_params: LLMParams,
+    model_check: ModelCheck | None = None,
+) -> BaseChatModel:
     """Build the LangChain chat model for *router* — the inverted `Router.build_chat_model()`:
     this function consumes a Router via candidate_models() instead of the router constructing
     its own wrapper, so Router itself never needs to import LangChain.
@@ -310,6 +318,8 @@ def build_chat_model_for(router: Router, *, model_name: str, request_id: str, ll
     default_model is the first candidate: for Switchyard that's the higher-quality/fail-open
     deployment by convention (see SwitchyardRouter.candidate_models()'s ordering); for LiteLLM
     it's simply its own sole candidate.
+
+    model_check goes to every build, so a tier is checked as part of its router.
     """
     from codemie.core.dependecies import build_with_payer, get_llm_by_credentials, restore_built_payer
     from codemie.core.exceptions import ServiceAccountBudgetCheckUnavailable, ServiceAccountPersonalChargeRejected
@@ -322,6 +332,7 @@ def build_chat_model_for(router: Router, *, model_name: str, request_id: str, ll
             temperature=llm_params.temperature,
             top_p=llm_params.top_p,
             effort=llm_params.effort,
+            model_check=model_check,
         )
 
     # Each candidate is built in its own copy of the LLM context and keeps the payer its build recorded; until a
@@ -341,6 +352,7 @@ def build_chat_model_for(router: Router, *, model_name: str, request_id: str, ll
                     temperature=llm_params.temperature,
                     top_p=llm_params.top_p,
                     effort=llm_params.effort,
+                    model_check=model_check,
                 )
             )
         except ServiceAccountPersonalChargeRejected as exc:

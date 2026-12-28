@@ -16,9 +16,12 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from sqlalchemy import Row, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from codemie.rest_api.models.cohort import CohortMember
 from codemie.rest_api.models.user_management import UserDB, UserEnrichment, eligible_internal_user
 
 
@@ -62,6 +65,39 @@ def _eligible_filter_conditions(filters: dict[str, list[str]] | None) -> list:
     return [eligible_internal_user(UserDB), *_filter_conditions(filters)]
 
 
+def _text_conditions(text: str | None, email_column) -> list:
+    if not text:
+        return []
+    return [
+        or_(
+            _contains(email_column, text),
+            _contains(UserDB.id, text),
+            _contains(UserDB.username, text),
+            _contains(UserDB.name, text),
+            _contains(UserEnrichment.first_name, text),
+            _contains(UserEnrichment.last_name, text),
+        )
+    ]
+
+
+def _profile_columns() -> list:
+    return [
+        UserDB.name,
+        UserEnrichment.first_name,
+        UserEnrichment.last_name,
+        *(getattr(UserEnrichment, attribute) for attribute in COHORT_ATTRIBUTES),
+    ]
+
+
+@dataclass
+class CohortUserSearch:
+    """One page of the users offered for a cohort; member_total counts the members among all matching users."""
+
+    rows: list[Row]
+    total: int
+    member_total: int
+
+
 class UserEnrichmentRepository:
     """Read-only repository for user enrichment records."""
 
@@ -93,28 +129,15 @@ class UserEnrichmentRepository:
         user id, username, display name and the Enrichment first and last name.
         `page` is zero-based. Returns (rows ordered by email, total matching rows).
         """
-        conditions = [eligible_internal_user(UserDB), *_filter_conditions(filters)]
-        if text:
-            conditions.append(
-                or_(
-                    _contains(UserDB.email, text),
-                    _contains(UserDB.id, text),
-                    _contains(UserDB.username, text),
-                    _contains(UserDB.name, text),
-                    _contains(UserEnrichment.first_name, text),
-                    _contains(UserEnrichment.last_name, text),
-                )
-            )
+        conditions = [
+            eligible_internal_user(UserDB),
+            *_filter_conditions(filters),
+            *_text_conditions(text, UserDB.email),
+        ]
         users = UserDB.__table__.outerjoin(UserEnrichment, UserEnrichment.email == UserDB.email)
         total = (await session.execute(select(func.count()).select_from(users).where(*conditions))).scalar_one()
         statement = (
-            select(
-                UserDB.email,
-                UserDB.name,
-                UserEnrichment.first_name,
-                UserEnrichment.last_name,
-                *(getattr(UserEnrichment, attribute) for attribute in COHORT_ATTRIBUTES),
-            )
+            select(UserDB.email, *_profile_columns())
             .select_from(users)
             .where(*conditions)
             .order_by(UserDB.email)
@@ -123,6 +146,43 @@ class UserEnrichmentRepository:
         )
         rows = (await session.execute(statement)).all()
         return list(rows), total
+
+    async def search_users_for_cohort(  # noqa: PLR0913  # search_users plus the cohort
+        self,
+        session: AsyncSession,
+        cohort_id: str,
+        text: str | None,
+        filters: dict[str, list[str]] | None,
+        page: int,
+        per_page: int,
+    ) -> CohortUserSearch:
+        """search_users for editing a cohort: rows carry `in_cohort`, and members come first.
+
+        Every stored member is listed, also an inactive or external one and an email without a platform user.
+        """
+        members = select(CohortMember.email).where(CohortMember.cohort_id == cohort_id).subquery()
+        email = func.coalesce(UserDB.email, members.c.email)
+        in_cohort = members.c.email.is_not(None)
+        users = UserDB.__table__.join(members, func.lower(UserDB.email) == members.c.email, full=True).outerjoin(
+            UserEnrichment, UserEnrichment.email == UserDB.email
+        )
+        conditions = [
+            or_(in_cohort, eligible_internal_user(UserDB)),
+            *_filter_conditions(filters),
+            *_text_conditions(text, email),
+        ]
+        totals = select(func.count(), func.count(members.c.email)).select_from(users).where(*conditions)
+        total, member_total = (await session.execute(totals)).one()
+        statement = (
+            select(email.label("email"), in_cohort.label("in_cohort"), *_profile_columns())
+            .select_from(users)
+            .where(*conditions)
+            .order_by(in_cohort.desc(), email)
+            .offset(page * per_page)
+            .limit(per_page)
+        )
+        rows = (await session.execute(statement)).all()
+        return CohortUserSearch(list(rows), total, member_total)
 
     async def distinct_values(self, session: AsyncSession, attribute: str, text: str | None, limit: int) -> list[str]:
         """Sorted distinct non-empty values of an allow-listed attribute, optionally containing `text`."""

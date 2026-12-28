@@ -13356,6 +13356,53 @@
         "title": "DynamicConfigUpdateRequest",
         "type": "object"
       },
+      "EditCohortRequest": {
+        "additionalProperties": false,
+        "description": "Changes to the current members: users matching the filters are added, exceptions are removed and chosen ids\nare added. Without a name the cohort keeps its name.",
+        "properties": {
+          "chosen_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "title": "Chosen Ids",
+            "type": "array"
+          },
+          "exceptions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10000,
+            "title": "Exceptions",
+            "type": "array"
+          },
+          "filters": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Filters",
+            "type": "object"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "title": "EditCohortRequest",
+        "type": "object"
+      },
       "EffortLevel": {
         "description": "Reasoning effort a request asks for, in ascending order.",
         "enum": [
@@ -13418,6 +13465,11 @@
               }
             ],
             "title": "First Name"
+          },
+          "in_cohort": {
+            "default": false,
+            "title": "In Cohort",
+            "type": "boolean"
           },
           "job_title": {
             "anyOf": [
@@ -13482,7 +13534,13 @@
         "type": "object"
       },
       "EnrichmentUserListResponse": {
+        "description": "in_cohort_total counts the matching users who are members of the requested cohort.",
         "properties": {
+          "in_cohort_total": {
+            "default": 0,
+            "title": "In Cohort Total",
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/EnrichmentUserItem"
@@ -48162,6 +48220,65 @@
         "tags": [
           "Cohorts"
         ]
+      },
+      "patch": {
+        "description": "Change a Ready custom cohort's name and members at once; its models stay. Predefined: 400.",
+        "operationId": "edit_cohort_v1_admin_cohorts__cohort_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "cohort_id",
+            "required": true,
+            "schema": {
+              "title": "Cohort Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditCohortRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CohortStatusResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "user-id": []
+          },
+          {
+            "X-Bind-Key": []
+          }
+        ],
+        "summary": "Edit Cohort",
+        "tags": [
+          "Cohorts"
+        ]
       }
     },
     "/v1/admin/cohorts/{cohort_id}/members": {
@@ -48909,6 +49026,7 @@
     },
     "/v1/admin/enrichment-users": {
       "get": {
+        "description": "Users to choose from. With cohort_id, that cohort's members are marked and come first.",
         "operationId": "list_enrichment_users_v1_admin_enrichment_users_get",
         "parameters": [
           {
@@ -48926,6 +49044,22 @@
                 }
               ],
               "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cohort_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cohort Id"
             }
           },
           {

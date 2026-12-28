@@ -442,7 +442,9 @@ class TestGetFileSystemToolkit:
             request_uuid="test-uuid",
         )
 
-        mock_get_llm.assert_called_once_with(llm_model="", request_id="test-uuid", fallback_to_default=True)
+        mock_get_llm.assert_called_once_with(
+            llm_model="", request_id="test-uuid", fallback_to_default=True, model_check=None
+        )
 
 
 class TestImageGenerationModelSelection:

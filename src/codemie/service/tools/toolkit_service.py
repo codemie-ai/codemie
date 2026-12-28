@@ -14,6 +14,7 @@
 
 from collections.abc import Callable
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import Any, List, Optional, Type
 
 from codemie_tools.base.file_object import FileObject
@@ -54,9 +55,9 @@ from codemie.configs.logger import logger
 from codemie.core.constants import CodeIndexType, ToolType
 from codemie.core.dependecies import get_llm_by_credentials
 from codemie.core.exceptions import (
-    CohortAccessUnavailableException,
     ModelAvailabilityException,
     ModelNotWhitelistedException,
+    NoAllowedModelException,
 )
 from codemie.core.models import AssistantChatRequest, CodeFields, IdeChatRequest, ToolConfig
 from codemie.core.thread import MessageQueue
@@ -68,6 +69,7 @@ from codemie.service.llm.model_availability_service import (
     ProjectModelPolicy,
     cohort_model_access,
 )
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.provider.provider_header_context import ProviderHeaderContext
 from codemie.core.utils import build_unique_file_objects_list
 from codemie.rest_api.models.assistant import (
@@ -197,8 +199,11 @@ class ToolkitService:
         cls,
         request_headers: dict[str, str] | None = None,
         conversation_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ):
         """Get mapping of toolkit types to their factory methods.
+
+        model_check: how the agent's model was resolved, for the toolkits built on it; None holds them to the cohort.
 
         Returns:
             Dictionary mapping ToolSet enum values to lambda functions that create toolkit instances
@@ -229,6 +234,7 @@ class ToolkitService:
                     request.tools_config if request else None,
                     cls._get_file_objects_from_request(request),
                     conversation_id=request.conversation_id if request else None,
+                    model_check=model_check,
                 )
             ),
             AGENT_WORKSPACE_TOOLKIT: lambda assistant, user, llm_model, request_uuid, request: (
@@ -570,7 +576,7 @@ class ToolkitService:
 
     @classmethod
     def get_tools(
-        cls,
+        cls,  # NOSONAR(S107)
         assistant: Assistant,
         request: AssistantChatRequest,
         user: User,
@@ -584,6 +590,7 @@ class ToolkitService:
         smart_tool_selection_enabled: Optional[bool] = False,
         request_headers: dict[str, str] | None = None,
         owner_user_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseTool]:
         """Collect the tools for an assistant. See collect_agent_tools for the arguments."""
         return cls.collect_agent_tools(
@@ -600,6 +607,7 @@ class ToolkitService:
             smart_tool_selection_enabled=smart_tool_selection_enabled,
             request_headers=request_headers,
             owner_user_id=owner_user_id,
+            model_check=model_check,
         ).tools
 
     @classmethod
@@ -619,6 +627,7 @@ class ToolkitService:
         request_headers: dict[str, str] | None = None,
         owner_user_id: str | None = None,
         shared_file_text: SharedFileText | None = None,
+        model_check: ModelCheck | None = None,
     ) -> AgentToolsResult:
         """Main method to collect all tools for an assistant, with the MCP instructions for the prompt.
 
@@ -645,12 +654,14 @@ class ToolkitService:
             mcp_server_args_preprocessor: Optional function to preprocess MCP server arguments
             smart_tool_selection_enabled: Whether to enable smart tool lookup (defaults to TOOL_SELECTION_ENABLED)
             shared_file_text: Request-scoped holder, so subagent children convert one file once; None converts per call
+            model_check: How llm_model was resolved; None means in the assistant's own project
 
         Returns:
             AgentToolsResult: The assistant's tools, and the instructions of the MCP servers whose tools are kept
         """
         if not file_objects:
             file_objects = []
+        model_check = cls._agent_model_check(assistant, llm_model, model_check)
 
         tools = []
         # Don't pass optional `skill_contributions` positionally so unit tests that assert
@@ -698,10 +709,17 @@ class ToolkitService:
                 request_uuid=request_uuid,
                 conversation_id=request.conversation_id if request else None,
                 author_tool_keys=author_tool_keys,
+                model_check=model_check,
             )
         )
         cls._bind_sharepoint_file_operations(
-            tools, user, request.conversation_id if request else None, llm_model, request_uuid, assistant.project
+            tools,
+            user,
+            request.conversation_id if request else None,
+            llm_model,
+            request_uuid,
+            assistant.project,
+            model_check,
         )
         cls._bind_jira_attachment_operations(tools, user, request.conversation_id if request else None)
         tools = cls._append_stored_file_tool_if_needed(tools, user.id, request.conversation_id if request else None)
@@ -719,6 +737,7 @@ class ToolkitService:
                 exclude_extra_context_tools,
                 request_headers=request_headers,
                 smart_tool_selection_enabled=smart_tool_selection_enabled,
+                model_check=model_check,
             )
         )
         logger.debug(f"Initialized context tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
@@ -746,7 +765,12 @@ class ToolkitService:
         if file_objects or file_analysis_configured:
             tools.extend(
                 cls.add_file_tools(
-                    assistant, file_objects, request_uuid, llm_model=llm_model, shared_file_text=shared_file_text
+                    assistant,
+                    file_objects,
+                    request_uuid,
+                    llm_model=llm_model,
+                    shared_file_text=shared_file_text,
+                    model_check=model_check,
                 )
             )
             logger.debug(f"Initialized file tools for assistant `{assistant.name}`. Total tools: {len(tools)}")
@@ -762,6 +786,7 @@ class ToolkitService:
             request_headers=request_headers,
             augmented_toolkits=selected_toolkits,
             owner_user_id=owner_user_id,
+            model_check=model_check,
         )
         tools.extend(loaded_tools)
         # The Code Executor belongs to the File System toolkit, which is built with `loaded_tools`, not the core tools.
@@ -776,6 +801,11 @@ class ToolkitService:
             mcp_instructions=instructions_for_tools(mcp_instructions, tools),
             tools_truncated=lookup_truncated,
         )
+
+    @staticmethod
+    def _agent_model_check(assistant: Assistant, llm_model: str, model_check: ModelCheck | None) -> ModelCheck:
+        """The given check, else the one of an agent running on llm_model in the assistant's own project."""
+        return model_check or replace(ModelCheck.for_asset(assistant.project, assistant.is_global), router=llm_model)
 
     @classmethod
     def _append_request_user_input_tool_if_enabled(
@@ -820,7 +850,12 @@ class ToolkitService:
         request_uuid: Optional[str] = None,
         conversation_id: str | None = None,
         author_tool_keys: set[tuple[str, str]] | None = None,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseTool]:
+        """The configured tools of the toolkits.
+
+        model_check: how llm_model was resolved; None holds the tools to the cohort and the OCR model to project_name.
+        """
         tools = []
         for assistant_toolkit in assistant_toolkits:
             logger.debug(f"Processing toolkit: {assistant_toolkit.toolkit}")
@@ -838,13 +873,14 @@ class ToolkitService:
                 toolkit_details=assistant_toolkit,
                 conversation_id=conversation_id,
                 author_tool_keys=author_tool_keys,
+                model_check=model_check,
             )
             tools.extend(toolkit_tools)
         return tools
 
     @classmethod
     def _initialize_toolkit_tools(  # noqa: PLR0913 - assembly parameters threaded through the toolkit build chain
-        cls,
+        cls,  # NOSONAR(S107)
         assistant_toolkit: str,
         assistant_tools: List[Tool],
         user_id: str,
@@ -858,6 +894,7 @@ class ToolkitService:
         toolkit_details=None,
         conversation_id: str | None = None,
         author_tool_keys: set[tuple[str, str]] | None = None,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseTool]:
         """Process tools from a single toolkit and initialize them.
 
@@ -898,6 +935,7 @@ class ToolkitService:
                 toolkit_details=toolkit_details,
                 conversation_id=conversation_id,
                 is_skill_contributed=is_skill_contributed,
+                model_check=model_check,
             )
             if tool:
                 toolkit_tools.append(tool)
@@ -905,7 +943,7 @@ class ToolkitService:
 
     @classmethod
     def _initialize_tool(  # noqa: PLR0911, PLR0913 - one return per skip reason; assembly parameters of the build chain
-        cls,
+        cls,  # NOSONAR(S107)
         assistant_toolkit: str,
         assistant_tool: Tool,
         user_id: str,
@@ -919,6 +957,7 @@ class ToolkitService:
         toolkit_details=None,
         conversation_id: str | None = None,
         is_skill_contributed: bool = False,
+        model_check: ModelCheck | None = None,
     ) -> Optional[BaseTool]:
         """Initialize a single tool if its configuration is available.
 
@@ -941,6 +980,7 @@ class ToolkitService:
             is_skill_contributed: Whether the author did not choose this tool: it came from a skill, or from the
                 Smart ON universe without being one of the author's picks. Its credential lookup must never
                 resolve to the assistant author's pinned integration, only to the consuming user's own settings.
+            model_check: How llm_model was resolved, see get_core_tools
 
         Returns:
             Initialized tool instance or None if initialization failed
@@ -1020,6 +1060,7 @@ class ToolkitService:
             request_uuid,
             user_id,
             conversation_id,
+            model_check=model_check,
         )
 
     @classmethod
@@ -1033,6 +1074,7 @@ class ToolkitService:
         request_uuid: str | None,
         user_id: str | None = None,
         conversation_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> BaseTool:
         """Build the tool instance from its resolved config, injecting the model dependencies it declares."""
         tool_fields = getattr(tool_definition.tool_class, 'model_fields', None)
@@ -1042,7 +1084,9 @@ class ToolkitService:
         # failed chat_model injection must not drop it. Models are built lazily, only when a name is given.
         extra: dict[str, Any] = {}
         if 'ocr_model_factory' in tool_fields:
-            extra['ocr_model_factory'] = lambda name: cls._build_ocr_model(name, request_uuid, project_name, user_id)
+            extra['ocr_model_factory'] = lambda name: cls._build_ocr_model(
+                name, request_uuid, project_name, user_id, model_check
+            )
         extra.update(cls._generated_files_dependency(tool_fields, conversation_id, user_id))
 
         # Pass chat_model at construction time for tools that declare it.
@@ -1050,13 +1094,19 @@ class ToolkitService:
         if llm_model and 'chat_model' in tool_fields:
             try:
                 effective_llm = llm_model
+                effective_check = model_check
                 require = None
                 multimodal_llms = llm_service.get_multimodal_llms()
                 if multimodal_llms:
                     effective_llm = multimodal_llms[0]
+                    effective_check = None
                     require = llm_service.is_multimodal
                 chat_model_instance = get_llm_by_credentials(
-                    llm_model=effective_llm, streaming=False, request_id=request_uuid, require=require
+                    llm_model=effective_llm,
+                    streaming=False,
+                    request_id=request_uuid,
+                    require=require,
+                    model_check=effective_check,
                 )
                 logger.debug(f"Injecting chat_model (model={effective_llm}) into '{assistant_tool.name}'")
                 return tool_definition.tool_class(config=stored_config, chat_model=chat_model_instance, **extra)
@@ -1074,12 +1124,13 @@ class ToolkitService:
         llm_model: str,
         request_uuid: str,
         project_name: str,
+        model_check: ModelCheck | None = None,
     ) -> None:
         from codemie.service.sharepoint_workspace_service import save_sharepoint_file
         from codemie_tools.sharepoint.tools import SharePointTool
 
         def vision_model():
-            return cls._build_sharepoint_vision_model(llm_model, request_uuid, project_name, user.id)
+            return cls._build_sharepoint_vision_model(llm_model, request_uuid, project_name, user.id, model_check)
 
         def save_to_workspace(name: str, content: bytes) -> str:
             return save_sharepoint_file(name, content, user, conversation_id)
@@ -1154,7 +1205,14 @@ class ToolkitService:
         ]
 
     @classmethod
-    def _build_sharepoint_vision_model(cls, llm_model: str, request_uuid: str, project_name: str, user_id: str):
+    def _build_sharepoint_vision_model(
+        cls,
+        llm_model: str,
+        request_uuid: str,
+        project_name: str,
+        user_id: str,
+        model_check: ModelCheck | None = None,
+    ):
         from langchain_core.tools import ToolException
 
         allowed_names = llm_service.get_multimodal_llm_names()
@@ -1162,8 +1220,8 @@ class ToolkitService:
             if name not in allowed_names:
                 continue
             try:
-                return cls._build_ocr_model(name, request_uuid, project_name, user_id)
-            except ModelNotWhitelistedException:
+                return cls._build_ocr_model(name, request_uuid, project_name, user_id, model_check)
+            except (ModelNotWhitelistedException, NoAllowedModelException):
                 continue
         raise ToolException("No permitted multimodal model is available for SharePoint image analysis.")
 
@@ -1181,17 +1239,32 @@ class ToolkitService:
 
     @staticmethod
     def _build_ocr_model(
-        name: str, request_uuid: Any, project_name: str | None = None, user_id: str | None = None
+        name: str,
+        request_uuid: Any,
+        project_name: str | None = None,
+        user_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> Any:
         """Build an OCR chat model; the name is LLM-supplied, so it must be an allowed multimodal model.
 
-        The user's model override, when one exists, is their whole model set; otherwise the project's
-        whitelist applies; the user's cohort list, when one limits them, applies on top. It rejects, naming
-        the allowed models, rather than falls back (unlike get_llm_by_credentials): a silent swap could land
-        on a model that cannot read images.
+        Under a cohort limit ModelAccess decides in the project of model_check, or in project_name without one. With
+        no limit the user's model override, when one exists, is their whole model set; otherwise the project's
+        whitelist applies. It rejects, naming the allowed models, rather than falls back (unlike
+        get_llm_by_credentials): a silent swap could land on a model that cannot read images.
         """
         if name not in llm_service.get_multimodal_llm_names():
             raise ValueError("OCR model is not an allowed multimodal model")
+        check = model_check or ModelCheck(project_name)
+        access = cohort_model_access(user_id, check.project, context="ocr_model")
+        if access is not None:
+            access.check(name)
+        else:
+            ToolkitService._ensure_unlimited_user_may_use(name, project_name, user_id)
+        return get_llm_by_credentials(llm_model=name, streaming=False, request_id=request_uuid, model_check=check)
+
+    @staticmethod
+    def _ensure_unlimited_user_may_use(name: str, project_name: str | None, user_id: str | None) -> None:
+        """With no cohort limit: raise when the user's override, else the project's whitelist, excludes the model."""
         override_allows = ModelAvailabilityService.user_override_allows_model(name, user_id, project_name)
         if override_allows is None:
             ToolkitService._ensure_project_allows_model(name, project_name)
@@ -1201,10 +1274,6 @@ class ToolkitService:
                 project_name or "",
                 details="Model is not in the user's model override. Please use available models.",
             )
-        access = cohort_model_access(user_id, project_name, context="ocr_model")
-        if access is not None:
-            access.check(name)
-        return get_llm_by_credentials(llm_model=name, streaming=False, request_id=request_uuid)
 
     @staticmethod
     def _ensure_project_allows_model(name: str, project_name: Optional[str]) -> None:
@@ -1363,6 +1432,7 @@ class ToolkitService:
         request_headers: dict[str, str] | None = None,
         augmented_toolkits: Optional[list] = None,
         owner_user_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> tuple[list[BaseTool], list[MCPServerInstructions]]:
         """Traditional tool collection flow (used when tool search is disabled or fails).
 
@@ -1396,6 +1466,7 @@ class ToolkitService:
                 request,
                 augmented_toolkits=augmented_toolkits,
                 request_headers=request_headers,
+                model_check=model_check,
             )
         )
 
@@ -1502,6 +1573,7 @@ class ToolkitService:
         skip_filtering: bool = False,
         augmented_toolkits: Optional[list] = None,
         request_headers: dict[str, str] | None = None,
+        model_check: ModelCheck | None = None,
     ):
         """Add tools that require credentials from various toolkits.
 
@@ -1514,6 +1586,7 @@ class ToolkitService:
             skip_filtering: If True, return all tools without filtering (for tool search flow)
             augmented_toolkits: Optional augmented toolkits list (includes dynamic tools)
             request_headers: Filtered X-* headers to propagate to provider tool calls
+            model_check: How llm_model was resolved; None holds the tools to the cohort
 
         Returns:
             List of credential-based tools
@@ -1524,6 +1597,7 @@ class ToolkitService:
         toolkit_methods = cls.get_toolkit_methods(
             request_headers=request_headers,
             conversation_id=request.conversation_id if request else None,
+            model_check=model_check,
         )
         # Smart ON can hold two entries with one toolkit name (author-selected and other lookup tools).
         # filter_tools already unions the tools of every same-name entry, so each toolkit is built once.
@@ -1587,6 +1661,7 @@ class ToolkitService:
         exclude_extra_context_tools: bool = False,
         request_headers: dict[str, str] | None = None,
         smart_tool_selection_enabled: bool = False,
+        model_check: ModelCheck | None = None,
     ):
         """Adds tools based on the context of the assistant.
 
@@ -1599,6 +1674,7 @@ class ToolkitService:
             is_react: Whether the agent uses ReAct pattern
             exclude_extra_context_tools: Whether to exclude extra context tools
             request_headers: Filtered X-* headers to propagate to provider tool calls
+            model_check: How llm_model was resolved; None holds the tools to the cohort
 
         Returns:
             List of context-based tools
@@ -1655,24 +1731,36 @@ class ToolkitService:
                     request_uuid=request_uuid,
                     index=index,
                     smart_tool_selection_enabled=bool(smart_tool_selection_enabled),
+                    model_check=model_check,
                 )
 
         if not has_code_context:
-            cls._add_per_call_git_tools(tools, assistant, user, llm_model, request_uuid)
+            cls._add_per_call_git_tools(tools, assistant, user, llm_model, request_uuid, model_check)
 
         return tools
 
     @classmethod
     def _add_per_call_git_tools(
-        cls, tools: list[BaseTool], assistant: Assistant, user: User, llm_model: str, request_uuid: str
+        cls,
+        tools: list[BaseTool],
+        assistant: Assistant,
+        user: User,
+        llm_model: str,
+        request_uuid: str,
+        model_check: ModelCheck | None = None,
     ) -> None:
         """Without a Code data source, Git tools come from the Git integration selected on the Git
         toolkit (or its tools); each call names its repository."""
-        tools.extend(cls.get_per_call_git_tools(assistant, user.id, llm_model, request_uuid))
+        tools.extend(cls.get_per_call_git_tools(assistant, user.id, llm_model, request_uuid, model_check=model_check))
 
     @classmethod
     def get_per_call_git_tools(
-        cls, assistant: Assistant, user_id: str, llm_model: str, request_uuid: str
+        cls,
+        assistant: Assistant,
+        user_id: str,
+        llm_model: str,
+        request_uuid: str,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseTool]:
         """Git tools without a Code data source; each call names its repository.
 
@@ -1708,6 +1796,7 @@ class ToolkitService:
                 llm_model=llm_model,
                 request_uuid=request_uuid,
                 assistant_id=assistant.id,
+                model_check=model_check,
             )
         except AzureDevOpsIntegrationUnsupported as e:
             # Keep the tools visible and say why they cannot run, instead of dropping them silently.
@@ -1761,6 +1850,7 @@ class ToolkitService:
         request_uuid: str,
         llm_model: str | None = None,
         shared_file_text: SharedFileText | None = None,
+        model_check: ModelCheck | None = None,
     ):
         """Add file processing tools for images and documents.
 
@@ -1770,12 +1860,15 @@ class ToolkitService:
             request_uuid: Unique request identifier
             llm_model: The model the agent runs on; defaults to the assistant's own model
             shared_file_text: Request-scoped holder of converted text; None converts per call
+            model_check: How llm_model was resolved; None holds the file model to the cohort
 
         Returns:
             List of file analysis tools
         """
         logger.debug(f"Adding file tools for file_objects: {file_objects}")
-        llm, multimodal_llm = cls._initialize_llm_for_files(assistant, request_uuid, llm_model=llm_model)
+        llm, multimodal_llm = cls._initialize_llm_for_files(
+            assistant, request_uuid, llm_model=llm_model, model_check=model_check
+        )
 
         # Separate files by type
         non_image_files = cls._get_non_image_files(file_objects)
@@ -1810,13 +1903,20 @@ class ToolkitService:
         return tools
 
     @classmethod
-    def _initialize_llm_for_files(cls, assistant: Assistant, request_uuid: str, llm_model: str | None = None):
+    def _initialize_llm_for_files(
+        cls,
+        assistant: Assistant,
+        request_uuid: str,
+        llm_model: str | None = None,
+        model_check: ModelCheck | None = None,
+    ):
         """Initialize LLM for file processing.
 
         Args:
             assistant: The assistant configuration
             request_uuid: Unique request identifier
             llm_model: The model the agent runs on; defaults to the assistant's own model
+            model_check: How llm_model was resolved; a vision model picked here instead is held to the cohort
 
         Returns:
             Tuple of (llm, is_multimodal_llm)
@@ -1831,7 +1931,9 @@ class ToolkitService:
             if multimodal_llms:
                 llm = cls._build_file_vision_model(multimodal_llms[0], request_uuid)
         else:
-            llm = get_llm_by_credentials(llm_model=llm_deployment_name, streaming=False, request_id=request_uuid)
+            llm = get_llm_by_credentials(
+                llm_model=llm_deployment_name, streaming=False, request_id=request_uuid, model_check=model_check
+            )
 
         return llm, multimodal_llm
 
@@ -1842,8 +1944,6 @@ class ToolkitService:
             return get_llm_by_credentials(
                 llm_model=name, streaming=False, request_id=request_uuid, require=llm_service.is_multimodal
             )
-        except CohortAccessUnavailableException:
-            raise
         except ModelAvailabilityException as e:
             logger.warning(f"No allowed model can read images: {e.message}")
             return None
@@ -2141,6 +2241,7 @@ class ToolkitService:
         is_react: bool = True,
         index: IndexInfo | None = None,
         smart_tool_selection_enabled: bool = False,
+        model_check: ModelCheck | None = None,
     ):
         """Adds Git tools to the list of tools using repo context.
 
@@ -2161,6 +2262,7 @@ class ToolkitService:
             is_react: Whether the agent uses ReAct pattern
             index: Resolved datasource row (context override); its project is used for credentials
             smart_tool_selection_enabled: Whether manual toolkit selection is ignored
+            model_check: How llm_model was resolved; None holds the tools to the cohort
         """
         if context.context_type != ContextType.CODE:
             return
@@ -2177,6 +2279,7 @@ class ToolkitService:
                 assistant_id=assistant_id,
                 request_uuid=request_uuid,
                 is_react=is_react,
+                model_check=model_check,
             )
 
         if not smart_tool_selection_enabled:

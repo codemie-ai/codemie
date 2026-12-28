@@ -24,6 +24,7 @@ from codemie.agents.assistant_agent import AIToolsAgent
 from codemie.core.models import AssistantChatRequest
 from codemie.rest_api.routers.assistant.catalog import _resolve_effective_llm_model
 from codemie.service.assistant_service import AssistantService
+from codemie.service.llm.model_check import ModelCheck
 
 RESOLVER = "codemie.service.llm.model_availability_service.ModelAvailabilityService.resolve_user_override_model"
 POLICY_RESOLVER = "codemie.service.assistant_service.resolve_assistant_model"
@@ -164,8 +165,9 @@ def test_effective_llm_model_passes_user_id():
     resolver.assert_called_once_with("gpt-4", "user-5", "proj", is_global=False, report=False)
 
 
-def _cohort_scope(cohort, catalog=("haiku", "sonnet", "gpt-4"), no_tools=()):
-    """A model-access scope for user-1 limited to `cohort`, an unrestricted project and no user override.
+def _cohort_scope(cohort, catalog=("haiku", "sonnet", "gpt-4"), no_tools=(), listed=None, override=None):
+    """A model-access scope for user-1 limited to `cohort`, with no user override and an unrestricted project
+    unless `override` or `listed` name their models.
 
     Models named in `no_tools` cannot call tools."""
     from contextlib import ExitStack
@@ -193,13 +195,19 @@ def _cohort_scope(cohort, catalog=("haiku", "sonnet", "gpt-4"), no_tools=()):
             "codemie.service.llm.model_access_context.cohort_list_for_user", return_value=CohortLimit(frozenset(cohort))
         )
     )
-    stack.enter_context(patch("codemie.service.llm.model_access.load_user_override", return_value=None))
-    stack.enter_context(patch("codemie.service.llm.model_availability_service.load_user_override", return_value=None))
+    stack.enter_context(patch("codemie.service.llm.model_access.has_project_access", return_value=True))
+    row = None if override is None else MagicMock(allowed_models=override, default_model=None)
+    stack.enter_context(patch("codemie.service.llm.model_access.load_user_override", return_value=row))
+    stack.enter_context(patch("codemie.service.llm.model_availability_service.load_user_override", return_value=row))
+    if listed is not None or override is not None:
+        for module in ("model_access", "model_availability_service"):
+            flags = stack.enter_context(patch(f"codemie.service.llm.{module}.customer_config"))
+            flags.is_feature_enabled.return_value = True
     stack.enter_context(patch("codemie.service.llm.model_access.BaseMonitoringService.send_count_metric"))
     stack.enter_context(
         patch(
             "codemie.service.llm.model_availability_service.Application.get_by_id",
-            return_value=MagicMock(allowed_models=None, default_model=None),
+            return_value=MagicMock(allowed_models=listed, default_model=None),
         )
     )
     stack.enter_context(patch.object(llm_service, "get_all_llm_model_info", return_value=models))
@@ -248,6 +256,17 @@ def test_agent_with_tools_is_refused_naming_the_allowed_models_when_none_calls_t
         agent._resolve_llm_model()
 
     assert "haiku" in str(caught.value.details)
+
+
+def test_agent_refusal_says_the_assistant_needs_tools_when_only_that_rules_the_model_out():
+    from codemie.core.exceptions import ModelNotWhitelistedException
+
+    agent = _agent(MagicMock(id="user-1"), llm_model="haiku")
+    agent.tools = [MagicMock()]
+    with _cohort_scope({"haiku"}, no_tools=("haiku",)), pytest.raises(ModelNotWhitelistedException) as caught:
+        agent._resolve_llm_model()
+
+    assert caught.value.message == "Model 'haiku' cannot call tools, which this assistant needs"
 
 
 def test_agent_without_tools_may_land_on_a_model_without_tool_support():
@@ -348,3 +367,73 @@ def test_ocr_model_in_the_cohort_is_built():
         ToolkitService._build_ocr_model("haiku", "uuid", project_name="proj", user_id="user-1")
 
     build.assert_called_once()
+
+
+TOOLS = f"{SERVICE_MOD}.ToolkitService.collect_agent_tools"
+
+
+def test_chat_tools_are_checked_in_the_assistants_project_and_the_agents_router():
+    request = AssistantChatRequest(text="hi", conversation_id="c1")
+    with (
+        _cohort_scope({"haiku"}),
+        patch(f"{SERVICE_MOD}.BedrockOrchestratorService.is_bedrock_assistant", return_value=False),
+        patch(f"{SERVICE_MOD}.build_unique_file_objects", return_value={}),
+        patch(f"{SERVICE_MOD}.set_llm_context"),
+        patch(f"{SERVICE_MOD}.SkillContributionsResolver"),
+        patch(f"{SERVICE_MOD}.prepare_skill_workspace"),
+        patch.object(AssistantService, "_apply_conversation_runtime_overrides", return_value=None),
+        patch.object(AssistantService, "_apply_marketplace_tool_mappings"),
+        patch.object(AssistantService, "drop_missing_context", return_value=[]),
+        patch(TOOLS, side_effect=_Stop) as tools,
+        pytest.raises(_Stop),
+    ):
+        AssistantService.build_agent(_assistant(), request, MagicMock(id="user-1"), "uuid")
+
+    assert tools.call_args.kwargs["model_check"] == ModelCheck("proj", router="haiku")
+
+
+@pytest.mark.parametrize(("is_global", "project"), [(False, "workflow-proj"), (True, None)])
+def test_workflow_tools_are_checked_in_the_workflows_project(is_global, project):
+    assistant = _assistant(tools_tokens_size_limit=None)
+    assistant.model_copy.return_value = assistant
+    with (
+        _cohort_scope({"haiku"}),
+        patch.object(AssistantService, "_load_and_configure_workflow_assistant", return_value=assistant),
+        patch.object(AssistantService, "prepare_tools_config_from_toolkits", return_value=[]),
+        patch.object(AssistantService, "_apply_marketplace_tool_mappings"),
+        patch(f"{SERVICE_MOD}.ensure_runs"),
+        patch(f"{SERVICE_MOD}.set_llm_context"),
+        patch(f"{SERVICE_MOD}.build_unique_file_objects_list", return_value=[]),
+        patch(f"{SERVICE_MOD}.prepare_skill_workspace"),
+        patch(TOOLS, side_effect=_Stop) as tools,
+        pytest.raises(_Stop),
+    ):
+        AssistantService.build_agent_for_workflow(
+            user_input="x",
+            user=MagicMock(id="user-1"),
+            request_uuid="uuid",
+            workflow_assistant=MagicMock(),
+            execution_id="e-1",
+            project_name="workflow-proj",
+            is_global=is_global,
+        )
+
+    assert tools.call_args.kwargs["model_check"] == ModelCheck(project, router="haiku")
+
+
+@pytest.mark.parametrize(
+    ("configured", "lists", "reason"),
+    [
+        pytest.param("retired", {}, "is disabled", id="platform"),
+        pytest.param("gpt-4", {"override": ["haiku"]}, "not in your personal model list", id="personal-list"),
+        pytest.param("gpt-4", {"listed": ["haiku"]}, "not available in this project", id="project"),
+        pytest.param("gpt-4", {}, "not allowed by your cohort", id="cohort"),
+    ],
+)
+def test_effective_llm_model_reason_names_what_refused_the_configured_model(configured, lists, reason):
+    response: dict = {}
+    with _cohort_scope({"haiku"}, **lists):
+        model, _ = _resolve_effective_llm_model(_assistant(llm_model_type=configured), response, MagicMock(id="user-1"))
+
+    assert model == "haiku"
+    assert reason in response["effective_llm_model_reason"]

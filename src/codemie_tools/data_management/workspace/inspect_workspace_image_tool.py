@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from codemie.configs.logger import logger
 from codemie.core.constants import LLM_MODEL
 from codemie.core.dependecies import get_llm_by_credentials
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import llm_service
 from codemie_tools.data_management.workspace.tools import BaseWorkspaceTool
 from codemie_tools.data_management.workspace.tools_vars import INSPECT_WORKSPACE_IMAGE_TOOL
@@ -70,6 +71,7 @@ class InspectWorkspaceImageTool(BaseWorkspaceTool):
     response_format: str = "content"
     llm_model: str | None = Field(default=None, exclude=True)
     request_uuid: str | None = Field(default=None, exclude=True)
+    model_check: ModelCheck | None = Field(default=None, exclude=True)
 
     def execute(self, file_path: str, inspect_request: str) -> str:
         workspace_id = self._get_workspace_id()
@@ -111,6 +113,7 @@ class InspectWorkspaceImageTool(BaseWorkspaceTool):
                 llm_model=model_name,
                 request_id=self.request_uuid,
                 streaming=False,
+                model_check=self.model_check,
             )
         except Exception as exc:
             raise ToolException(f"Failed to initialize vision model '{model_name}': {exc}") from exc

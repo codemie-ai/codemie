@@ -366,6 +366,7 @@ def test_code_context_git_tools_identical_to_main():
         "assistant_id",
         "request_uuid",
         "is_react",
+        "model_check",
     }
     assert tools
     for tool in tools:

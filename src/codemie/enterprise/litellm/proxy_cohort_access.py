@@ -14,10 +14,14 @@
 
 """Cohort model access on the LLM proxy and gateway (EPMCDME-19241, AC14).
 
-The proxy applies platform -> cohort -> project to the requested model, before any router decision,
-and narrows the proxied /v1/models list the same way. The project step uses the project the request is
-attributed to (the member's header project, else their default project), with the user's personal override
-in it; the personal project has no project step.
+For a caller limited by a cohort the proxy checks the requested model with ModelAccess, before any router decision,
+and narrows the proxied /v1/models list the same way: the personal override, the project's model list or the cohort
+decides alone. The project is a gateway session's own, else the one the request names (the member's header project,
+else their default project), whoever pays; in the personal project the cohort decides. A caller without a cohort limit
+is not checked here.
+
+When the cohort cannot be read the caller may not be limited at all, so what would be refused, switched or hidden
+is a 503 instead.
 
 Everything here reads the database synchronously, so the async proxy calls it through asyncio.to_thread.
 """
@@ -39,13 +43,14 @@ from codemie.configs import logger
 from codemie.core.constants import LLM_MODEL, PROJECT
 from codemie.core.exceptions import CohortAccessUnavailableException, ModelAvailabilityException
 from codemie.service.budget.attribution_resolver import member_projects, member_spelling
-from codemie.service.llm.model_access import ModelAccess
-from codemie.service.llm.model_access_context import cohort_list, current_user_id, model_access_scope
+from codemie.service.llm.model_access_context import current_user_id, model_access_scope
+from codemie.service.llm.model_availability_service import cohort_model_access
 from codemie.service.llm_service.llm_service import llm_service
 
 if TYPE_CHECKING:
     from codemie.configs.llm_config import LLMRouter
     from codemie.rest_api.security.user import User
+    from codemie.service.llm.model_access import ModelAccess
 
 #: Endpoints whose models the cohort lists never limit: embedding models are out of scope.
 _EMBEDDINGS_ROUTE_SUFFIX = "embeddings"
@@ -98,11 +103,11 @@ def form_model(content_type: str, body: bytes) -> str | None:
 
 
 def proxy_access_project(request_info: dict[str, Any], user: User) -> str | None:
-    """The project whose list (or the user's override in it) is the project step of a proxied call.
+    """The project whose list (or the user's override in it) may decide the models of a proxied call.
 
-    The project the request is attributed to: a member's header project, else their default project, also when
-    the caller names none (the integration gateway). The personal project (named by the username or email) has no
-    project list, so it yields None.
+    Read it before budget attribution, which replaces the request's project with the paying one. It is a member's
+    header project, else their default project, also when the caller names none. The personal project (named by the
+    username or email) has no project list, so it yields None.
     """
     project = request_info.get(PROJECT) or member_spelling(user.default_project, member_projects(user))
     if not isinstance(project, str) or not project or project in {user.username, user.email}:
@@ -110,20 +115,26 @@ def proxy_access_project(request_info: dict[str, Any], user: User) -> str | None
     return project
 
 
+def _user_id(user: User | str | None) -> str | None:
+    return user if user is None or isinstance(user, str) else user.id
+
+
 @contextmanager
-def model_access_for(user_id: str | None) -> Iterator[None]:
-    """Run under a model-access scope acting for user_id: the open one when it already acts for them (the web
-    path), else a fresh one (the gateway routes, whose callers are not authenticated by the request middleware)."""
+def model_access_for(user: User | str | None) -> Iterator[None]:
+    """Run under a model-access scope acting for the user (or user id): the open one when it already acts for them
+    (the web path), else a fresh one (the gateway routes, whose callers are not authenticated by the request
+    middleware)."""
+    user_id = _user_id(user)
     if user_id is not None and current_user_id() == user_id:
         yield
         return
-    with model_access_scope(user_id):
+    with model_access_scope(user):
         yield
 
 
 def model_access_refusal(exc: ModelAvailabilityException) -> HTTPException:
     """The proxy refuses with 403 and the exception's message and details (which name the allowed models), or
-    with 503 when the cohort lists could not be read, so the client may retry."""
+    with 503 when what decides model access could not be read, so the client may retry."""
     status = (
         HTTPStatus.SERVICE_UNAVAILABLE if isinstance(exc, CohortAccessUnavailableException) else HTTPStatus.FORBIDDEN
     )
@@ -132,6 +143,8 @@ def model_access_refusal(exc: ModelAvailabilityException) -> HTTPException:
 
 def _allowed_model(access: ModelAccess, requested: str, rewritable: bool, can_route: bool) -> str:
     """The model to forward: a rewritable model is switched to an allowed one, any other is checked as is."""
+    if not access.allows(requested):
+        access.ensure_cohort_known("llm_proxy")
     if not rewritable:
         access.check(requested)
         return requested
@@ -154,21 +167,23 @@ def enforce_cohort_model(  # noqa: PLR0913  # the request parts the proxy alread
     form_content_type: str | None = None,
     body_unreadable: bool = False,
 ) -> tuple[bytes, Any]:
-    """Apply platform -> cohort -> project to the requested model (request_info[LLM_MODEL]), before any routing.
+    """Hold a cohort-limited caller's requested model (request_info[LLM_MODEL]) to the models they may use in
+    project, before any routing.
 
     A model taken from the JSON body is switched to an allowed one. A model the proxy cannot rewrite is checked
     and refused when disallowed: one named in the URL path (the downstream URL keeps it, whatever the JSON body
     says), one in a form body (form_content_type; a form whose model cannot be read is refused for a limited
     caller), or one from the CLI model header. A body the proxy cannot read (body_unreadable: compressed, or not a
     JSON object) is refused for a limited caller, since its model and fallbacks cannot be checked. A router is
-    authorized as a whole (its own name and every model it can call, its classifier included, by the cohort; its own
-    name by the project), as /v1/models lists it, so neither the tier it routes to nor its classifier call needs a
-    check.
+    authorized as a whole (by its own name under an override or project list; under the cohort by its own name and
+    every model it can call, its classifier included), as /v1/models lists it, so neither the tier it routes to nor
+    its classifier call needs a check.
     can_route tells whether this endpoint resolves a router to a tier: without it a switch never lands on a
     router name, which the proxy cannot forward. Fallback models in the body are dropped, since LiteLLM would
     call them unchecked.
-    Refusals are 403s naming the allowed models, and for a router its disallowed ones; unreadable cohort lists are
-    a 503. Without a cohort limit nothing changes.
+    Refusals are 403s naming the allowed models, and for a router its disallowed ones. When the cohort cannot be read,
+    a model that an override or list allows is forwarded and anything else is a 503, as is an unreadable project
+    access, override or list. Without a cohort limit nothing changes.
     """
     if form_content_type is not None:
         requested = path_model or form_model(form_content_type, body_bytes)
@@ -182,15 +197,16 @@ def enforce_cohort_model(  # noqa: PLR0913  # the request parts the proxy alread
         and isinstance(request_body, dict)
         and request_body.get("model") == requested
     )
-    with model_access_for(user.id):
+    with model_access_for(user):
         try:
-            if cohort_list("llm_proxy") is None:
+            access = cohort_model_access(user.id, project, context="llm_proxy")
+            if access is None:
                 return body_bytes, request_body
-            if body_unreadable:
-                raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail=BODY_UNREADABLE)
-            if not requested:
-                raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail=FORM_MODEL_UNREADABLE)
-            chosen = _allowed_model(ModelAccess.for_user(user.id, project), requested, rewritable, can_route)
+            if body_unreadable or not requested:
+                access.ensure_cohort_known("llm_proxy")
+                detail = BODY_UNREADABLE if body_unreadable else FORM_MODEL_UNREADABLE
+                raise HTTPException(status_code=HTTPStatus.FORBIDDEN, detail=detail)
+            chosen = _allowed_model(access, requested, rewritable, can_route)
         except ModelAvailabilityException as exc:
             raise model_access_refusal(exc) from None
     changed = _strip_fallbacks(request_body)
@@ -205,21 +221,23 @@ def enforce_cohort_model(  # noqa: PLR0913  # the request parts the proxy alread
 
 
 def narrow_models_to_cohort(
-    data: list[Any], routers: list[LLMRouter], user_id: str | None, project: str | None = None
+    data: list[Any], routers: list[LLMRouter], user: User | str | None, project: str | None = None
 ) -> tuple[list[Any], list[LLMRouter]]:
     """For a cohort-limited caller keep only the models and routers a request in project would be allowed.
 
-    Embedding models stay listed: cohorts do not limit them."""
-    with model_access_for(user_id):
+    Embedding models stay listed: cohorts do not limit them. An unreadable cohort is a 503, whatever would decide."""
+    with model_access_for(user):
         try:
-            if cohort_list("llm_proxy_models") is None:
+            access = cohort_model_access(_user_id(user), project, context="llm_proxy_models")
+            if access is None:
                 return data, routers
-        except CohortAccessUnavailableException as exc:
+            access.ensure_cohort_known("llm_proxy_models")
+            embeddings = {
+                name for m in llm_service.get_all_embedding_model_info() for name in (m.base_name, m.deployment_name)
+            }
+            kept = [
+                e for e in data if not isinstance(e, dict) or e.get("id") in embeddings or access.allows(e.get("id"))
+            ]
+            return kept, [r for r in routers if access.allows(r.base_name)]
+        except ModelAvailabilityException as exc:
             raise model_access_refusal(exc) from None
-        access = ModelAccess.for_user(user_id, project)
-        embeddings = {
-            name for m in llm_service.get_all_embedding_model_info() for name in (m.base_name, m.deployment_name)
-        }
-        kept = [e for e in data if not isinstance(e, dict) or e.get("id") in embeddings or access.allows(e.get("id"))]
-        kept_routers = [r for r in routers if access.allows(r.base_name)]
-        return kept, kept_routers

@@ -400,17 +400,15 @@ class LLMService:
         *,
         apply_cohort_limit: bool = True,
     ) -> list[LlmRouterOption]:
-        """Router options, narrowed like the chat models: by the user's override when they have one for
-        the project (it is their whole model set, so no router outside it is offered and one it grants
-        is offered even if the project whitelist excludes it), otherwise by the project whitelist."""
+        """Router options, narrowed like the chat models: for a cohort-limited user by what ModelAccess allows;
+        otherwise by the user's override when they have one for the project (it is their whole model set),
+        else by the project whitelist."""
         from codemie.enterprise.litellm.dependencies import is_premium_models_enabled
-        from codemie.service.llm.model_availability_service import PROJECT_MODEL_OVERRIDE_FEATURE
 
-        user_override = self.get_user_model_override(user, project) if user else None
+        # Imported at call time: model_access imports this module.
+        from codemie.service.llm.model_access_pickers import picker_access
 
-        if project and not customer_config.is_feature_enabled(PROJECT_MODEL_OVERRIDE_FEATURE):
-            project = None
-
+        access = picker_access(user, project, "picker_routers") if apply_cohort_limit else None
         source_models = self.get_allowed_models(user).chat_models if user is not None else self.get_all_llm_model_info()
         all_models = self._filter_models_by_visibility(source_models, include_all)
         all_models = [model for model in all_models if model.enabled]
@@ -430,15 +428,10 @@ class LLMService:
             self._build_litellm_auto_router_option(model, by_name, include_all, premium_enabled) for model in all_models
         )
         options = [option for option in (*switchyard_options, *litellm_auto_options) if option is not None]
-        if user_override:
-            options = self._filter_router_options_by_user_override(options, user_override)
+        if access is not None:
+            options = [option for option in options if access.allows(option.base_name)]
         else:
-            options = self._filter_router_options_by_project(options, project)
-        # Imported at call time: model_access imports this module.
-        from codemie.service.llm.model_access_pickers import narrow_router_options_by_cohort
-
-        if apply_cohort_limit:
-            options = narrow_router_options_by_cohort(options, user)
+            options = self._narrow_router_options(options, user, project)
         return [
             option.model_copy(
                 update=self._global_default_fields(option.default_for_categories, option.base_name == selected_name)
@@ -447,6 +440,19 @@ class LLMService:
             else option
             for option in options
         ]
+
+    def _narrow_router_options(
+        self, options: list[LlmRouterOption], user: User | None, project: Application | None
+    ) -> list[LlmRouterOption]:
+        """Without a cohort limit: the user's override for the project when one exists, else the project whitelist."""
+        from codemie.service.llm.model_availability_service import PROJECT_MODEL_OVERRIDE_FEATURE
+
+        user_override = self.get_user_model_override(user, project) if user else None
+        if user_override:
+            return self._filter_router_options_by_user_override(options, user_override)
+        if not customer_config.is_feature_enabled(PROJECT_MODEL_OVERRIDE_FEATURE):
+            project = None
+        return self._filter_router_options_by_project(options, project)
 
     @staticmethod
     def _filter_router_options_by_user_override(
@@ -1383,7 +1389,9 @@ class LLMService:
             - If found: return models from user's LiteLLM integration
             - If not found: return default LiteLLM models from startup
         - If include_all is False: filter out models where forbidden_for_web=True
-        - If project is provided: filter models to only those in project's allowed_models
+        - For a cohort-limited user: keep what ModelAccess allows in the project
+        - Otherwise, if project is provided: filter models by the user's override, else by the project's
+          allowed_models
         - When a project excludes the platform default: _select_default_model() provides a fallback
 
         Args:
@@ -1395,24 +1403,15 @@ class LLMService:
         Returns:
             List of LLMModel instances accessible to user, filtered by visibility and project rules
         """
-        from codemie.service.llm.model_availability_service import PROJECT_MODEL_OVERRIDE_FEATURE
+        # Imported at call time: model_access imports this module.
+        from codemie.service.llm.model_access_pickers import picker_access
 
-        user_override = self.get_user_model_override(user, project)
-
-        if project and not customer_config.is_feature_enabled(PROJECT_MODEL_OVERRIDE_FEATURE):
-            project = None
-
+        access = picker_access(user, project, "picker_models") if apply_cohort_limit else None
         user_models = self.get_allowed_models(user)
 
         chat_models = [m for m in user_models.chat_models if not m.is_declared_litellm_router()]
         models = self._filter_models_by_visibility(chat_models, include_all)
-        override_models = self._filter_models_by_user_override(models, user_override) if user_override else []
-        # An override whose models all left the catalog must not leave the user with nothing to select.
-        models = override_models or self._filter_models_by_project(models, project)
-        from codemie.service.llm.model_access_pickers import narrow_models_by_cohort
-
-        if apply_cohort_limit:
-            models = narrow_models_by_cohort(models, user, project)
+        models = access.filter(models) if access is not None else self._narrow_chat_models(models, user, project)
 
         candidates = self._filter_models_by_visibility(user_models.chat_models, include_all)
         selected = self.resolve_global_default(candidates).model
@@ -1424,6 +1423,17 @@ class LLMService:
             for model in models
         ]
         return self._apply_premium_flags(projected)
+
+    def _narrow_chat_models(self, models: list[LLMModel], user: User, project: Application | None) -> list[LLMModel]:
+        """Without a cohort limit: the user's override for the project when one exists, else the project whitelist."""
+        from codemie.service.llm.model_availability_service import PROJECT_MODEL_OVERRIDE_FEATURE
+
+        user_override = self.get_user_model_override(user, project)
+        override_models = self._filter_models_by_user_override(models, user_override) if user_override else []
+        if not customer_config.is_feature_enabled(PROJECT_MODEL_OVERRIDE_FEATURE):
+            project = None
+        # An override whose models all left the catalog must not leave the user with nothing to select.
+        return override_models or self._filter_models_by_project(models, project)
 
     @staticmethod
     def get_user_model_override(user: User, project: Application | None) -> UserModelOverride | None:
@@ -1470,7 +1480,7 @@ class LLMService:
         a disabled or provider-disabled model must not remain selectable for
         image generation either.
         """
-        from codemie.service.llm.model_access_pickers import narrow_models_by_cohort
+        from codemie.service.llm.model_access_pickers import picker_access
 
         user_models = self.get_allowed_models(user)
         models = [
@@ -1478,7 +1488,8 @@ class LLMService:
             for model in user_models.chat_models
             if model.supports_image_generation and model.enabled and not is_unavailable(model.status)
         ]
-        return narrow_models_by_cohort(models, user, None)
+        access = picker_access(user, None, "picker_models")
+        return models if access is None else access.filter(models)
 
     def get_allowed_embedding_models(self, user: User, include_all: bool = False) -> list[LLMModel]:
         """

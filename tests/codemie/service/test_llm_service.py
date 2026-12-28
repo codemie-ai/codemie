@@ -29,7 +29,7 @@ from codemie.configs.llm_config import (
     RouterTiers,
     RoutingMode,
 )
-from codemie.core.exceptions import ModelNotSelectableError
+from codemie.core.exceptions import CohortAccessUnavailableException, ModelNotSelectableError
 
 
 class TestLLMService:
@@ -1981,6 +1981,7 @@ class TestCohortLimitedPickers:
     """A cohort-limited user sees only cohort + project/override + platform models in the chat pickers."""
 
     CTX = "codemie.service.llm.model_access_context"
+    BOTH = ("projectModelOverride", "userModelOverride")
 
     @staticmethod
     def _model(name, status=ModelStatus.ENABLED):
@@ -1996,18 +1997,27 @@ class TestCohortLimitedPickers:
         return LLMService(config)
 
     @contextlib.contextmanager
-    def _cohort(self, names, service, flag=True):
+    def _cohort(self, names, service, flag=True, *, features=(), override=None, read_error=None):
         from codemie.service.llm.model_access_context import model_access_scope
 
+        enabled = {*features, "cohortsEnabled"} if flag else set(features)
+        row = None if override is None else Mock(allowed_models=override, default_model=None)
         with (
             model_access_scope("user-1"),
             patch(f"{self.CTX}.customer_config") as cfg,
+            patch("codemie.service.llm.model_access.customer_config", new=cfg),
+            patch("codemie.service.llm.model_availability_service.customer_config", new=cfg),
+            patch("codemie.service.llm_service.llm_service.customer_config", new=cfg),
+            patch("codemie.service.llm.model_access.has_project_access", return_value=True),
+            patch("codemie.service.llm.model_access.load_user_override", return_value=row),
+            patch("codemie.service.llm.user_override_cache.load_user_override", return_value=row),
             patch(
                 f"{self.CTX}.cohort_list_for_user",
                 return_value=None if names is None else CohortLimit(frozenset(names)),
+                side_effect=read_error,
             ),
         ):
-            cfg.is_feature_enabled.side_effect = lambda feature: flag if feature == "cohortsEnabled" else False
+            cfg.is_feature_enabled.side_effect = enabled.__contains__
             # ModelAccess reads the platform catalog from the shared service. The picker's own catalog merges
             # persisted statuses in place, so give ModelAccess a copy that keeps the disabled status.
             catalog = [m.model_copy() for m in service.llm_config.llm_models]
@@ -2045,19 +2055,15 @@ class TestCohortLimitedPickers:
             names = [m.base_name for m in service.get_allowed_image_generation_models(user)]
         assert names == ["i-b"]
 
-    def test_limited_user_list_is_cohort_intersect_project(self):
+    def test_limited_user_list_is_the_project_list_when_it_decides(self):
         service = self._service()
         project = self._project(["m-a", "m-b"])
-        with (
-            self._cohort({"m-a", "m-c"}, service),
-            patch("codemie.service.llm_service.llm_service.customer_config") as cfg,
-        ):
-            cfg.is_feature_enabled.return_value = True
+        with self._cohort({"m-a", "m-c"}, service, features=self.BOTH):
             names = [
                 m.base_name
                 for m in service.get_allowed_chat_models(Mock(id="user-1", is_external_user=False), project=project)
             ]
-        assert names == ["m-a"]
+        assert names == ["m-a", "m-b"]
 
     def test_limited_user_list_excludes_platform_disabled_model(self):
         service = self._service()
@@ -2151,3 +2157,67 @@ class TestCohortLimitedPickers:
         with self._cohort({"m-a"}, service, flag=False):
             options = service.get_allowed_router_options(user=Mock(id="user-1", is_external_user=False))
         assert [o.base_name for o in options] == ["sy-da", "sy-da-judged-b", "auto-ac", "auto-ac-judged-b"]
+
+    @staticmethod
+    def _offered(service, project, include_all=False):
+        user = Mock(id="user-1", is_external_user=False)
+        models = service.get_allowed_chat_models(user, include_all=include_all, project=project)
+        routers = service.get_allowed_router_options(user=user, include_all=include_all, project=project)
+        return [m.base_name for m in models], [o.base_name for o in routers]
+
+    @pytest.mark.parametrize(
+        ("features", "override", "models", "routers"),
+        [
+            pytest.param(BOTH, ["m-c", "auto-ac"], ["m-c"], ["auto-ac"], id="both-override"),
+            pytest.param(BOTH, None, ["m-b"], ["sy-da"], id="both-project-list"),
+            pytest.param(("projectModelOverride",), ["m-c"], ["m-b"], ["sy-da"], id="project-flag-only"),
+            pytest.param(("userModelOverride",), ["m-c", "auto-ac"], ["m-c"], ["auto-ac"], id="user-flag-only"),
+            pytest.param(("userModelOverride",), None, ["m-a"], [], id="user-flag-only-without-override"),
+            pytest.param((), ["m-c"], ["m-a"], [], id="no-flag"),
+            pytest.param(BOTH, ["m-off"], ["m-b"], ["sy-da"], id="dead-override"),
+        ],
+    )
+    def test_the_deciding_list_is_offered(self, features, override, models, routers):
+        service = self._service_with_routers()
+        project = self._project(["m-b", "sy-da"])
+        with self._cohort({"m-a"}, service, features=features, override=override):
+            assert self._offered(service, project) == (models, routers)
+
+    def test_an_empty_project_list_offers_nothing(self):
+        service = self._service_with_routers()
+        with self._cohort({"m-a"}, service, features=self.BOTH):
+            assert self._offered(service, self._project([])) == ([], [])
+
+    @pytest.mark.parametrize(("include_all", "models"), [(False, ["m-a"]), (True, ["m-a", "m-hidden"])])
+    def test_a_listed_web_hidden_model_needs_include_all(self, include_all, models):
+        hidden = self._model("m-hidden").model_copy(update={"forbidden_for_web": True})
+        service = self._service([hidden])
+        with self._cohort({"m-c"}, service, features=self.BOTH):
+            offered = self._offered(service, self._project(["m-a", "m-hidden"]), include_all)
+        assert offered[0] == models
+
+    def test_a_listed_router_with_a_disabled_classifier_is_not_offered(self):
+        tier = RouterTier(model="m-a")
+        router = LiteLLMRouterConfig(
+            tiers=RouterTiers(simple=tier, medium=tier, complex=tier, reasoning=tier), classifier_model="m-off"
+        )
+        service = self._service([self._model("auto-off").model_copy(update={"litellm_router": router})])
+        with self._cohort({"m-a"}, service, features=self.BOTH):
+            offered = self._offered(service, self._project(["auto-off", "m-a"]), include_all=True)
+        assert offered == (["m-a"], [])
+
+    def test_a_failed_cohort_read_still_lists_the_project_list(self):
+        service = self._service_with_routers()
+        with self._cohort({"m-a"}, service, features=self.BOTH, read_error=RuntimeError("down")):
+            assert self._offered(service, self._project(["m-b", "sy-da"])) == (["m-b"], ["sy-da"])
+
+    @pytest.mark.parametrize("allowed", [pytest.param(None, id="unrestricted-project"), "no-project"])
+    def test_a_failed_cohort_read_is_refused_where_the_cohort_decides(self, allowed):
+        service = self._service_with_routers()
+        project = None if allowed == "no-project" else self._project(allowed)
+        user = Mock(id="user-1", is_external_user=False)
+        with self._cohort({"m-a"}, service, features=self.BOTH, read_error=RuntimeError("down")):
+            with pytest.raises(CohortAccessUnavailableException):
+                service.get_allowed_chat_models(user, project=project)
+            with pytest.raises(CohortAccessUnavailableException):
+                service.get_allowed_router_options(user=user, project=project)

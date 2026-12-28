@@ -93,11 +93,15 @@ class EnrichmentUserItem(BaseModel):
     job_title: str | None = None
     primary_skill: str | None = None
     job_title_group: str | None = None
+    in_cohort: bool = False
 
 
 class EnrichmentUserListResponse(BaseModel):
+    """in_cohort_total counts the matching users who are members of the requested cohort."""
+
     items: list[EnrichmentUserItem]
     total: int
+    in_cohort_total: int = 0
     page: int
     per_page: int
 
@@ -112,14 +116,26 @@ async def list_enrichment_users(
     filters: AttributeFilters,
     paging: PagingParams,
     q: Annotated[str | None, Query(max_length=200)] = None,
+    cohort_id: Annotated[str | None, Query()] = None,
 ) -> EnrichmentUserListResponse:
+    """Users to choose from. With cohort_id, that cohort's members are marked and come first."""
     if not _cohorts_enabled():
         return EnrichmentUserListResponse(items=[], total=0, page=paging.page, per_page=paging.per_page)
     async with get_async_session() as session:
-        rows, total = await user_enrichment_repository.search_users(session, q, filters, paging.page, paging.per_page)
+        if cohort_id:
+            found = await user_enrichment_repository.search_users_for_cohort(
+                session, cohort_id, q, filters, paging.page, paging.per_page
+            )
+            rows, total, member_total = found.rows, found.total, found.member_total
+        else:
+            rows, total = await user_enrichment_repository.search_users(
+                session, q, filters, paging.page, paging.per_page
+            )
+            member_total = 0
     return EnrichmentUserListResponse(
         items=[EnrichmentUserItem.model_validate(row, from_attributes=True) for row in rows],
         total=total,
+        in_cohort_total=member_total,
         page=paging.page,
         per_page=paging.per_page,
     )
@@ -143,12 +159,9 @@ async def list_enrichment_values(
     return EnrichmentValuesResponse(attribute=attribute, values=values)
 
 
-class CreateCohortRequest(BaseModel):
-    """Selection rule only: filters minus exceptions plus chosen ids. No user list is accepted."""
-
+class _CohortSelectionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=200)
     filters: dict[str, list[str]] = Field(default_factory=dict)
     exceptions: list[str] = Field(default_factory=list, max_length=config.COHORT_MAX_SELECTION)
     chosen_ids: list[str] = Field(default_factory=list, max_length=config.COHORT_MAX_SELECTION)
@@ -159,6 +172,22 @@ class CreateCohortRequest(BaseModel):
         if sum(len(v) for v in value.values()) > config.COHORT_MAX_SELECTION:
             raise ValueError(f"filters may hold at most {config.COHORT_MAX_SELECTION} values in total")
         return value
+
+    def selection(self) -> cohort_service.CohortSelection:
+        return cohort_service.CohortSelection(self.filters, self.exceptions, self.chosen_ids)
+
+
+class CreateCohortRequest(_CohortSelectionRequest):
+    """Selection rule only: filters minus exceptions plus chosen ids. No user list is accepted."""
+
+    name: str = Field(min_length=1, max_length=200)
+
+
+class EditCohortRequest(_CohortSelectionRequest):
+    """Changes to the current members: users matching the filters are added, exceptions are removed and chosen ids
+    are added. Without a name the cohort keeps its name."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 ENFORCEMENT_DISABLED_NOTICE = "Cohort model enforcement is disabled on this deployment"
@@ -203,21 +232,23 @@ class CohortStatusResponse(BaseModel):
     model_enforcement_notice: str | None = None
 
 
+def _refused_request(error: cohort_service.CohortValidationError) -> ExtendedHTTPException:
+    if isinstance(error, cohort_service.DuplicateCohortNameError):
+        return ExtendedHTTPException(
+            code=status.HTTP_409_CONFLICT, message="Cohort name already in use", details=str(error)
+        )
+    return ExtendedHTTPException(code=status.HTTP_400_BAD_REQUEST, message="Invalid cohort request", details=str(error))
+
+
 @router.post("/cohorts", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(_require_cohorts_enabled)])
 async def create_cohort(request: CreateCohortRequest, background_tasks: BackgroundTasks) -> CohortStatusResponse:
     """Validate, store the cohort as Creating and build its members in the background."""
-    selection = cohort_service.CohortSelection(request.filters, request.exceptions, request.chosen_ids)
+    selection = request.selection()
     async with get_async_session() as session:
         try:
             cohort = await cohort_service.create_cohort(session, request.name, selection)
-        except cohort_service.DuplicateCohortNameError as e:
-            raise ExtendedHTTPException(
-                code=status.HTTP_409_CONFLICT, message="Cohort name already in use", details=str(e)
-            ) from e
         except cohort_service.CohortValidationError as e:
-            raise ExtendedHTTPException(
-                code=status.HTTP_400_BAD_REQUEST, message="Invalid cohort request", details=str(e)
-            ) from e
+            raise _refused_request(e) from e
         # Read the ORM object before the session closes: once detached, its attributes cannot load.
         response = CohortStatusResponse(
             id=cohort.id,
@@ -229,6 +260,19 @@ async def create_cohort(request: CreateCohortRequest, background_tasks: Backgrou
         )
     background_tasks.add_task(cohort_service.run_creation, response.id, selection)
     return response
+
+
+@router.patch("/cohorts/{cohort_id}", dependencies=[Depends(_require_cohorts_enabled)])
+async def edit_cohort(cohort_id: str, request: EditCohortRequest) -> CohortStatusResponse:
+    """Change a Ready custom cohort's name and members at once; its models stay. Predefined: 400."""
+    async with get_async_session() as session:
+        try:
+            saved = await cohort_service.edit_cohort(session, cohort_id, request.selection(), name=request.name)
+        except NotFoundException as e:
+            raise ExtendedHTTPException(code=status.HTTP_404_NOT_FOUND, message=COHORT_NOT_FOUND, details=str(e)) from e
+        except cohort_service.CohortValidationError as e:
+            raise _refused_request(e) from e
+    return CohortStatusResponse(**vars(saved), **_enforcement_fields())
 
 
 class UserCohortResponseItem(BaseModel):

@@ -357,6 +357,7 @@ class TestBuildChatModelFor:
             "temperature": 0.2,
             "top_p": None,
             "effort": "high",
+            "model_check": None,
         }
         assert called_with["effort"] == "high"
 
@@ -407,6 +408,34 @@ class TestBuildChatModelFor:
         assert result.router is router
         assert result.candidates == {"gpt-smart-router": "client-gpt-smart-router"}
         assert result.default_model == "gpt-smart-router"
+
+    @pytest.mark.parametrize(
+        ("candidates", "built"), [((), ["router"]), (("sonnet", "haiku"), ["sonnet", "haiku"])], ids=["raw", "tiers"]
+    )
+    def test_every_build_carries_the_model_check(self, monkeypatch, candidates, built):
+        from codemie.core.router_chat_model import LLMParams
+        from codemie.service.llm.model_check import ModelCheck
+
+        router = MagicMock()
+        router.candidate_models.return_value = candidates
+        checks = []
+
+        def fake_get_llm_by_credentials(*, llm_model, model_check, **kwargs):
+            checks.append((llm_model, model_check))
+            return f"client-{llm_model}"
+
+        monkeypatch.setattr("codemie.core.dependecies.get_llm_by_credentials", fake_get_llm_by_credentials)
+        check = ModelCheck("proj", router="router")
+
+        build_chat_model_for(
+            router,
+            model_name="router",
+            request_id="req-1",
+            llm_params=LLMParams(temperature=None, top_p=None),
+            model_check=check,
+        )
+
+        assert checks == [(name, check) for name in built]
 
 
 class TestRoutedPayer:

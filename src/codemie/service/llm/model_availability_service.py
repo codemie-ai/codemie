@@ -23,6 +23,7 @@ from codemie.configs.customer_config import customer_config
 from codemie.core.exceptions import (
     ModelNotSelectableError,
     ModelNotWhitelistedException,
+    NoAllowedModelException,
     NoDefaultModelException,
     NotFoundException,
 )
@@ -35,7 +36,7 @@ from codemie.service.catalog_helpers import (  # noqa: F401
     model_in_override,
 )
 from codemie.service.catalog_helpers import catalog_entry as _catalog_entry
-from codemie.service.llm.model_access_context import cohort_list, current_user_id
+from codemie.service.llm.model_access_context import current_user_id
 from codemie.service.llm.user_override_cache import load_user_override
 from codemie.service.monitoring.base_monitoring_service import BaseMonitoringService
 from codemie.service.monitoring.metrics_constants import (
@@ -89,19 +90,19 @@ def _selectable_for_new_work(name: str) -> bool:
 
 
 def cohort_model_access(
-    user_id: str | UUID | None, project: str | None, is_global: bool = False, *, context: str
+    user_id: str | UUID | None, project: Application | str | None, is_global: bool = False, *, context: str
 ) -> "ModelAccess | None":
-    """The user's ModelAccess when a cohort limit applies, else None: the caller keeps today's resolution.
+    """The user's ModelAccess, or None when no cohort limit applies and the caller keeps today's resolution.
 
-    The cohort list comes from the open model-access scope; user_id selects the personal override, so pass
-    None where today's resolution never consults one. A global asset has no project step.
+    The cohort list comes from the open model-access scope; when it cannot be read, the returned access raises
+    only where the cohort decides. user_id selects the personal override, so pass None where today's resolution
+    never consults one. For a global asset the cohort decides.
     """
-    if cohort_list(context) is None:
-        return None
     # Imported at call time: model_access imports this module.
     from codemie.service.llm.model_access import ModelAccess
 
-    return ModelAccess.for_user(str(user_id) if user_id else None, None if is_global else project or None)
+    access = ModelAccess.for_user(str(user_id) if user_id else None, None if is_global else project or None)
+    return None if access.is_unlimited(context) else access
 
 
 def _is_live_for_override(model: str, tier: str) -> bool:
@@ -386,11 +387,13 @@ class ModelAvailabilityService:
         user_id: str | UUID | None = None,
     ) -> None:
         """
-        Validate that a model is whitelisted for the project, honoring the requesting
-        user's model override first.
+        Validate that the requesting user may create an asset with the model in the project.
 
         Called at asset (assistant/workflow) creation time to prevent users from
         creating assets with models not in the project's whitelist.
+
+        For a cohort-limited user ModelAccess alone decides, by the override, the project list or the
+        cohort. For every other user:
 
         Tier 1: when `user_id` is given, the userModelOverride feature is on, and the user
         has an override row for the project, the override alone decides - mirroring execution,
@@ -407,15 +410,23 @@ class ModelAvailabilityService:
             ModelNotWhitelistedException: if the user's override leaves the model out
             ModelNotWhitelistedException: if model not in allowed list (only if whitelist is configured)
             ModelNotWhitelistedException: if project has empty whitelist (configured but empty)
-            ModelNotWhitelistedException: if the user's cohort list does not allow the model
-            NoCommonModelException: if the cohort list and the override or project list share no model
+            CohortAccessUnavailableException: if what decides for a cohort-limited user cannot be read
+            ModelNotWhitelistedException: if the user is cohort-limited and what decides for them refuses the model
+            NoAllowedModelException: if what decides for a cohort-limited user leaves them no usable model
             NoDefaultModelException: if whitelist is configured but default_model is not
             NotFoundException: if project doesn't exist
         """
-        ModelAvailabilityService._validate_override_or_project(model_id, project_name, user_id)
         access = cohort_model_access(user_id, project_name, context="asset_creation")
-        if access is not None:
+        if access is None:
+            ModelAvailabilityService._validate_override_or_project(model_id, project_name, user_id)
+            return
+        access.ensure_project_exists()
+        try:
             access.check(model_id)
+        except (ModelNotWhitelistedException, NoAllowedModelException):
+            ModelAvailabilityService._send_validation_metric(project_name, model_id, "blocked")
+            raise
+        ModelAvailabilityService._send_validation_metric(project_name, model_id, "allowed")
 
     @staticmethod
     def _validate_override_or_project(model_id: str, project_name: str, user_id: str | UUID | None) -> None:
@@ -465,11 +476,10 @@ class ModelAvailabilityService:
     ) -> tuple[str, bool]:
         """Apply project availability rules, then replace any administratively disabled model.
 
-        Under a cohort limit one selection applies every rule instead: the combined rule (platform, cohort, then
-        the user's override or the project list) keeps the requested model when it passes, else falls back in the
-        AC1 order (override default, project default, platform default, first allowed). A fallback must be
-        selectable for new work, so it is never a deprecated model; a saved deprecated model that still passes
-        is kept. A run with no allowed model fails with the no-common-model message.
+        Under a cohort limit one selection by ModelAccess applies instead: the requested model is kept when it
+        passes, else replaced in ModelAccess.default_order. A fallback must be selectable for new work, so it is
+        never a deprecated model; a saved deprecated model that still passes is kept. A run with no allowed model
+        fails with NoAllowedModelException.
         """
         from codemie.service.llm_service.llm_service import llm_service
 
@@ -544,10 +554,7 @@ def resolve_assistant_model(
 
     A global assistant, a missing project and a project without a whitelist are unrestricted.
     report_fallback=False resolves without logging or counting a substitution.
-    Under a cohort limit the cohort step applies too; it reports a substitution whatever report_fallback says.
+    Only for a user without a cohort limit: for a limited one ModelAccess decides instead.
     """
-    access = cohort_model_access(None, assistant.project, assistant.is_global, context="assistant_execution")
-    if access is not None:
-        return access.choose([user_pick, assistant.llm_model_type], context="assistant_execution")
     policy = ProjectModelPolicy.for_project(assistant.project or None, assistant.is_global)
     return policy.choose([user_pick, assistant.llm_model_type], context="assistant_execution", report=report_fallback)

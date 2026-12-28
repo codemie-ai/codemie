@@ -42,6 +42,8 @@ from codemie.core.models import ElasticSearchKwargs, GitRepo, SVNRepo, CodeField
 from codemie.core.prompt_caching import enable_prompt_caching, should_cache_prompts
 from codemie.service.llm.model_access import ModelAccess
 from codemie.service.llm.model_access_context import current_user_id
+from codemie.service.llm.model_availability_service import cohort_model_access
+from codemie.service.llm.model_check import ModelCheck
 from codemie.rest_api.models.settings import DialCredentials, LiteLLMContext
 from codemie.service.llm_service.llm_service import llm_service, LLMService
 
@@ -344,16 +346,23 @@ def enforce_allowed_model(
     requested_model: str,
     project: Application | None = None,
     require: Callable[[str], bool] | None = None,
+    model_check: ModelCheck | None = None,
 ) -> str:
-    """Enforce the models the current user may use in the project. Return the model to use.
+    """Enforce the models the current user may use. Return the model to use.
 
-    The user comes from the model-access scope (model_access_context), not from logging. ModelAccess
-    applies the platform, cohort and project steps; the user's personal override replaces the project
-    list. With no cohort limit this is today's behaviour: no project or no whitelist returns the
-    requested model unchanged. Raises NoCommonModelException when the cohort and the project or override
-    lists share no model. `require` is a condition the model must also meet, such as reading images.
+    The user comes from the model-access scope (model_access_context), not from logging. A cohort-limited user is
+    checked again in `model_check.project`, the project the model was resolved for, and a tier of its router is kept;
+    without a `model_check` the cohort decides. `project` is not that project: it applies its model list only to
+    users with no cohort limit. Raises NoAllowedModelException when a limited user is left without a usable model.
+    `require` is a condition the model must also meet, such as reading images.
     """
-    access = ModelAccess.for_user(current_user_id(), project)
+    user_id = current_user_id()
+    check = model_check or ModelCheck()
+    access = cohort_model_access(user_id, check.project, context="enforce_allowed_model")
+    if access is None:
+        access = ModelAccess.for_user(user_id, project)
+    elif access.runs_in_router(check.router, requested_model) and (require is None or require(requested_model)):
+        return requested_model
     return access.choose([requested_model], context="enforce_allowed_model", require=require)
 
 
@@ -384,10 +393,11 @@ def get_llm_by_credentials(  # noqa: PLR0913 - effort joins a signature that was
     fallback_to_default: bool = False,
     effort: str | None = None,
     require: Callable[[str], bool] | None = None,
+    model_check: ModelCheck | None = None,
 ):
     user_id = logging_user_id.get(None)
     # Enforce project-level and user-level model restrictions before any provider calls
-    llm_model = enforce_allowed_model(llm_model, project, require)
+    llm_model = enforce_allowed_model(llm_model, project, require, model_check)
     from codemie.enterprise.litellm import get_litellm_chat_model
 
     llm_model, llm_model_details = _resolve_chat_model_details(llm_model, project, fallback_to_default)

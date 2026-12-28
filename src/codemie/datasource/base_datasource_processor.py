@@ -232,7 +232,7 @@ class BaseDatasourceProcessor(ABC):
         # fan-out and handed to the workers, so the header reads the origin where the model is constructed.
         # Its models resolve for the datasource's user.
         with (
-            model_access_scope(getattr(self.user, "id", None)),
+            model_access_scope(self.user),
             spend_origin(TrafficOrigin.DATASOURCE_INDEXING),
             propagated_span(
                 self._otel_context,

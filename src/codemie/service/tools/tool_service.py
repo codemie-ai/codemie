@@ -26,6 +26,7 @@ from codemie.core.workflow_models import WorkflowAssistant, WorkflowAssistantToo
 from codemie.rest_api.models.assistant import Assistant, ContextType, ToolDetails, ToolKitDetails
 from codemie.rest_api.models.settings import SettingsBase
 from codemie.rest_api.security.user import User
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.tools.tools_info_service import ToolsInfoService
 
 SETTING_NOT_FOUND_ERROR = "Setting with alias {alias} not found"
@@ -135,7 +136,9 @@ class ToolsService:
         project_name: str,
         owner_user_id: str | None = None,
         execution_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> object:
+        """The tool of a workflow step; model_check names the project of the workflow."""
         toolkit = ToolsService.get_toolkit_from_workflow_tool_config(
             tool_config, user, project_name, owner_user_id=owner_user_id
         )
@@ -150,10 +153,15 @@ class ToolsService:
             assistant_id=assistant.id,
             tools_config=toolkit.get_tool_configs(),
             request_uuid=execution_id,
+            model_check=model_check,
         )
         if not tools and cls._uses_per_call_git_tools(toolkit, assistant):
             tools = ToolkitService.get_per_call_git_tools(
-                assistant, owner_user_id or user.id, llm_service.default_llm_model, execution_id or ""
+                assistant,
+                owner_user_id or user.id,
+                llm_service.default_llm_model,
+                execution_id or "",
+                model_check=model_check,
             )
         if not tools:
             toolkit_name = toolkit.toolkit
@@ -177,6 +185,7 @@ class ToolsService:
         user: User,
         execution_id: str,
         request_headers: dict[str, str] | None = None,
+        model_check: ModelCheck | None = None,
     ):
         """Build the tool of a step that takes ``tool_access`` together with the tools it lists.
 
@@ -202,6 +211,7 @@ class ToolsService:
             request_uuid=execution_id,
             exclude_extra_context_tools=True,
             request_headers=request_headers,
+            model_check=model_check,
         )
         names = {tool.name for toolkit in assistant.toolkits for tool in toolkit.tools}
         step_tools = [tool for tool in tools if tool.name in names]

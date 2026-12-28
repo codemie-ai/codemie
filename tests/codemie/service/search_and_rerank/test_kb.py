@@ -172,7 +172,7 @@ class TestSearchAndRerankKB:
 
         # Verify get_llm_by_credentials was called once with correct parameters
         get_llm_mock.assert_called_once_with(
-            llm_model=kb_instance.llm_model, request_id=kb_instance.request_id, streaming=False
+            llm_model=kb_instance.llm_model, request_id=kb_instance.request_id, streaming=False, model_check=None
         )
 
         # Additional assertions
@@ -607,7 +607,7 @@ class TestSearchAndRerankKB:
 
         # Verify LLM was called with correct parameters
         get_llm_mock.assert_called_once_with(
-            llm_model=kb_instance.llm_model, request_id=kb_instance.request_id, streaming=False
+            llm_model=kb_instance.llm_model, request_id=kb_instance.request_id, streaming=False, model_check=None
         )
 
         # Verify structured output was configured correctly

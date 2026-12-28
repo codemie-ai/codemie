@@ -28,6 +28,7 @@ from langchain_core.language_models import BaseChatModel
 from codemie.agents.langgraph_agent import LangGraphAgent
 from codemie.core.router import NULL_ROUTER
 from codemie.core.router_chat_model import LLMParams
+from codemie.service.llm.model_check import ModelCheck
 
 
 def _make_agent(
@@ -81,8 +82,21 @@ class TestInitializeLLMUsesRouter:
             model_name="gpt-4o",
             request_id="req-abc",
             llm_params=LLMParams(temperature=0.5, top_p=0.8),
+            model_check=None,
         )
         assert result is fake_llm
+
+    def test_the_model_check_reaches_the_builder(self) -> None:
+        agent = _make_agent(llm_model="gpt-4o")
+        agent.model_check = ModelCheck("proj", router="gpt-4o")
+
+        with (
+            patch("codemie.service.llm_service.router_factory.create_router", return_value=NULL_ROUTER),
+            patch("codemie.core.router_chat_model.build_chat_model_for") as mock_build,
+        ):
+            agent._initialize_llm()
+
+        assert mock_build.call_args.kwargs["model_check"] == ModelCheck("proj", router="gpt-4o")
 
     def test_llm_params_temperature_and_top_p_forwarded(self) -> None:
         """temperature and top_p from agent config reach LLMParams unchanged."""
@@ -134,6 +148,7 @@ class TestInitializeLLMUsesRouter:
             model_name="plain-model",
             request_id="req-xyz",
             llm_params=LLMParams(temperature=None, top_p=None),
+            model_check=None,
         )
         assert result is fake_llm
 

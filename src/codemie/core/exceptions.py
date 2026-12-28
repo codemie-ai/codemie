@@ -465,7 +465,7 @@ class ModelNotWhitelistedException(ModelAvailabilityException):
     """Raised when a model is not in the project's whitelist."""
 
     def __init__(self, model_id: str, project_name: str, details: str = "", *, cause: str = ""):
-        """cause replaces the project wording when the cohort refused the model."""
+        """cause replaces the project wording when something other than the project list refused the model."""
         message = (
             f"Model '{model_id}' {cause}"
             if cause
@@ -476,46 +476,56 @@ class ModelNotWhitelistedException(ModelAvailabilityException):
         super().__init__(code=400, message=message, details=details)
 
 
-class NoCommonModelException(ModelAvailabilityException):
-    """Raised when a user's cohort list and their project or personal override list allow no model in common."""
+class NoAllowedModelException(ModelAvailabilityException):
+    """Raised when the source that decides for a cohort-limited user leaves them no usable model."""
 
     def __init__(
         self,
-        cohort_models: Iterable[str],
-        other_models: Iterable[str] | None,
+        source: str,
         *,
-        other_list: str,
         project_name: str = "",
+        empty: bool = False,
         unselectable: Iterable[str] = (),
         reason: str = "",
     ):
-        """other_list names the second list ("project" or "personal override"); other_models None means it
-        sets no limit, so only platform-disabled models or the router rule emptied the cohort. unselectable names
-        the models both lists allow but that cannot be selected for new work (deprecated). reason says why the
-        requested model itself was refused. The model lists are not printed: they grow with the catalog."""
-        if not list(cohort_models):
-            # Only the intersection of several cohorts is empty: a cohort without models limits no one.
-            message = "Your cohorts' model lists have no model in common"
-            action = "Ask an administrator to align the cohorts' model lists."
-        elif other_models is None:
-            message = "None of your cohort's models can be used"
-            action = "Ask an administrator to update your cohort's models."
-        else:
-            if other_list == "project":
-                other = f"the models of project '{project_name}'" if project_name else "the project's models"
-            else:
-                other = f"your {other_list} models"
-            message = f"Your cohort's models and {other} have no model in common"
-            action = "Ask an administrator to align them."
+        """source is "cohort", "project" or "override". unselectable names the models that source allows but that
+        cannot be selected for new work (deprecated); reason says why the requested model itself was refused."""
+        deprecated = list(unselectable)
+        message, action = _no_allowed_model_text(source, project_name, empty, bool(deprecated))
         details = f"{reason}. " if reason else ""
-        if blocked := list(unselectable):
-            message = (
-                "Your cohort's models are all deprecated"
-                if other_models is None
-                else message.replace("have no model in common", "have only deprecated models in common")
-            )
-            details += f"Deprecated: {capped_names(blocked)}. "
+        if deprecated:
+            details += f"Deprecated: {capped_names(deprecated)}. "
         super().__init__(code=400, message=message, details=f"{details}{action}")
+        self.source = source
+
+
+def _no_allowed_model_text(source: str, project_name: str, empty: bool, deprecated: bool) -> tuple[str, str]:
+    """The message of NoAllowedModelException and who can fix it."""
+    if source == "override":
+        return (
+            f"Your personal models in project '{project_name}' are all deprecated"
+            if deprecated
+            else f"None of your personal models in project '{project_name}' can be used",
+            "Ask a project administrator to update your personal model list.",
+        )
+    if source == "project":
+        why = "its model list is empty" if empty else "every model on its list is disabled or no longer available"
+        return (
+            f"The models of project '{project_name}' are all deprecated"
+            if deprecated
+            else f"Project '{project_name}' allows no models: {why}",
+            "Ask a project administrator to update the project's model list.",
+        )
+    if empty:
+        # Only the intersection of several cohorts is empty: a cohort without models limits no one.
+        return (
+            "Your cohorts' model lists have no model in common",
+            "Ask an administrator to align the cohorts' model lists.",
+        )
+    return (
+        "Your cohort's models are all deprecated" if deprecated else "None of your cohort's models can be used",
+        "Ask an administrator to update your cohort's models.",
+    )
 
 
 def capped_names(names: Iterable[str], limit: int = 5) -> str:
@@ -526,13 +536,13 @@ def capped_names(names: Iterable[str], limit: int = 5) -> str:
 
 
 class CohortAccessUnavailableException(ModelAvailabilityException):
-    """Raised when the cohort model lists cannot be read: model access is undecided, so the call does not run."""
+    """Raised when what decides model access cannot be read: access is undecided, so the call does not run."""
 
-    def __init__(self):
+    def __init__(self, what: str = "cohort model lists"):
         super().__init__(
             code=503,
             message="Model access could not be checked",
-            details="The cohort model lists could not be read. Please try again shortly.",
+            details=f"The {what} could not be read. Please try again shortly.",
         )
 
 

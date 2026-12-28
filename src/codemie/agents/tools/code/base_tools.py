@@ -16,17 +16,20 @@ from typing import Callable, List, Optional
 
 from codemie_tools.base.constants import SOURCE_DOCUMENT_KEY, SOURCE_FIELD_KEY, FILE_CONTENT_FIELD_KEY
 from langchain_core.documents import Document
+from pydantic import Field
 
 from codemie.agents.tools.code.tools_models import FilteredDocuments
 from codemie.configs import logger, config
 from codemie.core.dependecies import get_llm_by_credentials
 from codemie.core.models import CodeFields
+from codemie.service.llm.model_check import ModelCheck
 from codemie.templates.coding_prompts import CODE_FILTER_RELEVANCE_PROMPT
 
 
 class BaseCodeToolMixin:
     code_fields: CodeFields
     throw_truncated_error: bool = False
+    model_check: ModelCheck | None = Field(default=None, exclude=True)
     with_filtering: Optional[bool] = False
 
 
@@ -91,7 +94,9 @@ class SearchCodeRepoBaseToolMixin(CodeRepoBaseToolMixin):
             )
             if limit_docs_count:
                 logger.debug(f"Filtering documents limited to count: {limit_docs_count}")
-            llm = get_llm_by_credentials(llm_model=llm_model, request_id=request_id, streaming=False)
+            llm = get_llm_by_credentials(
+                llm_model=llm_model, request_id=request_id, streaming=False, model_check=self.model_check
+            )
             filter_chain = CODE_FILTER_RELEVANCE_PROMPT | llm.with_structured_output(FilteredDocuments)
             logger.debug(
                 f"Initial documents: "

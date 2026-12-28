@@ -14,6 +14,7 @@
 
 """HTTP tests for the platform-admin cohort router (EPMCDME-19240)."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -24,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from codemie.configs import config
 from codemie.core.exceptions import ExtendedHTTPException
+from codemie.repository.user_enrichment_repository import CohortUserSearch
 from codemie.rest_api.models.user_management import UserEnrichment
 from codemie.rest_api.routers import cohorts as cohorts_module
 from codemie.rest_api.security.authentication import admin_access_only, authenticate
@@ -127,10 +129,33 @@ def test_admin_lists_users_with_total_and_minimal_fields(http, role):
             "job_title": "Dev",
             "primary_skill": "Python",
             "job_title_group": "Eng",
+            "in_cohort": False,
         }
     ]
+    assert body["in_cohort_total"] == 0
     args = http.search.call_args.args
     assert args[1:] == ("an", {"country": ["PL", "DE"]}, 1, 50)
+
+
+def test_user_list_for_a_cohort_marks_its_members(http):
+    blank = dict.fromkeys(
+        ("name", "first_name", "last_name", "country", "job_title", "primary_skill", "job_title_group")
+    )
+    rows = [
+        SimpleNamespace(email="a@x.com", in_cohort=True, **blank),
+        SimpleNamespace(email="b@x.com", in_cohort=False, **blank),
+    ]
+    result = CohortUserSearch(rows=rows, total=40, member_total=12)
+    repo = cohorts_module.user_enrichment_repository
+    with patch.object(repo, "search_users_for_cohort", new=AsyncMock(return_value=result)) as search:
+        response = http("admin", "/v1/admin/enrichment-users?cohort_id=c1&q=an&country=PL&page=1&per_page=50")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [(i["email"], i["in_cohort"]) for i in body["items"]] == [("a@x.com", True), ("b@x.com", False)]
+    assert (body["total"], body["in_cohort_total"]) == (40, 12)
+    assert search.call_args.args[1:] == ("c1", "an", {"country": ["PL"]}, 1, 50)
+    http.search.assert_not_called()
 
 
 def test_default_page_size_is_20(http):
@@ -293,6 +318,86 @@ def test_non_admin_gets_403_on_models_routes_and_by_user(cohort_http):
         ("GET", "/v1/admin/cohorts/by-user?email=a@x.com", {}),
     ):
         assert cohort_http("user", method, url, **kw).status_code == 403, url
+
+
+# --- editing (EPMCDME-19241) ------------------------------------------------
+
+
+@pytest.fixture
+def edit():
+    result = cohort_service.CohortStatusResult("c1", "Core", "Ready", None, 7)
+    with patch.object(cohort_service, "edit_cohort", new=AsyncMock(return_value=result)) as mock:
+        yield mock
+
+
+def test_non_admin_gets_403_on_edit(cohort_http, edit):
+    assert cohort_http("user", "PATCH", "/v1/admin/cohorts/c1", json={"name": "Core"}).status_code == 403
+    edit.assert_not_called()
+
+
+def test_edit_returns_the_saved_cohort_and_schedules_nothing(cohort_http, edit):
+    body = {"name": "Core", "filters": {"country": ["PL"]}, "exceptions": ["x@x.com"], "chosen_ids": ["a@x.com"]}
+
+    response = cohort_http("admin", "PATCH", "/v1/admin/cohorts/c1", json=body)
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "id": "c1",
+        "name": "Core",
+        "status": "Ready",
+        "failure_reason": None,
+        "member_count": 7,
+        "model_enforcement_enabled": True,
+        "model_enforcement_notice": None,
+    }
+    selection = cohort_service.CohortSelection({"country": ["PL"]}, ["x@x.com"], ["a@x.com"])
+    assert edit.call_args.args[1:] == ("c1", selection)
+    assert edit.call_args.kwargs == {"name": "Core"}
+    cohort_http.run.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [{}, {"name": None}])
+def test_edit_without_a_name_keeps_it(cohort_http, edit, body):
+    response = cohort_http("admin", "PATCH", "/v1/admin/cohorts/c1", json=body)
+
+    assert response.status_code == 200, response.text
+    assert edit.call_args.args[2] == cohort_service.CohortSelection({}, [], [])
+    assert edit.call_args.kwargs == {"name": None}
+
+
+@pytest.mark.parametrize(
+    "error,code,message",
+    [
+        (cohort_service.CohortValidationError("bad"), 400, "Invalid cohort request"),
+        (cohort_service.DuplicateCohortNameError("dup"), 409, "Cohort name already in use"),
+        (NotFoundException("nope"), 404, "Cohort not found"),
+    ],
+)
+def test_edit_maps_errors(cohort_http, edit, error, code, message):
+    edit.side_effect = error
+
+    response = cohort_http("admin", "PATCH", "/v1/admin/cohorts/c1", json={"name": "Core"})
+
+    assert response.status_code == code, response.text
+    assert response.json()["error"]["message"] == message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"users": ["a@x.com"]},
+        {"name": ""},
+        {"exceptions": ["a@x.com"] * (config.COHORT_MAX_SELECTION + 1)},
+        {"chosen_ids": ["a@x.com"] * (config.COHORT_MAX_SELECTION + 1)},
+        {"filters": {"country": ["PL"] * (config.COHORT_MAX_SELECTION + 1)}},
+    ],
+    ids=["unknown-field", "empty-name", "exceptions", "chosen-ids", "filter-values"],
+)
+def test_edit_rejects_a_malformed_body_before_the_service(cohort_http, edit, body):
+    response = cohort_http("admin", "PATCH", "/v1/admin/cohorts/c1", json=body)
+
+    assert response.status_code == 422, response.text
+    edit.assert_not_called()
 
 
 # --- admin success paths for by-user and models routes (review CR-005) ------
@@ -460,7 +565,12 @@ def _responses(cohort_http, enabled: bool) -> dict[str, dict]:
 
 
 def test_flag_off_writes_are_refused_before_any_read(cohort_http):
-    writes = {"set_models": AsyncMock(), "clear_models": AsyncMock(), "delete_cohort": AsyncMock()}
+    writes = {
+        "edit_cohort": AsyncMock(),
+        "set_models": AsyncMock(),
+        "clear_models": AsyncMock(),
+        "delete_cohort": AsyncMock(),
+    }
     with (
         _flag(False),
         patch.object(cohorts_module, "get_async_session") as session,
@@ -468,6 +578,7 @@ def test_flag_off_writes_are_refused_before_any_read(cohort_http):
     ):
         responses = {
             "create": cohort_http("admin", "POST", "/v1/admin/cohorts", json=CREATE_BODY),
+            "edit": cohort_http("admin", "PATCH", "/v1/admin/cohorts/c1", json={"name": "Core"}),
             "put_models": cohort_http("admin", "PUT", "/v1/admin/cohorts/c1/models", json={"models": ["m1"]}),
             "clear_models": cohort_http("admin", "DELETE", "/v1/admin/cohorts/c1/models"),
             "delete": cohort_http("admin", "DELETE", "/v1/admin/cohorts/c1"),
@@ -517,7 +628,11 @@ def test_flag_on_responses_say_enforcement_is_enabled_without_notice(cohort_http
 @pytest.mark.parametrize(
     "path,expected",
     [
-        ("/v1/admin/enrichment-users", {"items": [], "total": 0, "page": 0, "per_page": 20}),
+        ("/v1/admin/enrichment-users", {"items": [], "total": 0, "in_cohort_total": 0, "page": 0, "per_page": 20}),
+        (
+            "/v1/admin/enrichment-users?cohort_id=c1",
+            {"items": [], "total": 0, "in_cohort_total": 0, "page": 0, "per_page": 20},
+        ),
         ("/v1/admin/enrichment-values?attribute=country", {"attribute": "country", "values": []}),
     ],
 )

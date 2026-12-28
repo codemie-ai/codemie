@@ -335,11 +335,11 @@ def _build_router_model_entry(
     return entry
 
 
-def _augment_models_list_response(body: bytes, user_id: str | None = None, project: str | None = None) -> bytes:
+def _augment_models_list_response(body: bytes, user: User | str | None = None, project: str | None = None) -> bytes:
     """Append configured Switchyard routers to a LiteLLM /v1/models response.
 
-    For a cohort-limited user_id the list is first narrowed to the models and routers a request in project
-    would be allowed (platform, cohort, then the project or the user's override in it).
+    For a cohort-limited user the list is first narrowed to the models and routers a request in project
+    would be allowed.
 
     LiteLLM lists only concrete deployments; routers are virtual models resolved
     inside this proxy and never reach LiteLLM, so a client that validates a
@@ -359,7 +359,7 @@ def _augment_models_list_response(body: bytes, user_id: str | None = None, proje
 
     template = next((entry for entry in data if isinstance(entry, dict)), None)
     routers = llm_service.get_all_routers()
-    narrowed, routers = narrow_models_to_cohort(data, routers, user_id, project)
+    narrowed, routers = narrow_models_to_cohort(data, routers, user, project)
     changed = len(narrowed) != len(data)
     data = narrowed
     payload["data"] = data
@@ -794,6 +794,8 @@ class ProxyCaller:
     `no_retry_on_budget`, when set, makes a non-streaming budget refusal (status >= 400, `error.type ==
     "budget_exceeded"`) carry `x-should-retry: false`, replacing any forwarded value, so the caller's client does
     not retry it; status and body are untouched. The default (every user route) adds none.
+    `model_check_project` names the project whose models the call is held to, whoever pays; it is never an input to
+    attribution. None (every user route) takes the project from `request_info` (`proxy_access_project`).
     """
 
     user: User
@@ -805,6 +807,7 @@ class ProxyCaller:
     refuse_redirects: bool = False
     on_error_response: Callable[[int, bytes, dict[str, Any]], Awaitable[None]] | None = None
     no_retry_on_budget: bool = False
+    model_check_project: str | None = None
 
 
 async def user_proxy_caller(request: Request, user: User = Depends(authenticate)) -> ProxyCaller:
@@ -2386,8 +2389,12 @@ async def _build_proxy_response(
     router_session: RouterProxySession,
     session_id: str | None,
     request_id: str | None,
+    access_project: str | None = None,
 ) -> Response | StreamingResponse:
-    """Dispatch the downstream response into the appropriate client-facing response shape."""
+    """Dispatch the downstream response into the appropriate client-facing response shape.
+
+    access_project is the project whose models /v1/models lists; request_info names the one that pays.
+    """
     # GET /v1/models is a plain pass-through to LiteLLM, which lists only concrete
     # deployments. Switchyard routers are virtual models resolved inside this proxy,
     # so they never appear here — and clients that validate a selected model against
@@ -2397,9 +2404,7 @@ async def _build_proxy_response(
     if response_status == 200 and _is_models_list_endpoint(endpoint):
         raw_models_body = await downstream_response.aread()
         await downstream_response.aclose()
-        augment = partial(
-            _augment_models_list_response, raw_models_body, user.id, proxy_access_project(request_info, user)
-        )
+        augment = partial(_augment_models_list_response, raw_models_body, user, access_project)
         # The cohort read is synchronous: keep it off the event loop (AC9).
         return Response(
             content=await asyncio.to_thread(augment) if cohort_feature_enabled() else augment(),
@@ -2480,8 +2485,10 @@ async def _apply_cohort_step(  # noqa: PLR0913  # the proxy's request state, pas
     body_bytes: bytes,
     request_body: Any,
     path_params: dict | None,
+    access_project: str | None,
 ) -> tuple[bytes, Any]:
-    """Hold the request's model to the user's cohort, returning the body unchanged when the step doesn't apply."""
+    """Hold a cohort-limited user's model to what they may use in access_project; the body is unchanged when the
+    step doesn't apply."""
     form_content_type = next((v for v in request.headers.getlist("content-type") if is_form_media_type(v)), None)
     is_form = form_content_type is not None
     body_unreadable = not is_form and _is_unreadable_body(request, body_bytes, request_body)
@@ -2495,7 +2502,7 @@ async def _apply_cohort_step(  # noqa: PLR0913  # the proxy's request state, pas
             request_info,
             body_bytes,
             request_body,
-            proxy_access_project(request_info, user),
+            access_project,
             path_model=(path_params or {}).get("model_name"),
             can_route=is_routable_endpoint(endpoint),
             form_content_type=form_content_type,
@@ -2541,9 +2548,10 @@ async def _proxy_to_llm_proxy(  # noqa: PLR0913  # collaborators injected explic
     body_bytes, request_body = _strip_body_fields(body_bytes, request_body, caller.strip_body_fields)
     request_info[LLM_MODEL] = _extract_model(request_body, request_info, path_params) or UNKNOWN
 
+    access_project = caller.model_check_project or proxy_access_project(request_info, user)
     # Before routing: a router's classifier is itself a model call, which a refused request must not reach.
     body_bytes, request_body = await _apply_cohort_step(
-        request, endpoint, request_info, user, body_bytes, request_body, path_params
+        request, endpoint, request_info, user, body_bytes, request_body, path_params, access_project
     )
 
     # Router-based model routing: score conversation history and pick model tier.
@@ -2645,6 +2653,7 @@ async def _proxy_to_llm_proxy(  # noqa: PLR0913  # collaborators injected explic
         router_session=router_session,
         session_id=session_id,
         request_id=request_id,
+        access_project=access_project,
     )
     # Streams are never inspected; a read error body is small and already in memory.
     if (

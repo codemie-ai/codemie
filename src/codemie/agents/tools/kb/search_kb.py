@@ -32,6 +32,7 @@ from codemie.datasource.google_doc.google_doc_datasource_processor import Google
 from codemie.datasource.loader.models import is_image_document_metadata
 from codemie.rest_api.models.index import IndexInfo, IndexInfoType
 from codemie.service.file_service.file_service import FileService
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.search_and_rerank import SearchAndRerankKB
 from codemie.service.search_and_rerank.confluence import SearchAndRerankConfluence
 from codemie.service.search_and_rerank.marketplace import SearchAndRerankMarketplace
@@ -132,6 +133,7 @@ class SearchKBTool(CodeMieTool, DatasourceHealthMixin):
     response_format: str = "content_and_artifact"
     index_info: IndexInfo | None = None
     llm_model: str | None = None
+    model_check: ModelCheck | None = Field(default=None, exclude=True)
     base_name: str = "search_kb"
     name_template: str = base_name + "_{}"
     tokens_size_limit: int = Field(default_factory=lambda: 20000)
@@ -197,6 +199,7 @@ class SearchKBTool(CodeMieTool, DatasourceHealthMixin):
                 llm_model=self.llm_model,
                 top_k=10,  # TODO: make it configurable
                 request_id=request_id,
+                model_check=self.model_check,
             )
             data = search.execute()
             totals = getattr(search, "source_chunk_totals", None)
@@ -325,7 +328,9 @@ class SearchKBTool(CodeMieTool, DatasourceHealthMixin):
 
     def process_llm_routing_index(self, query: str, kb_index):
         request_id = self.metadata.get(REQUEST_ID)
-        llm = get_llm_by_credentials(llm_model=self.llm_model, request_id=request_id, streaming=False)
+        llm = get_llm_by_credentials(
+            llm_model=self.llm_model, request_id=request_id, streaming=False, model_check=self.model_check
+        )
         factory = _LLM_ROUTING_PROCESSOR_FACTORIES.get(kb_index.index_type)
         if factory is None:
             raise ToolException(f"LLM routing is not supported for index type '{kb_index.index_type}'")

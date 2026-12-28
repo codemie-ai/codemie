@@ -14,10 +14,10 @@
 
 """Who a model call acts for, and what is read for them once per request or job.
 
-A model-access scope holds the user id, the cohort entry (read at most once, on first use) and the user's
-model overrides. It is a context variable, so asyncio.to_thread shares it; a plain thread shares it only after
-restore_logging_context re-enters a snapshot taken with copy_logging_context. Nothing survives the scope, so a
-deleted cohort applies from the next request.
+A model-access scope holds the user (loaded at most once when only the id is known), the cohort entry (read at
+most once, on first use) and the user's model overrides. It is a context variable, so asyncio.to_thread shares it;
+a plain thread shares it only after restore_logging_context re-enters a snapshot taken with copy_logging_context.
+Nothing survives the scope, so a deleted cohort applies from the next request.
 
 `None`, `''` and `'-'` all mean no identity: the cohort step is skipped, logged with its call site and counted.
 A failed cohort read refuses the call with CohortAccessUnavailableException (503, retryable): it is logged and
@@ -41,6 +41,7 @@ from codemie.service.monitoring.metrics_constants import COHORT_STEP_SKIPPED_TOT
 
 if TYPE_CHECKING:
     from codemie.rest_api.models.user_model_override import UserModelOverride
+    from codemie.rest_api.security.user import User
 
 COHORT_FEATURE = "cohortsEnabled"
 _NO_IDENTITY = (None, "", "-")
@@ -51,11 +52,21 @@ def _normalise(user_id: str | None) -> str | None:
     return None if user_id in _NO_IDENTITY else str(user_id)
 
 
+def _identity(user: User | str | None) -> tuple[str | None, User | None]:
+    """The normalised id and, when one was given, the user object."""
+    if user is None or isinstance(user, str):
+        return _normalise(user), None
+    user_id = _normalise(getattr(user, "id", None))
+    return user_id, user if user_id is not None else None
+
+
 @dataclass
 class ModelAccessScope:
     """One request's or job's model-access state."""
 
     user_id: str | None = None
+    user: User | None = field(default=None, repr=False)
+    user_missing: bool = False
     cohort: Any = _UNREAD
     overrides: dict[tuple[str, str], UserModelOverride | None] = field(default_factory=dict)
 
@@ -64,9 +75,10 @@ _scope: ContextVar[ModelAccessScope | None] = ContextVar("model_access_scope", d
 
 
 @contextmanager
-def model_access_scope(user_id: str | None) -> Iterator[None]:
-    """Open a fresh scope acting for user_id for the duration of the block."""
-    token = _scope.set(ModelAccessScope(user_id=_normalise(user_id)))
+def model_access_scope(user: User | str | None) -> Iterator[None]:
+    """Open a fresh scope acting for the user, or for the user id, for the duration of the block."""
+    user_id, known_user = _identity(user)
+    token = _scope.set(ModelAccessScope(user_id=user_id, user=known_user))
     try:
         yield
     finally:
@@ -83,21 +95,52 @@ def enter_scope(scope: ModelAccessScope | None) -> None:
     _scope.set(scope)
 
 
-def set_scope_user(user_id: str | None) -> None:
+def set_scope_user(user: User | str | None) -> None:
     """Set who the open scope acts for, once authentication knows; a different user is read afresh."""
     scope = _scope.get()
     if scope is None:
         return
-    normalised = _normalise(user_id)
-    if normalised != scope.user_id:
-        scope.user_id = normalised
+    user_id, known_user = _identity(user)
+    if user_id != scope.user_id:
+        scope.user_id = user_id
         scope.cohort = _UNREAD
+    elif known_user is None:
+        return
+    scope.user = known_user
+    scope.user_missing = False
 
 
 def current_user_id() -> str | None:
     """The user the open scope acts for, or None when there is no scope or no identity."""
     scope = _scope.get()
     return scope.user_id if scope is not None else None
+
+
+def _load_user(user_id: str) -> User | None:
+    from codemie.clients.postgres import get_session
+    from codemie.service.user.user_by_id_loader import load_user_by_id
+
+    with get_session() as session:
+        return load_user_by_id(session, user_id).user
+
+
+def _scope_user(scope: ModelAccessScope) -> User | None:
+    """The scope's user, loaded by id at most once; a failed load is not remembered."""
+    if scope.user is None and scope.user_id is not None and not scope.user_missing:
+        scope.user = _load_user(scope.user_id)
+        scope.user_missing = scope.user is None
+    return scope.user
+
+
+def has_project_access(user_id: str | None, project_name: str) -> bool:
+    """Whether the user (None: the scope's user) has access to the project; False when no active user is found."""
+    scope = _scope.get()
+    wanted = _normalise(user_id)
+    if scope is not None and wanted in (None, scope.user_id):
+        user = _scope_user(scope)
+    else:
+        user = _load_user(wanted) if wanted is not None else None
+    return user is not None and user.has_access_to_application(project_name)
 
 
 def _report_skip(call_site: str, reason: str) -> None:

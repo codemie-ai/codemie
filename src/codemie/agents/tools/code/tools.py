@@ -110,7 +110,9 @@ class GetRepoFileTreeToolV2(CodeMieTool, DatasourceHealthMixin, CodeRepoBaseTool
             task = f"Initial user input: {self.user_input}, \n Rephrased query: {query}"
             llm_model = self.metadata.get("llm_model", llm_service.default_llm_model)
             request_id = self.metadata.get(REQUEST_ID, "")
-            llm = get_llm_by_credentials(llm_model=llm_model, request_id=request_id, streaming=False)
+            llm = get_llm_by_credentials(
+                llm_model=llm_model, request_id=request_id, streaming=False, model_check=self.model_check
+            )
             filter_chain = REPO_TREE_FILTER_RELEVANCE_PROMPT | llm.with_structured_output(FilteredDocuments)
             batches = self._create_batches(
                 sources, max_tokens=self.max_tokens_per_batch, calculate_tokens_count=self.calculate_tokens_count

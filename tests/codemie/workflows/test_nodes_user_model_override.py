@@ -14,13 +14,20 @@
 
 """User model override resolution in state processor, summarize and result finalizer nodes."""
 
-from unittest.mock import Mock, patch
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import Mock, PropertyMock, patch
 
 import pytest
 
-from codemie.core.exceptions import NoCommonModelException, NotFoundException
+from codemie.configs.llm_config import LLMModel, ModelStatus
+from codemie.core.exceptions import CohortAccessUnavailableException, NoAllowedModelException
+from codemie.core.workflow_models import WorkflowAssistant
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.service.llm.model_access_context import model_access_scope
-
+from codemie.service.llm.model_check import ModelCheck
+from codemie.service.llm_service.llm_service import LLMService, llm_service
+from codemie.workflows.nodes.agent_node import AgentNode
 from codemie.workflows.nodes.result_finalizer_node import ResultFinalizerNode
 from codemie.workflows.nodes.state_processor_node import StateProcessorNode
 from codemie.workflows.nodes.summarize_conversation_node import (
@@ -156,118 +163,179 @@ def test_summarize_conversation_node_without_override_uses_project_resolution():
     assert service.resolve_model_for_execution.call_args.kwargs["requested_model"] == "cfg-model"
 
 
+MA = "codemie.service.llm.model_access"
+MAS = "codemie.service.llm.model_availability_service"
+CTX = "codemie.service.llm.model_access_context"
+
+
+@pytest.fixture
+def demo():
+    """Project "demo" and a user whose cohort has only haiku; the test sets the list, the override and the cohort."""
+    state = SimpleNamespace(allowed=None, default=None, override=None, cohort={"haiku"}, broken=False)
+    catalog = [
+        LLMModel(base_name=name, deployment_name=f"{name}-dep", enabled=True, status=ModelStatus.ENABLED)
+        for name in ("haiku", "sonnet", "opus")
+    ]
+
+    def project(name):
+        if state.broken:
+            raise RuntimeError("db down")
+        return SimpleNamespace(id=name, name=name, allowed_models=state.allowed, default_model=state.default)
+
+    def cohort(_user_id):
+        if state.cohort == "unreadable":
+            raise RuntimeError("db down")
+        return CohortLimit(frozenset(state.cohort)) if state.cohort is not None else None
+
+    with ExitStack() as stack:
+        for context in (
+            patch(f"{MA}.customer_config", is_feature_enabled=Mock(return_value=True)),
+            patch(f"{MAS}.customer_config", is_feature_enabled=Mock(return_value=True)),
+            patch(f"{CTX}.customer_config", is_feature_enabled=Mock(return_value=True)),
+            patch(f"{CTX}.cohort_list_for_user", side_effect=cohort),
+            patch(f"{MA}.has_project_access", return_value=True),
+            patch(f"{MA}.load_user_override", side_effect=lambda *_: state.override),
+            patch(f"{MAS}.load_user_override", side_effect=lambda *_: state.override),
+            patch(f"{MA}.BaseMonitoringService.send_count_metric"),
+            patch(f"{MAS}.BaseMonitoringService.send_count_metric"),
+            patch(f"{MAS}.Application.get_by_id", side_effect=project),
+            patch.object(llm_service, "get_all_llm_model_info", return_value=catalog),
+            patch.object(llm_service, "get_llm_routers", return_value=[]),
+            patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="haiku"),
+            model_access_scope("user-1"),
+        ):
+            stack.enter_context(context)
+        yield state
+
+
+def _state_processor_model(requested, **node_fields):
+    return _node(StateProcessorNode, **node_fields)._resolve_actual_model(Mock(model=requested))
+
+
+def _agent_node_model(requested):
+    """The agent node resolves with fail_open: a failed resolution keeps the requested model."""
+    assistant = WorkflowAssistant(id="a", assistant_id="a-1", model=requested)
+    return _node(AgentNode)._resolve_workflow_assistant_model(assistant).model
+
+
 class TestCohortBackstopInNodes:
-    """The node resolvers apply the cohort step after their own resolution, and fail-open never hides it."""
+    """For a cohort-limited user a node takes the model the workflow's project allows, in one resolution."""
 
-    MA = "codemie.service.llm.model_access"
+    @pytest.mark.parametrize("resolve", [_state_processor_model, _agent_node_model])
+    def test_a_listed_model_outside_the_cohort_is_kept(self, demo, resolve):
+        demo.allowed, demo.default = ["sonnet", "opus"], "sonnet"
 
-    def _env(self, cohort):
-        from contextlib import ExitStack
-        from unittest.mock import PropertyMock
+        assert resolve("opus") == "opus"
 
-        from codemie.configs.llm_config import LLMModel, ModelStatus
-        from codemie.service.llm_service.llm_service import LLMService, llm_service
+    @pytest.mark.parametrize("resolve", [_state_processor_model, _agent_node_model])
+    def test_a_model_outside_the_list_gets_the_project_default(self, demo, resolve):
+        demo.allowed, demo.default = ["opus", "sonnet"], "sonnet"
 
-        catalog = [
-            LLMModel(base_name=n, deployment_name=f"{n}-dep", enabled=True, status=ModelStatus.ENABLED)
-            for n in ("haiku", "sonnet")
-        ]
-        stack = ExitStack()
-        cfg = stack.enter_context(patch(f"{self.MA}.customer_config"))
-        cfg.is_feature_enabled.return_value = True
-        stack.enter_context(patch(f"{self.MA}.cohort_list", return_value=cohort))
-        stack.enter_context(patch("codemie.workflows.nodes.base_node.cohort_list", return_value=cohort))
-        mas_cfg = stack.enter_context(patch("codemie.service.llm.model_availability_service.customer_config"))
-        mas_cfg.is_feature_enabled.return_value = True
-        from codemie.service.llm.model_availability_service import PolicyMode, ProjectModelPolicy
+        assert resolve("haiku") == "sonnet"
 
-        stack.enter_context(
-            patch(
-                "codemie.service.llm.model_availability_service.ProjectModelPolicy.for_project",
-                return_value=ProjectModelPolicy(
-                    mode=PolicyMode.UNRESTRICTED, allowed_models=[], default_model=None, project_name="demo"
-                ),
-            )
-        )
-        stack.enter_context(patch(f"{self.MA}.load_user_override", return_value=None))
-        stack.enter_context(patch(f"{self.MA}.BaseMonitoringService.send_count_metric"))
-        stack.enter_context(patch.object(llm_service, "get_all_llm_model_info", return_value=catalog))
-        stack.enter_context(patch.object(llm_service, "get_llm_routers", return_value=[]))
-        stack.enter_context(
-            patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="sonnet")
-        )
-        return stack
+    def test_a_personal_override_decides_alone(self, demo):
+        demo.allowed, demo.default = ["sonnet"], "sonnet"
+        demo.override = SimpleNamespace(allowed_models=["opus"], default_model="opus")
 
-    def test_resolved_model_outside_the_cohort_is_swapped(self):
-        node = _node(StateProcessorNode)
-        with self._env(frozenset({"haiku"})), patch(SERVICE) as service:
-            service.resolve_user_override_model.return_value = None
-            service.resolve_model_for_execution.return_value = ("sonnet", False)
-            with model_access_scope("user-1"):
-                assert node.resolve_execution_model("sonnet")[0] == "haiku"
+        assert _state_processor_model("sonnet") == "opus"
 
-    def test_fail_open_resolver_still_raises_when_nothing_is_allowed(self):
-        node = _node(StateProcessorNode)
-        project = Mock(allowed_models=["sonnet"], default_model="sonnet")
-        project.id = project.name = "demo"
-        with (
-            self._env(frozenset({"haiku"})),
-            patch(SERVICE) as service,
-            patch("codemie.service.llm.model_availability_service.ProjectModelPolicy.for_project") as for_project,
-        ):
-            from codemie.service.llm.model_availability_service import PolicyMode, ProjectModelPolicy
+    def test_an_override_with_only_dead_models_is_ignored(self, demo):
+        demo.allowed, demo.default = ["sonnet"], "sonnet"
+        demo.override = SimpleNamespace(allowed_models=["retired"], default_model="retired")
 
-            for_project.return_value = ProjectModelPolicy(
-                mode=PolicyMode.WHITELIST, allowed_models=["sonnet"], default_model="sonnet", project_name="demo"
-            )
-            service.resolve_model_for_execution.side_effect = NotFoundException("gone")
-            service.resolve_user_override_model.return_value = None
-            with model_access_scope("user-1"), pytest.raises(NoCommonModelException):
-                node.resolve_execution_model("sonnet", fail_open=True)
+        assert _state_processor_model("haiku") == "sonnet"
 
-    @pytest.mark.parametrize("method", ["resolve_execution_model", "resolve_user_override_model"])
-    def test_fail_open_honours_a_broken_project_in_the_cohort_step(self, method):
-        """CR-012: only NoCommonModelException escapes fail_open; a broken project degrades this node's model."""
-        node = _node(StateProcessorNode)
-        with (
-            self._env(frozenset({"haiku"})),
-            patch(SERVICE) as service,
-            patch(
-                "codemie.service.llm.model_availability_service.ProjectModelPolicy.for_project",
-                side_effect=NotFoundException("gone"),
+    def test_a_global_workflow_uses_the_cohort(self, demo):
+        demo.allowed, demo.default = ["sonnet"], "sonnet"
+
+        assert _state_processor_model("sonnet", is_global=True) == "haiku"
+
+    def test_no_cohort_limit_leaves_the_result_unchanged(self, demo):
+        demo.cohort = None
+        demo.allowed, demo.default = ["sonnet"], "sonnet"
+        project_model = _state_processor_model("opus")
+        demo.override = SimpleNamespace(allowed_models=["opus"], default_model="opus")
+
+        assert (project_model, _state_processor_model("sonnet")) == ("sonnet", "opus")
+
+    @pytest.mark.parametrize("resolve", [_state_processor_model, _agent_node_model])
+    @pytest.mark.parametrize(
+        ("allowed", "message"),
+        [
+            ([], "Project 'demo' allows no models: its model list is empty"),
+            (
+                ["retired"],
+                "Project 'demo' allows no models: every model on its list is disabled or no longer available",
             ),
-        ):
-            service.resolve_model_for_execution.return_value = ("sonnet", False)
-            service.resolve_user_override_model.return_value = "sonnet"
-            with model_access_scope("user-1"):
-                result = getattr(node, method)("sonnet", fail_open=True)
+        ],
+        ids=["empty_list", "dead_models"],
+    )
+    def test_a_project_without_a_usable_model_stops_the_node(self, demo, resolve, allowed, message):
+        demo.allowed, demo.default = allowed, "retired"
 
-        assert (result[0] if isinstance(result, tuple) else result) == "sonnet"
+        with pytest.raises(NoAllowedModelException) as caught:
+            resolve("haiku")
 
-    def test_without_fail_open_a_broken_project_in_the_cohort_step_raises(self):
+        assert caught.value.message == message
+
+    @pytest.mark.parametrize("resolve", [_state_processor_model, _agent_node_model])
+    def test_an_unreadable_cohort_does_not_matter_where_the_project_list_decides(self, demo, resolve):
+        demo.cohort = "unreadable"
+        demo.allowed, demo.default = ["sonnet", "opus"], "sonnet"
+
+        assert resolve("opus") == "opus"
+
+    def test_an_unreadable_cohort_is_a_retryable_refusal_where_it_decides(self, demo):
+        demo.cohort = "unreadable"
+
+        with pytest.raises(CohortAccessUnavailableException) as caught:
+            _state_processor_model("opus")
+
+        assert caught.value.code == 503
+
+    def test_a_broken_project_is_a_retryable_refusal(self, demo):
+        demo.broken = True
+
+        with pytest.raises(CohortAccessUnavailableException) as caught:
+            _state_processor_model("sonnet")
+
+        assert caught.value.code == 503
+
+    def test_a_broken_project_keeps_the_requested_model_where_the_node_continues(self, demo):
+        demo.broken = True
+
+        assert _agent_node_model("sonnet") == "sonnet"
+
+    def test_the_final_check_keeps_the_model_a_state_processor_resolved(self, demo):
+        demo.allowed, demo.default = ["sonnet", "opus"], "sonnet"
         node = _node(StateProcessorNode)
+        node.request_id = "req"
+        custom_node = SimpleNamespace(model="opus", config={"output_template": ""})
         with (
-            self._env(frozenset({"haiku"})),
-            patch(SERVICE) as service,
-            patch(
-                "codemie.service.llm.model_availability_service.ProjectModelPolicy.for_project",
-                side_effect=NotFoundException("gone"),
-            ),
+            patch.object(node, "_fetch_states", return_value=[]),
+            patch("codemie.enterprise.litellm.get_litellm_chat_model") as provider,
         ):
-            service.resolve_model_for_execution.return_value = ("sonnet", False)
-            with model_access_scope("user-1"), pytest.raises(NotFoundException):
-                node.resolve_execution_model("sonnet")
+            node.execute({}, {"custom_node": custom_node})
 
-    def test_no_cohort_leaves_the_resolution_unchanged(self):
-        node = _node(StateProcessorNode)
-        with self._env(None), patch(SERVICE) as service:
-            service.resolve_model_for_execution.return_value = ("sonnet", False)
-            with model_access_scope("user-1"):
-                assert node.resolve_execution_model("sonnet") == ("sonnet", False)
+        assert provider.call_args.kwargs["llm_model_details"].base_name == "opus"
 
-    def test_user_override_result_outside_the_cohort_is_swapped(self):
+
+class TestModelCheck:
+    @pytest.mark.parametrize(("is_global", "expected"), [(False, ModelCheck("demo")), (True, ModelCheck())])
+    def test_a_node_checks_models_in_the_workflows_project(self, is_global, expected):
+        assert _node(StateProcessorNode, is_global=is_global).model_check == expected
+
+    def test_a_node_without_a_workflow_config_has_no_check(self):
         node = _node(StateProcessorNode)
-        with self._env(frozenset({"haiku"})), patch(SERVICE) as service:
-            service.resolve_user_override_model.return_value = "sonnet"
-            with model_access_scope("user-1"):
-                assert node.resolve_user_override_model("sonnet") == "haiku"
+        node.workflow_config = None
+
+        assert node.model_check is None
+
+    @pytest.mark.parametrize("summarize", ["_summarize_single", "_summarize_in_batches"])
+    def test_a_history_summary_is_built_with_the_workflows_project(self, summarize):
+        node = _node(SummarizeConversationCommandNode)
+        node.request_id = "req"
+        with patch("codemie.workflows.nodes.summarize_conversation_node.get_llm_by_credentials") as get_llm:
+            getattr(node, summarize)([], "opus")
+
+        get_llm.assert_called_once_with(request_id="req", llm_model="opus", model_check=ModelCheck("demo"))

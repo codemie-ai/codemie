@@ -31,6 +31,7 @@ from codemie.rest_api.models.index import CodeIndexInfo, KnowledgeBaseIndexInfo,
 from codemie.rest_api.security.user import User
 from codemie_tools.data_management.workspace.tools_vars import GENERATE_WORKSPACE_IMAGE_TOOL_V2
 from codemie.service.skill_workspace_preparation import _is_tool_selected
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.tools.toolkit_service import ToolkitService
 
 pytestmark = pytest.mark.usefixtures("model_override_features_off")
@@ -3572,7 +3573,9 @@ class TestBuildOcrModel:
         ):
             svc.get_multimodal_llm_names.return_value = {'vision-ok', 'vision'}
             assert ToolkitService._build_ocr_model('vision-ok', 'req') is build.return_value
-            build.assert_called_once_with(llm_model='vision-ok', streaming=False, request_id='req')
+            build.assert_called_once_with(
+                llm_model='vision-ok', streaming=False, request_id='req', model_check=ModelCheck()
+            )
 
     def test_builds_model_referenced_by_base_name(self):
         with (
@@ -3581,7 +3584,9 @@ class TestBuildOcrModel:
         ):
             svc.get_multimodal_llm_names.return_value = {'vision-ok', 'vision'}
             assert ToolkitService._build_ocr_model('vision', 'req') is build.return_value
-            build.assert_called_once_with(llm_model='vision', streaming=False, request_id='req')
+            build.assert_called_once_with(
+                llm_model='vision', streaming=False, request_id='req', model_check=ModelCheck()
+            )
 
 
 class TestBuildOcrModelProjectWhitelist:
@@ -3614,7 +3619,9 @@ class TestBuildOcrModelProjectWhitelist:
     def test_builds_model_the_project_allows(self):
         self._build(allowed_models=['vision-ok', 'gpt-4'])
 
-        self.build.assert_called_once_with(llm_model='vision-ok', streaming=False, request_id='req')
+        self.build.assert_called_once_with(
+            llm_model='vision-ok', streaming=False, request_id='req', model_check=ModelCheck('proj')
+        )
         self.flag.assert_called_once_with('projectModelOverride')
         self.get_by_id.assert_called_once_with('proj')
 
@@ -3628,7 +3635,9 @@ class TestBuildOcrModelProjectWhitelist:
     def test_whitelist_without_default_still_checks_membership_only(self):
         self._build(allowed_models=['vision-ok'], default_model=None)
 
-        self.build.assert_called_once_with(llm_model='vision-ok', streaming=False, request_id='req')
+        self.build.assert_called_once_with(
+            llm_model='vision-ok', streaming=False, request_id='req', model_check=ModelCheck('proj')
+        )
 
     def test_whitelist_without_default_rejects_excluded_model(self):
         with pytest.raises(ModelNotWhitelistedException):
@@ -3698,7 +3707,7 @@ class TestBuildOcrModelProjectWhitelist:
             )
         tool.ocr_model_factory("vision-x")
 
-        mock_build.assert_called_once_with("vision-x", "r", "project-x", "u")
+        mock_build.assert_called_once_with("vision-x", "r", "project-x", "u", None)
 
 
 class TestBuildOcrModelUserOverride:
@@ -3725,7 +3734,9 @@ class TestBuildOcrModelUserOverride:
 
         self.allows.assert_called_once_with('vision-ok', 'u1', 'proj')
         self.project_check.assert_not_called()
-        self.build.assert_called_once_with(llm_model='vision-ok', streaming=False, request_id='req')
+        self.build.assert_called_once_with(
+            llm_model='vision-ok', streaming=False, request_id='req', model_check=ModelCheck('proj')
+        )
 
     def test_override_excluding_the_model_rejects_it(self):
         with pytest.raises(ModelNotWhitelistedException) as info:

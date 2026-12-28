@@ -208,7 +208,9 @@ class ToolNode(BaseNode[AgentMessages]):
             is_global=bool(self.workflow_config.is_global),
             created_by_user_id=self.workflow_config.created_by.user_id if self.workflow_config.created_by else None,
         )
-        toolkits = ToolkitService.get_toolkit_methods(request_headers=self.request_headers)
+        toolkits = ToolkitService.get_toolkit_methods(
+            request_headers=self.request_headers, model_check=self.model_check
+        )
 
         file_objects = (
             build_unique_file_objects_list(
@@ -226,6 +228,7 @@ class ToolNode(BaseNode[AgentMessages]):
                 self.user,
                 self.execution_id,
                 request_headers=self.request_headers,
+                model_check=self.model_check,
             )
         else:
             tool = ToolsService.find_tool_from_config(
@@ -236,6 +239,7 @@ class ToolNode(BaseNode[AgentMessages]):
                 self.workflow_config.project,
                 owner_user_id=owner_user_id,
                 execution_id=self.execution_id,
+                model_check=self.model_check,
             )
 
         # Direct assignment is required here: CodeExecutorTool.__init__ ignores the `config`

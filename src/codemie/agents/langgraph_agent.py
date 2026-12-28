@@ -88,6 +88,7 @@ from codemie.agents.agent_runtime_utils import (
     serialize_messages,
     serialize_response,
     serialize_tool_calls,
+    set_declared_fields,
     transform_history,
     truncate_log_value,
     capture_run_context,
@@ -134,6 +135,7 @@ from codemie.service.dynamic_config_service import DynamicConfigService
 from codemie.service.headroom.hook import build_headroom_pre_model_hook
 from codemie.service.headroom.models import ResolvedHeadroomConfig
 from codemie.service.file_service.image_service import ImageService
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import LLMService
 from codemie.service.llm_service.utils import set_llm_context
 from codemie.service.spend.traffic_class import TrafficOrigin
@@ -190,6 +192,9 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
     #: The origin in force where this agent was built, replayed on the thread that runs it. Class
     #: level so an agent assembled without `__init__` still answers None rather than raising.
     _origin: TrafficOrigin | None = None
+
+    #: The project and router this agent's model is checked with. Class level for the same reason as `_origin`.
+    model_check: ModelCheck | None = None
 
     #: The tools-left-out notice went out. Class level for the same reason as `_origin`.
     _tools_left_out_notified: bool = False
@@ -252,6 +257,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         billing_assistant: Optional[AssistantBase] = None,
         headroom_config: ResolvedHeadroomConfig | None = None,
         tools_dropped_at_lookup: bool = False,
+        model_check: ModelCheck | None = None,
     ):
         ensure_langgraph_supervisor_compatibility()
 
@@ -294,6 +300,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
         self.billing_assistant = billing_assistant
         self.override_global_checkpointer = override_global_checkpointer
         self.trace_context = trace_context
+        self.model_check = model_check
         capture_run_context(self)  # origin and model-access scope, re-entered by with_captured_origin
         self._current_llm_run_id: uuid.UUID | None = None  # tracks active LLM invocation
         self._last_truncated: bool = False
@@ -303,6 +310,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             ConversationHistoryCompactionService.build_langgraph_pre_model_hook(
                 llm_model=llm_model,
                 request_id=request_uuid,
+                model_check=model_check,
             )
             if self._is_conversation_replay_v2_enabled()
             else None
@@ -798,6 +806,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             model_name=self.llm_model,
             request_id=self.request_uuid,
             llm_params=LLMParams(temperature=self.temperature, top_p=self.top_p, effort=self.effort),
+            model_check=self.model_check,
         )
 
     ###### Called by external entities ######
@@ -1723,8 +1732,7 @@ class LangGraphAgent(ToolCallConfirmationMixin, WorkspaceAwareAgent):
             if hasattr(tool, OUTPUT_FORMAT):
                 tool.metadata[OUTPUT_FORMAT] = tool.output_format
 
-            if hasattr(tool, 'throw_truncated_error'):
-                tool.throw_truncated_error = self.throw_truncated_error
+            set_declared_fields(tool, throw_truncated_error=self.throw_truncated_error, model_check=self.model_check)
 
             apply_assistant_tokens_limit(tool, self.assistant.tools_tokens_size_limit if self.assistant else None)
 

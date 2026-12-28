@@ -33,6 +33,7 @@ from codemie.core.constants import REQUEST_ID
 from codemie.core.dependecies import get_llm_by_credentials
 from codemie.core.models import CodeFields
 from codemie.rest_api.models.index import IndexInfo
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.templates.coding_prompts import CODE_SUMMARY_PROMPT
 
@@ -43,8 +44,8 @@ class FileResult(TypedDict):
     file_name: str
 
 
-def build_chain(llm_model: str, request_id: str):
-    llm = get_llm_by_credentials(llm_model=llm_model, request_id=request_id, streaming=False)
+def build_chain(llm_model: str, request_id: str, model_check: ModelCheck | None = None):
+    llm = get_llm_by_credentials(llm_model=llm_model, request_id=request_id, streaming=False, model_check=model_check)
     summary_chain = CODE_SUMMARY_PROMPT | llm | StrOutputParser()
     return summary_chain
 
@@ -94,6 +95,7 @@ class ReadFileFromStorageWithSummaryTool(BaseReadFileTool):
     name: str = READ_FILES_WITH_SUMMARY_TOOL.name
     description: str = READ_FILES_WITH_SUMMARY_TOOL.description
     args_schema: Optional[Type[BaseModel]] = ReadFilesWithSummaryInput
+    model_check: ModelCheck | None = Field(default=None, exclude=True)
 
     def execute(self, file_path: str, summarization_instructions: str, **kwargs) -> str:
         results = get_repo_files_by_search_phrase_path(code_fields=self.code_fields, search_phrase=file_path)
@@ -124,7 +126,7 @@ class ReadFileFromStorageWithSummaryTool(BaseReadFileTool):
 
         llm_model = self.metadata.get("llm_model", llm_service.default_llm_model)
         request_id = self.metadata.get(REQUEST_ID, "")
-        summary_chain = build_chain(llm_model, request_id)
+        summary_chain = build_chain(llm_model, request_id, self.model_check)
 
         for batch in batches:
             batch_content = self.format_results(batch)

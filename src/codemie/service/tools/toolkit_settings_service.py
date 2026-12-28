@@ -26,6 +26,7 @@ from codemie_tools.git.repo_scope import AZURE_DEVOPS_NOT_SUPPORTED_MESSAGE, Rep
 from codemie_tools.git.toolkit import GitToolkit
 from langchain_core.tools import BaseTool
 
+from codemie.agents.agent_runtime_utils import set_declared_fields
 from codemie.agents.tools.code.code_toolkit import CodeToolkit
 from codemie.configs import config, logger
 from codemie.configs.llm_config import is_unavailable
@@ -39,6 +40,7 @@ from codemie.rest_api.security.user import User
 from codemie.service.llm.model_access import ModelAccess
 from codemie.service.llm.model_access_context import current_user_id
 from codemie.service.llm.model_availability_service import cohort_model_access
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.artifact_publisher import ArtifactPublisherService
 
@@ -80,7 +82,7 @@ class ToolkitSettingService:
         """Use the first configured image model that is not administratively disabled.
 
         For a cohort-limited user it must also be allowed, else the first allowed image model is used; None when
-        the cohort allows no image model."""
+        the cohort allows no image model or could not be read."""
         candidates = [
             model
             for model in (
@@ -211,6 +213,7 @@ class ToolkitSettingService:
         assistant_id: str | None = None,
         is_react: bool = True,
         tools_config: List[ToolConfig] | None = None,
+        model_check: ModelCheck | None = None,
     ):
         from codemie.service.settings.settings import SettingsService
 
@@ -237,7 +240,7 @@ class ToolkitSettingService:
             azure_devops_organization_url = f"{azure_devops_creds.base_url}/{azure_devops_creds.organization}"
             azure_devops_project = azure_devops_creds.project
 
-        chat_model = get_llm_by_credentials(llm_model=llm_model, request_id=request_uuid)
+        chat_model = get_llm_by_credentials(llm_model=llm_model, request_id=request_uuid, model_check=model_check)
         configs = {
             "repo_type": indexed_repo.get_type(),
             "base_branch": indexed_repo.branch,
@@ -270,6 +273,7 @@ class ToolkitSettingService:
         llm_model: Any,
         request_uuid: str,
         assistant_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseTool]:
         """Git tools without a Code data source: the pinned integration supplies provider and credentials,
         and every tool call names its repository (see codemie_tools.git.repo_scope).
@@ -280,7 +284,7 @@ class ToolkitSettingService:
         """
         try:
             return cls._build_git_tools_for_integration(
-                user_id, project_name, setting_id, llm_model, request_uuid, assistant_id
+                user_id, project_name, setting_id, llm_model, request_uuid, assistant_id, model_check
             )
         except AzureDevOpsIntegrationUnsupported:
             raise  # the caller keeps the tools visible and reports this on use
@@ -361,14 +365,19 @@ class ToolkitSettingService:
         llm_model: Any,
         request_uuid: str,
         assistant_id: str | None,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseTool]:
         integration, integration_url, provider, git_configs = cls._resolve_git_integration(
             user_id, project_name, setting_id, assistant_id
         )
         repo_pool = RepoWrapperPool(provider.value, integration_url, git_configs)
         configs = {**integration, "repo_link": integration_url}
-        chat_model = get_llm_by_credentials(llm_model=llm_model, request_id=request_uuid)
-        return GitToolkit.get_per_call_toolkit(configs=configs, repo_pool=repo_pool, llm_model=chat_model).get_tools()
+        chat_model = get_llm_by_credentials(llm_model=llm_model, request_id=request_uuid, model_check=model_check)
+        tools = GitToolkit.get_per_call_toolkit(configs=configs, repo_pool=repo_pool, llm_model=chat_model).get_tools()
+        # The GitLab update tools keep only the model's name and check it again when they run.
+        for tool in tools:
+            set_declared_fields(tool, model_check=model_check)
+        return tools
 
     @classmethod
     def get_file_system_toolkit(  # noqa: PLR0913 - request-scoped dependencies of the toolkit
@@ -381,6 +390,7 @@ class ToolkitSettingService:
         tools_config: List[ToolConfig] | None = None,
         input_files: List[FileObject] | None = None,
         conversation_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ):
         from codemie.service.settings.settings import SettingsService
 
@@ -406,7 +416,9 @@ class ToolkitSettingService:
         if file_config:
             configs["root_directory"] = file_config.root_directory
             configs["activate_command"] = file_config.activate_command
-        chat_model = get_llm_by_credentials(llm_model=llm_model, request_id=request_uuid, fallback_to_default=True)
+        chat_model = get_llm_by_credentials(
+            llm_model=llm_model, request_id=request_uuid, fallback_to_default=True, model_check=model_check
+        )
         file_repository = FileRepositoryFactory.get_current_repository()
         return FileSystemToolkit.get_toolkit(
             configs=configs,

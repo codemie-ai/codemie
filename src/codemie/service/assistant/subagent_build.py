@@ -26,6 +26,7 @@ from typing import Any
 
 from codemie.core.models import ToolCallPolicy
 from codemie.service.file_service.shared_file_text import SharedFileText
+from codemie.service.llm.model_check import ModelCheck
 
 
 class BuildChannel(str, Enum):
@@ -67,24 +68,36 @@ class SubagentBuildContext:
     is called from synchronous handlers (FastAPI runs those in its thread pool) and the child builds run in the
     ``subagent-build`` pool. The holder uses ``threading.Lock``, so a root build on an event-loop thread would
     block the loop while another thread converts the same file.
+
+    ``model_check`` names the project whose models the whole tree may use: the workflow's in a workflow run.
+    Without it each assistant of the tree follows its own project.
     """
 
     can_resume_pause: bool = False
     shared_file_text: SharedFileText | None = field(default=None, compare=False, repr=False)
+    model_check: ModelCheck | None = None
 
     @classmethod
-    def root(cls, channel: BuildChannel | None = None, save_history: bool = True) -> SubagentBuildContext:
+    def root(
+        cls,
+        channel: BuildChannel | None = None,
+        save_history: bool = True,
+        model_check: ModelCheck | None = None,
+    ) -> SubagentBuildContext:
         """Root context of a build for ``channel``; a run without a channel or with history off cannot resume."""
-        if channel is None:
-            return cls(shared_file_text=SharedFileText())
         return cls(
-            can_resume_pause=channel.can_resume_pause and save_history,
+            can_resume_pause=channel is not None and channel.can_resume_pause and save_history,
             shared_file_text=SharedFileText(),
+            model_check=model_check,
         )
 
     def child(self) -> SubagentBuildContext:
         """Context for a sub-assistant of this one."""
-        return SubagentBuildContext(can_resume_pause=self.can_resume_pause, shared_file_text=self.shared_file_text)
+        return SubagentBuildContext(
+            can_resume_pause=self.can_resume_pause,
+            shared_file_text=self.shared_file_text,
+            model_check=self.model_check,
+        )
 
 
 @dataclass(frozen=True)

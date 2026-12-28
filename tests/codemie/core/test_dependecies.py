@@ -14,7 +14,9 @@
 
 """Tests for get_indexed_repo and get_repo_from_fields in dependecies.py."""
 
-from unittest.mock import MagicMock, patch
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -26,10 +28,11 @@ from codemie.core.dependecies import (
     get_llm_by_credentials,
     get_repo_from_fields,
 )
-from codemie.core.exceptions import ModelNotWhitelistedException, NoCommonModelException
+from codemie.core.exceptions import ModelNotWhitelistedException, NoAllowedModelException
 from codemie.core.models import CodeFields
 from codemie.service.llm.model_access_context import model_access_scope
 from codemie.service.llm.model_availability_service import PolicyMode, ProjectModelPolicy
+from codemie.service.llm.model_check import ModelCheck, model_check_kwargs
 
 
 @pytest.fixture
@@ -363,6 +366,7 @@ def cohort_env():
         patch(f"{_MA}.customer_config") as cfg,
         patch("codemie.service.llm.model_availability_service.customer_config") as mas_cfg,
         patch(f"{_MA}.cohort_list", return_value=frozenset({"haiku"})) as cohort,
+        patch(f"{_MA}.has_project_access", return_value=True),
         patch(f"{_MA}.load_user_override", return_value=None),
         patch(f"{_MA}.BaseMonitoringService.send_count_metric"),
         patch.object(llm_service, "get_all_llm_model_info", return_value=_cohort_catalog()),
@@ -383,13 +387,12 @@ class TestCohortBackstop:
         with model_access_scope("user-1"):
             assert enforce_allowed_model("haiku", None) == "haiku"
 
-    def test_nothing_allowed_raises_no_common_model(self, cohort_env):
-        project = MagicMock()
-        project.id = project.name = "proj"
-        project.allowed_models = ["sonnet"]
-        project.default_model = "sonnet"
-        with model_access_scope("user-1"), pytest.raises(NoCommonModelException):
-            enforce_allowed_model("sonnet", project)
+    def test_nothing_allowed_raises_naming_the_cohort(self, cohort_env):
+        cohort_env.return_value = frozenset({"retired"})
+        with model_access_scope("user-1"), pytest.raises(NoAllowedModelException) as caught:
+            enforce_allowed_model("sonnet", None)
+
+        assert caught.value.source == "cohort"
 
     def test_no_identity_is_unchanged(self, cohort_env):
         cohort_env.return_value = None
@@ -404,7 +407,7 @@ class TestCohortBackstop:
                 enforce_allowed_model("sonnet", None)
         finally:
             logging_user_id.reset(token)
-        for_user.assert_called_once_with("user-1", None)
+        assert for_user.call_args_list[0] == call("user-1", None)
         for_user.return_value.choose.assert_called_once_with(["sonnet"], context="enforce_allowed_model", require=None)
 
     def test_replacement_meets_the_callers_condition(self, cohort_env):
@@ -413,9 +416,112 @@ class TestCohortBackstop:
             assert enforce_allowed_model("sonnet", None, require=lambda name: name == "haiku") == "haiku"
 
     def test_get_llm_by_credentials_raises_for_a_limited_user_with_nothing_allowed(self, cohort_env):
-        project = MagicMock()
-        project.id = project.name = "proj"
-        project.allowed_models = ["sonnet"]
-        project.default_model = "sonnet"
-        with model_access_scope("user-1"), pytest.raises(NoCommonModelException):
-            get_llm_by_credentials("sonnet", project=project)
+        cohort_env.return_value = frozenset({"retired"})
+        with model_access_scope("user-1"), pytest.raises(NoAllowedModelException) as caught:
+            get_llm_by_credentials("sonnet")
+
+        assert caught.value.source == "cohort"
+
+
+def _catalog_with_auto_router():
+    from codemie.configs.llm_config import LiteLLMRouterConfig, LLMModel, ModelStatus, RouterTier, RouterTiers
+
+    haiku, sonnet = RouterTier(model="haiku"), RouterTier(model="sonnet")
+    tiers = RouterTiers(simple=haiku, medium=haiku, complex=sonnet, reasoning=sonnet)
+    router = LLMModel(
+        base_name="auto",
+        deployment_name="auto-dep",
+        enabled=True,
+        status=ModelStatus.ENABLED,
+        litellm_router=LiteLLMRouterConfig(tiers=tiers),
+    )
+    return [*_cohort_catalog(), router]
+
+
+@pytest.fixture
+def project_list(cohort_env):
+    """Project "proj" for a user whose cohort has only haiku; the test sets the project's model list."""
+    from codemie.service.llm_service.llm_service import llm_service
+
+    project = SimpleNamespace(id="proj", name="proj", allowed_models=None, default_model=None)
+
+    def set_list(allowed, default):
+        project.allowed_models, project.default_model = allowed, default
+
+    with (
+        patch("codemie.service.llm.model_availability_service.Application.get_by_id", return_value=project),
+        patch.object(llm_service, "get_all_llm_model_info", return_value=_catalog_with_auto_router()),
+    ):
+        yield set_list
+
+
+def _built_model(requested, **kwargs):
+    """The base name of the model get_llm_by_credentials asks the provider for."""
+    with patch("codemie.enterprise.litellm.get_litellm_chat_model") as build:
+        get_llm_by_credentials(requested, **kwargs)
+    return build.call_args.kwargs["llm_model_details"].base_name
+
+
+class TestModelCheck:
+    @pytest.mark.parametrize(
+        ("project", "is_global", "expected"),
+        [("proj", False, "proj"), ("proj", None, "proj"), ("proj", True, None), ("", False, None), (None, False, None)],
+    )
+    def test_for_asset_names_the_project_unless_the_asset_is_global(self, project, is_global, expected):
+        assert ModelCheck.for_asset(project, is_global) == ModelCheck(project=expected)
+
+    def test_kwargs_are_empty_without_a_check(self):
+        assert model_check_kwargs(None) == {}
+        assert model_check_kwargs(ModelCheck("proj")) == {"model_check": ModelCheck("proj")}
+
+    def test_a_model_on_the_project_list_is_kept_outside_the_cohort(self, project_list):
+        project_list(["sonnet-dep"], "sonnet-dep")
+        with model_access_scope("user-1"):
+            assert _built_model("sonnet", model_check=ModelCheck("proj")) == "sonnet"
+
+    def test_a_model_off_the_project_list_is_swapped_inside_the_list(self, project_list):
+        project_list(["sonnet-dep"], "sonnet-dep")
+        with model_access_scope("user-1"):
+            assert _built_model("haiku", model_check=ModelCheck("proj")) == "sonnet"
+
+    def test_a_call_without_a_check_is_held_to_the_cohort_in_the_same_scope(self, project_list):
+        project_list(["sonnet-dep"], "sonnet-dep")
+        with model_access_scope("user-1"):
+            checked = _built_model("sonnet", model_check=ModelCheck("proj"))
+            unchecked = _built_model("sonnet")
+
+        assert (checked, unchecked) == ("sonnet", "haiku")
+
+    def test_the_project_argument_does_not_replace_the_cohort(self, project_list):
+        project_list(["sonnet-dep"], "sonnet-dep")
+        project = SimpleNamespace(id="proj", name="proj", allowed_models=["sonnet-dep"], default_model="sonnet-dep")
+        with model_access_scope("user-1"):
+            assert enforce_allowed_model("sonnet", project) == "haiku"
+
+    def test_a_listed_model_is_kept_in_a_fresh_scope_on_another_thread(self, project_list):
+        project_list(["sonnet-dep"], "sonnet-dep")
+
+        def build():
+            with model_access_scope("user-1"):
+                return enforce_allowed_model("sonnet", model_check=ModelCheck("proj"))
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            assert pool.submit(build).result() == "sonnet"
+
+    @pytest.mark.parametrize(("router", "expected"), [("auto", "sonnet-dep"), (None, "auto")])
+    def test_a_tier_runs_only_as_part_of_its_listed_router(self, project_list, router, expected):
+        project_list(["auto-dep"], "auto-dep")
+        with model_access_scope("user-1"):
+            assert enforce_allowed_model("sonnet-dep", model_check=ModelCheck("proj", router=router)) == expected
+
+    def test_a_tier_that_fails_the_callers_condition_is_replaced(self, project_list):
+        project_list(["auto-dep", "gpt-dep"], "auto-dep")
+        check = ModelCheck("proj", router="auto")
+        with model_access_scope("user-1"):
+            assert enforce_allowed_model("sonnet", require=lambda name: name == "gpt", model_check=check) == "gpt"
+
+    def test_an_unlimited_user_is_not_held_to_the_project_list(self, cohort_env, project_list):
+        cohort_env.return_value = None
+        project_list(["haiku-dep"], "haiku-dep")
+        with model_access_scope("user-1"):
+            assert _built_model("sonnet", model_check=ModelCheck("proj")) == "sonnet"

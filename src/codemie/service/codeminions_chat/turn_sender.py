@@ -67,7 +67,12 @@ from uuid import uuid4
 from codemie.chains.base import ThoughtAuthorType
 from codemie.configs import config
 from codemie.configs.logger import logger
-from codemie.core.exceptions import ExtendedHTTPException, ModelNotWhitelistedException, NoDefaultModelException
+from codemie.core.exceptions import (
+    ExtendedHTTPException,
+    ModelNotWhitelistedException,
+    NoAllowedModelException,
+    NoDefaultModelException,
+)
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.codeminions import SessionState
 from codemie.service.codeminions import feature, wiring as core_wiring
@@ -455,9 +460,8 @@ class MinionTurnSender:
     @staticmethod
     def _pick_model(message: TurnMessage) -> _Pick:
         """The model of this send: the one the request names, else the chat's stored pick, else the assistant's own
-        through the user's override and the project's policy. It is resolved strictly (the user's override, then the
-        project's policy, then the platform's availability) and never substituted: a model that is unknown, disabled,
-        not allowed or resolved to another one, or a default the project's policy refuses, is 422
+        through the model rules. A named or stored model is resolved strictly and never substituted: one that is
+        unknown, disabled, not allowed or resolved to another one, or a default the rules refuse, is 422
         ``model_not_allowed``."""
         from codemie.service.assistant_service import AssistantService  # noqa: PLC0415  # heavy, lazy
 
@@ -468,7 +472,7 @@ class MinionTurnSender:
         if not name:
             try:
                 resolved = AssistantService.resolve_default_model(message.assistant, message.user)
-            except (ModelNotWhitelistedException, NoDefaultModelException) as exc:
+            except (ModelNotWhitelistedException, NoAllowedModelException, NoDefaultModelException) as exc:
                 raise _model_not_allowed(getattr(message.assistant, "llm_model_type", None) or "") from exc
             return _Pick(model=resolved, explicit=False, stored=stored)
         resolved = AssistantService.resolve_requested_model(message.assistant, name, message.user)

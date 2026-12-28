@@ -84,7 +84,7 @@ class ResultFinalizerNode(BaseNode[AgentMessages]):
             f"execution_id={self.execution_id} "
             f"resolved_model={resolved_model}"
         )
-        llm = get_llm_by_credentials(request_id=self.request_id, llm_model=resolved_model)
+        llm = get_llm_by_credentials(request_id=self.request_id, llm_model=resolved_model, model_check=self.model_check)
 
         prompt_content = self._validate_prompt()
         if not prompt_content:

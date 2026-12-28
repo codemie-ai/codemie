@@ -23,7 +23,7 @@ import pytest
 from codemie.core.exceptions import (
     CohortAccessUnavailableException,
     ModelNotWhitelistedException,
-    NoCommonModelException,
+    NoAllowedModelException,
     NoDefaultModelException,
 )
 from codemie.core.models import AssistantChatRequest
@@ -88,7 +88,7 @@ def test_agent_without_a_model_is_not_recorded(assistant, request_, agent_model)
     [
         ModelNotWhitelistedException("m", "p", details="d"),
         NoDefaultModelException("p"),
-        NoCommonModelException({"haiku"}, ["sonnet"], other_list="project"),
+        NoAllowedModelException("project", project_name="p", empty=True),
         CohortAccessUnavailableException(),
     ],
 )

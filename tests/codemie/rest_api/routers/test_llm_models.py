@@ -14,7 +14,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 import sys
 from pathlib import Path
 
@@ -676,10 +676,9 @@ class TestDefaultModelFromOverrides:
 
 
 class TestCohortDefaultInPickers:
-    """A cohort-limited user's picker marks what execution picks: override, project and platform defaults, then
-    the cohort defaults in cohort order, then the first listed model."""
+    """A cohort-limited user's picker marks the first model in the rule's default order that it offers."""
 
-    COHORT_DEFAULTS = "codemie.rest_api.routers.llm_models.cohort_default_models"
+    PICKER_ACCESS = "codemie.rest_api.routers.llm_models.picker_access"
 
     @pytest.fixture(autouse=True)
     def default_projection(self, mock_llm_service):
@@ -688,56 +687,97 @@ class TestCohortDefaultInPickers:
         mock_llm_service._global_default_fields.side_effect = LLMService._global_default_fields
         mock_llm_service.get_allowed_router_options.return_value = []
         mock_llm_service.get_user_model_override.return_value = None
-
-    @staticmethod
-    def _models(platform_default=None):
-        return [
-            LLMModel(base_name=name, deployment_name=f"{name}-dep", enabled=True, default=name == platform_default)
-            for name in ("model-a", "model-b", "model-c")
+        mock_llm_service.get_allowed_chat_models.return_value = [
+            LLMModel(base_name="model-a", deployment_name="model-a-dep", enabled=True, default=True),
+            LLMModel(base_name="model-b", deployment_name="model-b-dep", enabled=True, status=ModelStatus.DEPRECATED),
+            LLMModel(base_name="model-c", deployment_name="model-c-dep", enabled=True),
         ]
+
+    def _access(self, *order):
+        return patch(self.PICKER_ACCESS, return_value=MagicMock(default_order=MagicMock(return_value=list(order))))
 
     @staticmethod
     def _defaults(response):
         assert response.status_code == 200, response.text
         return [m["base_name"] for m in response.json() if m["default"]]
 
-    def test_first_allowed_cohort_default_is_marked_when_no_earlier_default_is_listed(self, mock_llm_service):
-        mock_llm_service.get_allowed_chat_models.return_value = self._models()
-        with patch(self.COHORT_DEFAULTS, return_value=("model-x-dep", "model-b-dep", "model-c-dep")):
-            assert self._defaults(client.get("/v1/llm_models")) == ["model-b"]
+    def test_the_first_offered_and_not_deprecated_name_is_marked(self):
+        with self._access("model-x", "model-b", "model-c", "model-a"):
+            assert self._defaults(client.get("/v1/llm_models")) == ["model-c"]
 
-    def test_the_default_model_route_returns_the_cohort_default(self, mock_llm_service):
-        mock_llm_service.get_allowed_chat_models.return_value = self._models()
-        with patch(self.COHORT_DEFAULTS, return_value=("model-c-dep",)):
+    def test_the_default_model_route_returns_the_same_model(self):
+        with self._access("model-c"):
             response = client.get("/v1/default_models/global")
         assert response.json()["base_name"] == "model-c"
 
-    def test_platform_default_comes_before_the_cohort_default(self, mock_llm_service):
-        mock_llm_service.get_allowed_chat_models.return_value = self._models(platform_default="model-c")
-        with patch(self.COHORT_DEFAULTS, return_value=("model-b-dep",)):
-            assert self._defaults(client.get("/v1/llm_models")) == ["model-c"]
-
-    def test_project_default_comes_before_the_cohort_default(self, mock_llm_service):
-        from codemie.core.models import Application
-        from codemie.rest_api.routers import llm_models as llm_models_router
-
-        project = Application(id="proj-1", name="proj-1", default_model="model-a-dep")
-        app.dependency_overrides[llm_models_router.get_project_from_id] = lambda: project
-        mock_llm_service.get_allowed_chat_models.return_value = self._models()
-        with patch(self.COHORT_DEFAULTS, return_value=("model-b-dep",)):
-            assert self._defaults(client.get("/v1/llm_models", params={"project_id": "proj-1"})) == ["model-a"]
-
-    def test_the_admin_listing_ignores_the_cohort_defaults(self, mock_llm_service):
-        mock_llm_service.get_allowed_chat_models.return_value = self._models()
-        with patch(self.COHORT_DEFAULTS, return_value=("model-b-dep",)) as cohort_defaults:
+    def test_the_admin_listing_never_asks_for_the_access(self):
+        with self._access("model-c") as picker_access:
             response = client.get("/v1/llm_models", params={"apply_cohort_limit": "false"})
-        assert self._defaults(response) == []
-        cohort_defaults.assert_not_called()
+        assert self._defaults(response) == ["model-a"]
+        picker_access.assert_not_called()
 
-    def test_without_a_cohort_limit_nothing_changes(self, mock_llm_service):
-        mock_llm_service.get_allowed_chat_models.return_value = self._models()
-        with patch(self.COHORT_DEFAULTS, return_value=()):
-            assert self._defaults(client.get("/v1/llm_models")) == []
+    def test_without_a_cohort_limit_nothing_changes(self):
+        with patch(self.PICKER_ACCESS, return_value=None):
+            assert self._defaults(client.get("/v1/llm_models")) == ["model-a"]
+
+
+class TestProjectWithoutAccess:
+    """With userModelOverride off, a project the user has no access to is held to the cohort."""
+
+    @pytest.fixture(autouse=True)
+    def cohort_of_model_b(self):
+        from codemie.core.models import Application
+        from codemie.configs.llm_config import LiteLLMModels
+        from codemie.service.llm_service.llm_service import llm_service
+
+        models = [
+            LLMModel(base_name=name, deployment_name=name, enabled=True, label=name) for name in ("model-a", "model-b")
+        ]
+        flags = MagicMock()
+        flags.is_feature_enabled.side_effect = {"projectModelOverride"}.__contains__
+        with (
+            patch("codemie.rest_api.routers.llm_models.customer_config", new=flags),
+            patch("codemie.service.llm_service.llm_service.customer_config", new=flags),
+            patch("codemie.service.llm.model_access.customer_config", new=flags),
+            patch("codemie.service.llm.model_availability_service.customer_config", new=flags),
+            patch("codemie.service.llm.model_access.cohort_list", return_value=frozenset({"model-b"})),
+            patch("codemie.service.llm.model_access.cohort_defaults", return_value=()),
+            patch("codemie.service.llm.model_access.has_project_access", return_value=False),
+            patch("codemie.rest_api.routers.llm_models.get_session"),
+            patch("codemie.rest_api.routers.llm_models.application_repository") as repo,
+            patch.object(llm_service, "get_allowed_models", return_value=LiteLLMModels(chat_models=models)),
+            patch.object(llm_service, "get_all_llm_model_info", return_value=models),
+            patch.object(llm_service, "get_admin_global_default_choice", return_value=None),
+        ):
+            repo.get_by_name.return_value = Application(id="proj-1", name="proj-1", allowed_models=["model-a"])
+            yield
+
+    def test_the_list_is_the_cohort_list(self):
+        response = client.get("/v1/llm_models", params={"project_id": "proj-1"})
+
+        assert response.status_code == 200, response.text
+        assert [m["base_name"] for m in response.json()] == ["model-b"]
+
+    def test_the_default_model_is_a_cohort_model(self):
+        response = client.get("/v1/default_models/global", params={"project_id": "proj-1"})
+
+        assert response.status_code == 200, response.text
+        assert response.json()["base_name"] == "model-b"
+
+    def test_the_projects_default_is_not_marked(self):
+        from codemie.core.models import Application
+        from codemie.service.llm_service.llm_service import LLMService
+
+        project = Application(id="proj-1", name="proj-1", default_model="model-b")
+        with (
+            patch("codemie.rest_api.routers.llm_models.application_repository.get_by_name", return_value=project),
+            patch("codemie.service.llm.model_access.cohort_list", return_value=frozenset({"model-a", "model-b"})),
+            patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="model-a"),
+        ):
+            response = client.get("/v1/llm_models", params={"project_id": "proj-1"})
+
+        assert response.status_code == 200, response.text
+        assert [m["base_name"] for m in response.json() if m["default"]] == ["model-a"]
 
 
 class TestProjectAccessCheck:

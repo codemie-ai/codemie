@@ -179,7 +179,7 @@ class FileDatasourceUpdateProcessor(FileDatasourceProcessor):
         # Same binding as the base processor: the whole update run is indexing traffic.
         # The job runs on a pool thread outside any request: its models resolve for the datasource's user.
         with (
-            model_access_scope(self.user.id if self.user else None),
+            model_access_scope(self.user),
             spend_origin(TrafficOrigin.DATASOURCE_INDEXING),
             propagated_span(
                 self._otel_context,

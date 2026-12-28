@@ -16,6 +16,7 @@ import pytest
 from unittest.mock import patch, MagicMock
 
 from codemie.agents.assistant_agent import AIToolsAgent
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import LLMService
 
 
@@ -99,6 +100,7 @@ def test_initialize_llm(mock_get_llm_by_credentials, agent_factory, test_params)
         request_id=test_params["request_uuid"],
         fallback_to_default=True,
         effort=None,
+        model_check=ModelCheck(),
     )
 
     # Assert that the method returns the expected LLM instance
@@ -127,6 +129,7 @@ def test_initialize_llm_with_effort(mock_get_llm_by_credentials, agent_factory, 
         request_id=test_params["request_uuid"],
         fallback_to_default=True,
         effort="high",
+        model_check=ModelCheck(),
     )
 
     assert result == mock_llm
@@ -152,6 +155,7 @@ def test_initialize_llm_without_temperature(mock_get_llm_by_credentials, agent_f
         request_id=test_params["request_uuid"],
         fallback_to_default=True,
         effort=None,
+        model_check=ModelCheck(),
     )
 
     # Assert that the method returns the expected LLM instance
@@ -178,6 +182,7 @@ def test_initialize_llm_without_top_p(mock_get_llm_by_credentials, agent_factory
         request_id=test_params["request_uuid"],
         fallback_to_default=True,
         effort=None,
+        model_check=ModelCheck(),
     )
 
     # Assert that the method returns the expected LLM instance
@@ -210,7 +215,26 @@ def test_initialize_llm_with_different_models(mock_get_llm_by_credentials, agent
             request_id=test_params["request_uuid"],
             fallback_to_default=True,
             effort=None,
+            model_check=ModelCheck(),
         )
 
         # Assert that the method returns the expected LLM instance
         assert result == mock_llm
+
+
+@pytest.mark.parametrize(
+    ("given", "passed"),
+    [
+        pytest.param(ModelCheck("workflow", router="m"), ModelCheck("workflow", router="m"), id="given_check"),
+        pytest.param(None, ModelCheck("own"), id="assistants_project"),
+    ],
+)
+@patch("codemie.agents.assistant_agent.get_llm_by_credentials")
+def test_initialize_llm_passes_the_project_the_model_was_resolved_for(build, agent_factory, given, passed):
+    assistant = MagicMock(project="own", is_global=False)
+    agent = agent_factory(llm_model="m", assistant=assistant, model_check=given)
+
+    with patch.object(AIToolsAgent, "_resolve_llm_model", return_value="m"):
+        agent._initialize_llm()
+
+    assert build.call_args.kwargs["model_check"] == passed

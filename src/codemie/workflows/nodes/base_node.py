@@ -30,7 +30,7 @@ from codemie.core.dependecies import scoped_llm_context
 from codemie.core.exceptions import (
     MCPAuthenticationRequiredException,
     ModelAvailabilityException,
-    NoCommonModelException,
+    NoAllowedModelException,
     NotFoundException,
     OwnershipLostError,
     TaskException,
@@ -48,9 +48,9 @@ from codemie.rest_api.models.assistant import AssistantBase
 from codemie.rest_api.models.guardrail import GuardrailEntity, GuardrailSource
 from codemie.service.guardrail.guardrail_service import GuardrailService
 from codemie.service.guardrail.utils import EntityConfig
-from codemie.service.llm.model_access import ModelAccess
-from codemie.service.llm.model_access_context import cohort_list, current_user_id
-from codemie.service.llm.model_availability_service import ModelAvailabilityService
+from codemie.service.llm.model_access_context import current_user_id
+from codemie.service.llm.model_availability_service import ModelAvailabilityService, cohort_model_access
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.workflow_execution import WorkflowExecutionService
 from codemie.service.workflow_service import WorkflowService
 from codemie.workflows.callbacks.base_callback import BaseCallback
@@ -99,33 +99,6 @@ class ExecutionAbortedException(Exception):
     pass
 
 
-def _apply_cohort(
-    workflow_config: WorkflowConfig, model: str | None, context: str, *, fail_open: bool = False
-) -> str | None:
-    """Swap a resolved model the user's cohort does not allow; raise NoCommonModelException if none is.
-
-    Runs after the resolvers' own try/except, so fail_open never hides NoCommonModelException. Any other
-    ModelAvailabilityException or NotFoundException (a deleted or broken project read by the project step)
-    honours fail_open like the resolvers do: logged, and the resolved model is kept. Does nothing when no
-    cohort limit applies, which keeps today's resolution.
-    """
-    if not model or cohort_list(context) is None:
-        return model
-    project = None if workflow_config.is_global else workflow_config.project
-    try:
-        return ModelAccess.for_user(current_user_id(), project).choose([model], context=context)
-    except NoCommonModelException:
-        raise
-    except (ModelAvailabilityException, NotFoundException) as e:
-        if not fail_open:
-            raise
-        logger.warning(
-            f"cohort_step_event=resolution_failed context={context} model={model} "
-            f"project={workflow_config.project} error={e}"
-        )
-        return model
-
-
 class BaseNode(ABC, Generic[StateSchemaType]):
     # False for a class whose output shape is fixed by the class: the save-time model ignores a declared output
     # contract on it (`_fixed_output_effect` in contracts/effects.py), so the runtime does not check it either.
@@ -166,8 +139,17 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         self.args = args
         self.kwargs = kwargs
 
+    @property
+    def model_check(self) -> ModelCheck | None:
+        """The project this workflow's models are checked in; None without a workflow configuration."""
+        if not self.workflow_config:
+            return None
+        return ModelCheck.for_asset(self.workflow_config.project, self.workflow_config.is_global)
+
     def resolve_user_override_model(self, requested_model: str | None, fail_open: bool = False) -> str | None:
         """The requested model if the user's override allows it, else its fallback; None if no override applies.
+
+        Also None for a cohort-limited user: resolve_execution_model weighs their override with the other sources.
 
         Args:
             fail_open: Same contract as resolve_execution_model. When True, a ModelAvailabilityException/
@@ -176,16 +158,17 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         """
         if not self.workflow_config:
             return None
+        access = cohort_model_access(current_user_id(), self.model_check.project, context="workflow_user_override")
+        if access is not None:
+            return None
         user = self.kwargs.get("user")
         try:
-            resolved = ModelAvailabilityService.resolve_user_override_model(
+            return ModelAvailabilityService.resolve_user_override_model(
                 requested_model=requested_model,
                 user_id=getattr(user, "id", None),
                 project_name=self.workflow_config.project,
                 is_global=self.workflow_config.is_global,
             )
-        except NoCommonModelException:
-            raise
         except (ModelAvailabilityException, NotFoundException) as e:
             if not fail_open:
                 raise
@@ -197,7 +180,6 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 f"error={e}"
             )
             return None
-        return _apply_cohort(self.workflow_config, resolved, "workflow_user_override", fail_open=fail_open)
 
     def resolve_execution_model(
         self, requested_model: Optional[str], fallback_model: str = "", fail_open: bool = False
@@ -205,7 +187,8 @@ class BaseNode(ABC, Generic[StateSchemaType]):
         """Resolve the model to use for this node, falling back to the project default when needed.
 
         Shared by every node that needs project-aware model resolution so the lookup
-        and logging aren't duplicated per node.
+        and logging aren't duplicated per node. A cohort-limited user left without a usable
+        model gets NoAllowedModelException even with fail_open.
 
         Args:
             fail_open: When True, a ModelAvailabilityException/NotFoundException from
@@ -228,7 +211,7 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 is_global=self.workflow_config.is_global,
                 fallback_model=fallback_model,
             )
-        except NoCommonModelException:
+        except NoAllowedModelException:
             raise
         except (ModelAvailabilityException, NotFoundException) as e:
             if not fail_open:
@@ -241,10 +224,6 @@ class BaseNode(ABC, Generic[StateSchemaType]):
                 f"error={e}"
             )
             resolved_model, was_fallback = requested_model or fallback_model, False
-
-        cohort_model = _apply_cohort(self.workflow_config, resolved_model, "workflow_execution", fail_open=fail_open)
-        was_fallback = was_fallback or cohort_model != resolved_model
-        resolved_model = cohort_model
 
         if was_fallback:
             logger.info(

@@ -82,6 +82,7 @@ from codemie.enterprise.litellm.proxy_router import (
 from codemie.rest_api.models.settings import LiteLLMCredentials
 from codemie.service.budget.budget_enums import BudgetCategory as CoreBudgetCategory
 from codemie.service.cohort.cohort_access_reader import CohortLimit
+from tests.enterprise.litellm.test_model_check_billing import _Funding, _no_async_session
 
 
 class TestReadRequestBody:
@@ -4755,6 +4756,7 @@ class TestCohortModelAccess:
             patch(f"{self.CTX}.cohort_list_for_user", side_effect=read),
             patch(f"{self.CTX}.BaseMonitoringService.send_count_metric"),
             patch(f"{self.MAS}.Application.get_by_id", side_effect=project),
+            patch(f"{self.MA}.has_project_access", return_value=True),
             patch(f"{self.MA}.load_user_override", return_value=None),
             patch(f"{self.MA}.BaseMonitoringService.send_count_metric"),
             patch.object(llm_service, "get_all_llm_model_info", return_value=catalog),
@@ -4874,16 +4876,16 @@ class TestCohortModelAccess:
 
         assert new_body["model"] == "sonnet"
 
-    def test_project_and_cohort_without_a_common_model_is_refused(self, cohort, projects):
+    def test_a_model_on_the_project_list_is_forwarded_unchanged_outside_the_cohort(self, cohort, projects):
         projects["Proj"] = (["opus-dep"], "opus-dep")
         cohort({"haiku"})
         body_bytes = self._body("opus")
 
-        with pytest.raises(HTTPException) as caught:
-            self._enforce(MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes), "Proj")
+        new_bytes, _ = self._enforce(
+            MagicMock(id="user-1"), {LLM_MODEL: "opus"}, body_bytes, json.loads(body_bytes), "Proj"
+        )
 
-        assert caught.value.status_code == 403
-        assert "have no model in common" in caught.value.detail
+        assert new_bytes is body_bytes
 
     def test_proxy_access_project_is_the_attributed_project_and_never_the_personal_one(self):
         from codemie.enterprise.litellm.proxy_cohort_access import proxy_access_project
@@ -5284,7 +5286,7 @@ class TestCohortModelAccess:
         second, _ = self._multipart("opus")
         assert form_model(content_type, first.replace(b"--XB--\r\n", b"") + second) is None
 
-    async def _proxy_form(self, body, content_type):
+    async def _proxy_form(self, body, content_type, default_project=None):
         with (
             patch(f"{self.PR}.is_litellm_enabled", return_value=True),
             patch(f"{self.PR}.resolve_litellm_user_credentials", return_value=None),
@@ -5293,7 +5295,7 @@ class TestCohortModelAccess:
         ):
             await _proxy_to_llm_proxy(
                 request=self._request(body, headers={"content-type": content_type}),
-                user=self._user(),
+                user=self._user(default_project),
                 endpoint="/v1/audio/transcriptions",
                 background_tasks=MagicMock(),
             )
@@ -5322,7 +5324,7 @@ class TestCohortModelAccess:
         assert refusal.status_code == 403
         assert refusal.detail == FORM_MODEL_UNREADABLE
 
-    async def _proxy_chat(self, body: bytes, headers: dict):
+    async def _proxy_chat(self, body: bytes, headers: dict, default_project: str | None = None):
         class Stop(Exception):
             pass
 
@@ -5334,7 +5336,7 @@ class TestCohortModelAccess:
         ):
             await _proxy_to_llm_proxy(
                 request=self._request(body, headers={"content-type": "application/json", **headers}),
-                user=self._user(),
+                user=self._user(default_project),
                 endpoint="/v1/chat/completions",
                 background_tasks=MagicMock(),
             )
@@ -5521,7 +5523,7 @@ class TestCohortModelAccess:
 
         result = json.loads(_augment_models_list_response(self._models_body(), "user-1", "Proj"))
 
-        assert [e["id"] for e in result["data"]] == ["haiku"]
+        assert [e["id"] for e in result["data"]] == ["haiku", "opus"]
 
     def test_models_list_unchanged_in_content_without_a_limit(self, cohort):
         cohort(None)
@@ -5567,3 +5569,273 @@ class TestCohortModelAccess:
         assert [e["id"] for e in json.loads(response.body)["data"]] == ["haiku", "sonnet", "sy-ok"]
         assert [user_id for user_id, _ in seen] == ["user-1"]
         assert all(thread is not loop_thread for _, thread in seen)
+
+    def _enforce_body(self, body: dict, project: str = "Proj", **kwargs):
+        body_bytes = json.dumps(body).encode()
+        user = MagicMock(id="user-1")
+        return body_bytes, *self._enforce(user, {LLM_MODEL: body["model"]}, body_bytes, body, project, **kwargs)
+
+    @pytest.fixture
+    def unreadable_cohort(self, cohort):
+        with patch(f"{self.CTX}.cohort_list_for_user", side_effect=RuntimeError("db down")):
+            yield
+
+    #: How a request names a model the proxy cannot rewrite, as enforce_cohort_model receives it.
+    NOT_REWRITABLE = [
+        pytest.param({}, b"{}", {}, {"path_model": "opus"}, id="path"),
+        pytest.param({}, b"model=opus", None, {"form_content_type": "application/x-www-form-urlencoded"}, id="form"),
+        pytest.param({LLM_MODEL: "opus"}, b"{}", {}, {}, id="header"),
+    ]
+
+    def test_model_off_the_project_list_is_switched_although_the_cohort_allows_it(self, cohort, projects):
+        projects["Proj"] = (["sonnet-dep"], "sonnet-dep")
+        cohort({"opus", "haiku"})
+
+        _, new_bytes, _ = self._enforce_body({"model": "opus"})
+
+        assert json.loads(new_bytes)["model"] == "sonnet"
+
+    @pytest.mark.parametrize(("info", "body_bytes", "body", "kwargs"), NOT_REWRITABLE)
+    def test_model_off_the_project_list_is_refused_where_it_cannot_be_rewritten(
+        self, cohort, projects, info, body_bytes, body, kwargs
+    ):
+        projects["Proj"] = (["sonnet-dep"], "sonnet-dep")
+        cohort({"opus", "haiku"})
+
+        with pytest.raises(HTTPException) as caught:
+            self._enforce(MagicMock(id="user-1"), dict(info), body_bytes, body, "Proj", **kwargs)
+
+        assert caught.value.status_code == 403
+        assert caught.value.detail.endswith("Model 'opus' is not allowed. Available models: sonnet")
+
+    @pytest.mark.parametrize(("requested", "forwarded"), [("opus", "opus"), ("sonnet", "opus"), ("haiku", "opus")])
+    def test_personal_override_decides_over_the_project_list_and_the_cohort(
+        self, cohort, projects, requested, forwarded
+    ):
+        projects["Proj"] = (["sonnet-dep"], "sonnet-dep")
+        cohort({"haiku"})
+        override = SimpleNamespace(allowed_models=["opus-dep"], default_model="opus-dep")
+
+        with patch(f"{self.MA}.load_user_override", return_value=override):
+            _, new_bytes, _ = self._enforce_body({"model": requested})
+
+        assert json.loads(new_bytes)["model"] == forwarded
+
+    def test_listed_router_is_kept_although_the_cohort_has_neither_it_nor_its_models(self, cohort, projects):
+        projects["Proj"] = (["sy-out"], None)
+        cohort({"haiku"})
+
+        body_bytes, new_bytes, _ = self._enforce_body({"model": "sy-out"}, can_route=True)
+
+        assert new_bytes is body_bytes
+
+    @pytest.mark.parametrize(
+        ("body", "headers"),
+        [
+            pytest.param(gzip.compress(b'{"model": "opus"}'), {"content-encoding": "gzip"}, id="gzip"),
+            pytest.param(b"\x1f\x8b not json", {}, id="unreadable"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_unreadable_body_is_refused_although_the_project_list_decides(self, cohort, projects, body, headers):
+        from codemie.enterprise.litellm.proxy_cohort_access import BODY_UNREADABLE
+
+        projects["Proj"] = (["opus-dep"], "opus-dep")
+        cohort({"haiku"})
+
+        refusal = await self._proxy_chat(body, headers, default_project="Proj")
+
+        assert (refusal.status_code, refusal.detail) == (403, BODY_UNREADABLE)
+
+    def test_fallback_models_are_dropped_although_the_project_list_decides(self, cohort, projects):
+        projects["Proj"] = (["opus-dep"], "opus-dep")
+        cohort({"haiku"})
+
+        _, new_bytes, _ = self._enforce_body({"model": "opus", "fallbacks": ["gpt"]})
+
+        assert json.loads(new_bytes) == {"model": "opus"}
+
+    def test_project_list_is_not_applied_without_a_cohort_limit(self, cohort, projects):
+        projects["Proj"] = (["sonnet-dep"], "sonnet-dep")
+        cohort(None)
+
+        body_bytes, new_bytes, _ = self._enforce_body({"model": "opus", "fallbacks": ["gpt"]})
+
+        assert new_bytes is body_bytes
+
+    @pytest.mark.usefixtures("unreadable_cohort")
+    def test_listed_model_is_forwarded_without_fallbacks_when_the_cohort_cannot_be_read(self, projects):
+        projects["Proj"] = (["opus-dep"], "opus-dep")
+
+        _, new_bytes, _ = self._enforce_body({"model": "opus", "fallbacks": ["gpt"]})
+
+        assert json.loads(new_bytes) == {"model": "opus"}
+
+    @pytest.mark.usefixtures("unreadable_cohort")
+    def test_model_in_the_override_is_forwarded_when_the_cohort_cannot_be_read(self):
+        override = SimpleNamespace(allowed_models=["opus-dep"], default_model="opus-dep")
+
+        with patch(f"{self.MA}.load_user_override", return_value=override):
+            body_bytes, new_bytes, _ = self._enforce_body({"model": "opus"})
+
+        assert new_bytes is body_bytes
+
+    @pytest.mark.usefixtures("unreadable_cohort")
+    @pytest.mark.parametrize(
+        ("info", "body_bytes", "body", "kwargs"),
+        [
+            *NOT_REWRITABLE,
+            pytest.param({LLM_MODEL: "opus"}, b'{"model": "opus"}', {"model": "opus"}, {}, id="json-body"),
+        ],
+    )
+    def test_unlisted_model_is_503_when_the_cohort_cannot_be_read(self, projects, info, body_bytes, body, kwargs):
+        projects["Proj"] = (["sonnet-dep"], "sonnet-dep")
+
+        with pytest.raises(HTTPException) as caught:
+            self._enforce(MagicMock(id="user-1"), dict(info), body_bytes, body, "Proj", **kwargs)
+
+        assert caught.value.status_code == 503
+
+    @pytest.mark.usefixtures("unreadable_cohort")
+    @pytest.mark.asyncio
+    async def test_unreadable_body_is_503_when_the_cohort_cannot_be_read(self, projects):
+        projects["Proj"] = (["opus-dep"], "opus-dep")
+
+        refusal = await self._proxy_chat(b"\x1f\x8b not json", {}, default_project="Proj")
+
+        assert refusal.status_code == 503
+
+    @pytest.mark.usefixtures("unreadable_cohort")
+    @pytest.mark.asyncio
+    async def test_unreadable_form_is_503_when_the_cohort_cannot_be_read(self, projects):
+        projects["Proj"] = (["opus-dep"], "opus-dep")
+        body, content_type = self._multipart(None)
+
+        refusal = await self._proxy_form(body, content_type, default_project="Proj")
+
+        assert refusal.status_code == 503
+
+    UNREADABLE_LISTS = pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param("codemie.service.llm.model_access.has_project_access", id="access"),
+            pytest.param("codemie.service.llm.model_access.load_user_override", id="override"),
+            pytest.param("codemie.service.llm.model_availability_service.Application.get_by_id", id="project-list"),
+        ],
+    )
+
+    @UNREADABLE_LISTS
+    @pytest.mark.usefixtures("unreadable_cohort")
+    def test_call_is_503_when_neither_the_cohort_nor_the_lists_can_be_read(self, read):
+        with patch(read, side_effect=RuntimeError("db down")), pytest.raises(HTTPException) as caught:
+            self._enforce_body({"model": "opus"})
+
+        assert caught.value.status_code == 503
+
+    @UNREADABLE_LISTS
+    def test_models_list_is_503_when_the_lists_cannot_be_read(self, cohort, read):
+        cohort({"opus"})
+
+        with patch(read, side_effect=RuntimeError("db down")), pytest.raises(HTTPException) as caught:
+            _augment_models_list_response(self._models_body(), "user-1", "Proj")
+
+        assert caught.value.status_code == 503
+
+    async def _list_models(self, funding: _Funding) -> tuple[list[str], dict]:
+        """GET /v1/models naming team-a, by a member of team-a and team-d (the default project).
+
+        Returns the listed ids and the request_info the metrics received."""
+        from contextlib import ExitStack
+
+        from fastapi import BackgroundTasks
+
+        from codemie.configs import config
+        from codemie.rest_api.security.user import User
+
+        with patch.object(config, "ENV", "dev"):
+            user = User(
+                id="user-1",
+                username="alice",
+                email="alice@example.com",
+                project_names=["team-a", "team-d", "alice@example.com"],
+                default_project="team-d",
+            )
+        request = self._request(b"", {HEADER_CODEMIE_CLIENT: "codemie-cli", HEADER_CODEMIE_CLI_PROJECT: "team-a"})
+        request.method = "GET"
+        client = MagicMock()
+        client.send = AsyncMock(return_value=httpx.Response(200, content=self._models_body()))
+        background_tasks = BackgroundTasks()
+        repositories = "codemie.repository"
+        with ExitStack() as stack:
+            for context in (
+                patch(f"{self.PR}.is_litellm_enabled", return_value=True),
+                patch(f"{self.PR}.config.LITE_LLM_PROXY_APP_KEY", "app-key"),
+                patch(f"{self.PR}.get_async_session", new=_no_async_session),
+                patch(
+                    f"{repositories}.application_repository.application_repository.aget_active_by_name_case_insensitive",
+                    new=AsyncMock(return_value=SimpleNamespace(name="team-a")),
+                ),
+                patch(
+                    f"{repositories}.user_project_repository.user_project_repository.aget_by_user_and_project",
+                    new=AsyncMock(return_value=MagicMock()),
+                ),
+                patch(f"{self.PR}.resolve_litellm_user_credentials", side_effect=funding.own_key),
+                patch(f"{self.PR}.get_premium_username", return_value=None),
+                patch(f"{self.PR}._probe_project_budget_scopes", new=funding.scopes),
+                patch(f"{self.PR}.ensure_project_member_runtime_ready", new=AsyncMock()),
+                patch(f"{self.PR}.budget_resolution_service", funding),
+                patch(
+                    f"{self.PR}.budget_service.get_all_category_budget_ids_for_request",
+                    new=AsyncMock(return_value={"cli": "cli-budget"}),
+                ),
+                patch(f"{self.PR}.budget_service.track_proxy_budget_assignment_for_request", new=AsyncMock()),
+                patch(f"{self.PR}.guard_personal_charge", new=AsyncMock()),
+                patch(f"{self.PR}.check_user_budget", return_value=None),
+                patch(f"{self.PR}.get_llm_proxy_client", return_value=client),
+            ):
+                stack.enter_context(context)
+            track = stack.enter_context(patch(f"{self.PR}.LLMProxyMonitoringService.track_proxy_metrics"))
+            response = await _proxy_to_llm_proxy(
+                request=request, user=user, endpoint="/v1/models", background_tasks=background_tasks
+            )
+            await background_tasks()
+        listed = [entry["id"] for entry in json.loads(response.body)["data"]]
+        return listed, track.call_args.kwargs["request_info"]
+
+    @pytest.mark.parametrize(
+        ("funded", "payer"),
+        [
+            pytest.param(["team-a", "team-d"], "team-a", id="header-project-pays"),
+            pytest.param(["team-d"], "team-d", id="default-project-pays"),
+            pytest.param([], "alice@example.com", id="personal-budget-pays"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_models_list_is_the_named_projects_whoever_pays(self, cohort, projects, funded, payer):
+        projects["team-a"] = (["opus-dep", "sy-out"], "opus-dep")
+        projects["team-d"] = (["sonnet-dep"], "sonnet-dep")
+        cohort({"haiku"})
+
+        listed, request_info = await self._list_models(_Funding(funded=funded))
+
+        assert listed == ["opus", "sy-out"]
+        assert request_info[PROJECT] == payer
+
+    @pytest.mark.asyncio
+    async def test_models_list_ignores_the_project_list_without_a_cohort_limit(self, cohort, projects):
+        projects["team-a"] = (["opus-dep"], "opus-dep")
+        cohort(None)
+
+        listed, _ = await self._list_models(_Funding(funded=["team-a"]))
+
+        assert listed == ["haiku", "sonnet", "opus", "gpt", "sy-ok", "sy-out", "sy-judged"]
+
+    @pytest.mark.usefixtures("unreadable_cohort")
+    @pytest.mark.asyncio
+    async def test_models_list_is_503_when_the_cohort_cannot_be_read_although_a_list_decides(self, projects):
+        projects["team-a"] = (["opus-dep"], "opus-dep")
+
+        with pytest.raises(HTTPException) as caught:
+            await self._list_models(_Funding(funded=["team-a"]))
+
+        assert caught.value.status_code == 503

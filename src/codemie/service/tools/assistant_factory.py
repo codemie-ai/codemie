@@ -114,11 +114,11 @@ class AssistantFactory:
         """
         Build an agent executor (compiled graph) for the assistant.
 
-        Model policy is not checked here. AssistantService.build_agent resolves the sub-assistant's
-        model via resolve_assistant_model under the sub-assistant's own project: an unconfigured
-        whitelist is unrestricted, an empty whitelist raises ModelNotWhitelistedException, a
-        populated whitelist falls back from the user's pick to the sub-assistant's own model and
-        then the project default, and global assistants are exempt.
+        Model policy is not checked here: AssistantService.build_agent_handle resolves the user's pick, else the
+        sub-assistant's own model. Without a cohort limit the sub-assistant's own project applies: an unconfigured
+        whitelist is unrestricted, an empty one raises ModelNotWhitelistedException, a populated one falls back to
+        the project default, and global assistants are exempt. For a cohort-limited user ModelAccess decides, in the
+        workflow's project during a workflow run, else in the sub-assistant's own.
 
         Returns:
             SubagentHandle with the built agent instance, its compiled executor graph and its
@@ -126,6 +126,7 @@ class AssistantFactory:
 
         Raises:
             ModelNotWhitelistedException: If the sub-assistant's project allows no models (400)
+            NoAllowedModelException: If a cohort-limited user has no usable model there (400)
         """
         try:
             # Import here to avoid circular imports

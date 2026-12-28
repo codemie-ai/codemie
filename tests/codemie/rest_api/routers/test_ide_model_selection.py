@@ -13,14 +13,16 @@
 # limitations under the License.
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, PropertyMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
+from codemie.configs import config
 from codemie.configs.llm_config import LLMModel, ModelStatus
+from codemie.core.dependecies import enforce_allowed_model
 from codemie.core.exceptions import ExtendedHTTPException
 from codemie.core.models import AssistantChatRequest
 from codemie.rest_api.models.assistant import Assistant
@@ -30,7 +32,11 @@ from codemie.rest_api.routers.conversation import crud, history
 from codemie.rest_api.routers.assistant._model_selection import llm_service
 from codemie.rest_api.security.authentication import authenticate
 from codemie.rest_api.security.user import User
+from codemie.service.assistant_service import AssistantService
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.service.conversation_service import ConversationService, UpsertChatHistoryParams
+from codemie.service.llm.model_access_context import model_access_scope
+from codemie.service.llm.model_check import ModelCheck
 
 
 @pytest.fixture
@@ -453,3 +459,42 @@ def test_web_per_request_overrides_do_not_become_persisted_ide_selections(ide_ap
         )
     )
     assert ide_api.writes == [("old", "image-old")]
+
+
+def test_a_named_project_without_access_runs_on_a_cohort_model(ide_api):
+    """The model is resolved and then passes the final check, for a user whose cohort allows only "other-active"."""
+    with patch.object(config, "ENV", "dev"):
+        limited = User(id="user-123", username="tester", project_names=["own"])
+    enabled = MagicMock()
+    enabled.is_feature_enabled.return_value = True
+    ran = []
+
+    def handler(assistant, _user, _request_uuid):
+        def process(request, _background_tasks, _raw_request):
+            with model_access_scope(limited):
+                resolved = AssistantService.resolve_execution_model(assistant, request, limited)
+                check = ModelCheck.for_asset(assistant.project, assistant.is_global)
+                ran.append((assistant.project, enforce_allowed_model(resolved, model_check=check)))
+            return JSONResponse({"response": "ok"})
+
+        return SimpleNamespace(process_request=process)
+
+    ide_api.runtime.side_effect = handler
+    with (
+        patch("codemie.service.llm.model_access.customer_config", enabled),
+        patch("codemie.service.llm.model_availability_service.customer_config", enabled),
+        patch("codemie.service.llm.model_access_context.customer_config", enabled),
+        patch(
+            "codemie.service.llm.model_access_context.cohort_list_for_user",
+            return_value=CohortLimit(frozenset({"other-active"})),
+        ),
+        patch(
+            "codemie.service.llm.model_availability_service.Application.get_by_id",
+            return_value=SimpleNamespace(id="foreign", name="foreign", allowed_models=["active"], default_model=None),
+        ),
+        patch.object(llm_service, "get_llm_routers", return_value=[]),
+    ):
+        response = send(ide_api, project="foreign")
+
+    assert response.status_code == 200
+    assert ran == [("foreign", "other-active")]

@@ -26,6 +26,7 @@ from codemie.configs import logger
 from codemie.core.dependecies import get_embeddings_model, get_llm_by_credentials
 from codemie.core.utils import build_embedding_llm_run
 from codemie.rest_api.models.index import IndexInfo
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.request_summary_manager import request_summary_manager
 from codemie.enterprise.observability import get_observability_provider
@@ -72,6 +73,7 @@ class SearchAndRerankKB(SearchAndRerankBase):
         routing_config: Optional RunnableConfig used when invoking the LLM routing chain.
             Pass a config with thought-emitting callbacks filtered out to prevent spurious
             thought events from the internal LLM routing step.
+        model_check: How llm_model was resolved; None holds it to the cohort.
     """
 
     query: str
@@ -80,6 +82,7 @@ class SearchAndRerankKB(SearchAndRerankBase):
     top_k: int
     request_id: str
     routing_config: RunnableConfig | None = field(default=None)
+    model_check: ModelCheck | None = None
 
     # Class constants
     DEFAULT_SEARCH_SIZE: ClassVar[int] = 100
@@ -99,7 +102,11 @@ class SearchAndRerankKB(SearchAndRerankBase):
         self.index_name = self.kb_index.get_index_identifier()
         self.exact_match_field, self.source_field, self.source_chunk_file = self._get_meta_search_fields()
         self.chain = KBSourcesSelectorChain(
-            query=self.query, sources=[], llm_model=self.llm_model, request_id=self.request_id
+            query=self.query,
+            sources=[],
+            llm_model=self.llm_model,
+            request_id=self.request_id,
+            model_check=self.model_check,
         )
         # Number of indexed chunks per source, captured from the routing aggregation.
         # Lets the tool response state how much of a document it actually carries.
@@ -293,7 +300,12 @@ class SearchAndRerankKB(SearchAndRerankBase):
 
         try:
             # Get the appropriate LLM model
-            llm = get_llm_by_credentials(llm_model=self.llm_model, request_id=self.request_id, streaming=False)
+            llm = get_llm_by_credentials(
+                llm_model=self.llm_model,
+                request_id=self.request_id,
+                streaming=False,
+                model_check=self.model_check,
+            )
 
             # Create the search chain with structured output
             search_chain = KB_SOURCES_SELECTOR_PROMPT | llm.with_structured_output(LLMSourcesRouting)

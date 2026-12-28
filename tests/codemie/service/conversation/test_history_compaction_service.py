@@ -14,10 +14,12 @@
 
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from codemie.service.conversation.history_compaction_service import ConversationHistoryCompactionService
 from codemie.service.conversation import history_compaction_service as history_compaction_module
+from codemie.service.llm.model_check import ModelCheck
 
 
 def test_create_text_batches_splits_oversized_lines(monkeypatch):
@@ -41,7 +43,7 @@ def test_build_langgraph_pre_model_hook_returns_compacted_messages(monkeypatch):
 
     monkeypatch.setattr(ConversationHistoryCompactionService, "_is_enabled", classmethod(lambda cls: True))
 
-    async def fake_compact_messages_async(cls, messages, llm_model, request_id=None):
+    async def fake_compact_messages_async(cls, messages, llm_model, request_id=None, model_check=None):
         captured["messages"] = messages
         captured["llm_model"] = llm_model
         captured["request_id"] = request_id
@@ -111,3 +113,66 @@ def test_compact_messages_returns_original_when_feature_flag_disabled(monkeypatc
     )
 
     assert result == messages
+
+
+def test_a_chat_model_named_by_deployment_is_still_the_chats_model(monkeypatch):
+    model = SimpleNamespace(base_name="gpt-x", deployment_name="gpt-x-2025", provider="openai")
+    monkeypatch.setattr(history_compaction_module.llm_service, "get_all_llm_model_info", lambda: [model])
+    service = ConversationHistoryCompactionService
+
+    assert service._summary_model_check("gpt-x", "gpt-x-2025", ModelCheck("team-p")) == ModelCheck("team-p")
+    assert service._summary_model_check("gpt-y", "gpt-x-2025", ModelCheck("team-p")) is None
+
+
+def _compact_directly(**kwargs):
+    ConversationHistoryCompactionService.compact_messages(**kwargs)
+
+
+def _compact_in_the_langgraph_hook(messages, **kwargs):
+    ConversationHistoryCompactionService.build_langgraph_pre_model_hook(**kwargs)({"messages": messages})
+
+
+@pytest.mark.parametrize("compact", [_compact_directly, _compact_in_the_langgraph_hook])
+@pytest.mark.parametrize(
+    ("summarization_model", "expected"),
+    [
+        pytest.param(None, ("chat-model", ModelCheck("team-p")), id="the_chats_model"),
+        pytest.param("summary-model", ("summary-model", None), id="its_own_model"),
+    ],
+)
+def test_only_the_chats_model_is_checked_in_the_agents_project(monkeypatch, compact, summarization_model, expected):
+    built = []
+
+    class Summarizer:
+        def invoke(self, _messages):
+            return AIMessage(content="summary")
+
+        async def ainvoke(self, _messages):
+            return AIMessage(content="summary")
+
+    def build(llm_model, model_check=None, **_kwargs):
+        built.append((llm_model, model_check))
+        return Summarizer()
+
+    details = SimpleNamespace(provider="openai", base_name=summarization_model)
+    service = ConversationHistoryCompactionService
+    monkeypatch.setattr(service, "_is_enabled", classmethod(lambda cls: True))
+    monkeypatch.setattr(service, "_get_trigger_tokens", classmethod(lambda cls: 1))
+    monkeypatch.setattr(service, "_get_target_tokens", classmethod(lambda cls: 10_000))
+    monkeypatch.setattr(history_compaction_module, "calculate_tokens", lambda text, llm_model: len(text))
+    monkeypatch.setattr(history_compaction_module, "get_llm_by_credentials", build)
+    monkeypatch.setattr(history_compaction_module.llm_service, "get_model_details", lambda _model: details)
+    monkeypatch.setattr(
+        history_compaction_module.llm_service,
+        "get_default_model_for_category",
+        lambda _category: details if summarization_model else None,
+    )
+
+    compact(
+        messages=[HumanMessage(content="q1"), AIMessage(content="a1"), HumanMessage(content="q2")],
+        llm_model="chat-model",
+        request_id="req-1",
+        model_check=ModelCheck("team-p"),
+    )
+
+    assert built == [expected]

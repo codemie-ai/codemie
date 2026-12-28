@@ -36,6 +36,7 @@ from codemie_tools.git.tools_models import ListBranchesToolInput
 from codemie_tools.git.utils import validate_gitlab_wrapper, GitCredentials
 from codemie.core.constants import REQUEST_ID
 from codemie.core.dependecies import get_llm_by_credentials
+from codemie.service.llm.model_check import ModelCheck, model_check_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -193,6 +194,7 @@ class UpdateFileGitLabTool(UpdateFileGitTool):
     description: str = """This tool is a wrapper for the GitHub API, useful when you need to update a file in a
     GitHub repository."""
     args_schema: Type[BaseModel] = UpdateFileInput
+    model_check: ModelCheck | None = Field(default=None, exclude=True)
 
     def read_file(self, file_path):
         validate_gitlab_wrapper(self.api_wrapper, self.credentials)
@@ -244,7 +246,12 @@ class OpenAIUpdateFileWholeTool(UpdateFileGitLabTool):
         if self.llm_model is None:
             raise ValueError("LLM model is required for this tool but was not configured")
         request_id = self.metadata.get(REQUEST_ID) if self.metadata else None
-        llm = get_llm_by_credentials(llm_model=self.llm_model, request_id=request_id, streaming=False)
+        llm = get_llm_by_credentials(
+            llm_model=self.llm_model,
+            request_id=request_id,
+            streaming=False,
+            **model_check_kwargs(self.model_check),
+        )
         chain = (
             {
                 "question": itemgetter("question"),
@@ -270,7 +277,12 @@ class OpenAIUpdateFileDiffTool(UpdateFileGitLabTool):
         if self.llm_model is None:
             raise ValueError("LLM model is required for this tool but was not configured")
         request_id = self.metadata.get(REQUEST_ID) if self.metadata else None
-        llm = get_llm_by_credentials(llm_model=self.llm_model, request_id=request_id, streaming=False)
+        llm = get_llm_by_credentials(
+            llm_model=self.llm_model,
+            request_id=request_id,
+            streaming=False,
+            **model_check_kwargs(self.model_check),
+        )
         return update_content_by_task(legacy_content, task_details, llm)
 
 

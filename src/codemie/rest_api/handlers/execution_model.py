@@ -62,7 +62,7 @@ class RequestExecutionModel:
             try:
                 return AssistantService.resolve_execution_model(self._assistant, request, self._user)
             except ModelAvailabilityException:
-                # A refusal (not whitelisted, no default, no common cohort model, cohort lists unreadable) is
-                # raised again when the agent is built; history keeps the raw pick so the turn is still saved.
+                # A refusal (model not allowed, no usable or default model, model access unreadable) is raised
+                # again when the agent is built; history keeps the raw pick so the turn is still saved.
                 pass
         return request.llm_model or self._assistant.llm_model_type

@@ -160,7 +160,7 @@ class StateProcessorNode(BaseNode[AgentMessages]):
         states = self._fetch_states(
             workflow_execution_id or self.execution_id, custom_node.config.get('state_id'), states_status_filter
         )
-        llm = get_llm_by_credentials(request_id=self.request_id, llm_model=actual_model)
+        llm = get_llm_by_credentials(request_id=self.request_id, llm_model=actual_model, model_check=self.model_check)
         processed_batches = self._process_states_with_llm(state_schema, states, llm)
 
         return TemplateRenderer.render_template_batch(template_str=output_template, json_str_list=processed_batches)

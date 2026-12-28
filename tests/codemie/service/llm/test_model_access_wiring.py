@@ -33,7 +33,7 @@ import pytest
 
 from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.core import dependecies
-from codemie.service.llm.model_access_context import cohort_list, current_user_id, model_access_scope
+from codemie.service.llm.model_access_context import cohort_list, current_scope, current_user_id, model_access_scope
 
 OWNER = "owner-1"
 CTX = "codemie.service.llm.model_access_context"
@@ -90,6 +90,22 @@ class TestRequestAuthentication:
             _resolve_model()
 
         assert observed == [OWNER]
+
+    @pytest.mark.anyio
+    async def test_authentication_leaves_the_user_in_the_request_scope(self):
+        from codemie.rest_api.security.authentication import authenticate
+
+        user = _user()
+        provider = MagicMock()
+        provider.authenticate_and_load_user = AsyncMock(return_value=user)
+        with (
+            model_access_scope(None),
+            patch("codemie.rest_api.security.user_providers.persistent.PersistentUserProvider", return_value=provider),
+            patch("codemie.rest_api.security.authentication.IdpFactory"),
+        ):
+            await authenticate(MagicMock(), internal_user_id=None, bind_key=None)
+
+            assert current_scope().user is user
 
     @pytest.mark.anyio
     async def test_scheduled_trigger_call_back_acts_for_the_owner(self, observed):
@@ -181,6 +197,16 @@ class TestDatasourceJob:
 
         assert observed == [OWNER, OWNER]
 
+    def test_the_job_scope_holds_the_datasource_user(self):
+        processor = self._processor()
+        seen = []
+        processor._process = MagicMock(side_effect=lambda: seen.append(current_scope().user) or 1)
+        processor._on_process_end = MagicMock()
+
+        processor.process()
+
+        assert seen == [processor.user]
+
     def test_the_job_scope_ends_with_the_job(self, observed):
         processor = self._processor()
         processor._process = MagicMock(return_value=1)
@@ -214,14 +240,26 @@ class TestWorkflowJob:
             )
 
     def test_nodes_and_parallel_branches_act_for_the_owner(self, observed):
-        from codemie.workflows.workflow import WorkflowExecutor
-
         def run_graph(*_args, **_kwargs):
             _resolve_model()  # a node on the run thread
             # LangGraph runs parallel branches on threads that copy the run thread's context.
             branch = threading.Thread(target=contextvars.copy_context().run, args=(_resolve_model,))
             branch.start()
             branch.join()
+
+        self._run(run_graph)
+
+        assert observed == [OWNER, OWNER]
+
+    def test_the_run_scope_holds_the_executing_user(self):
+        seen = []
+
+        executor = self._run(lambda *_args, **_kwargs: seen.append(current_scope().user))
+
+        assert seen == [executor.user]
+
+    def _run(self, run_graph):
+        from codemie.workflows.workflow import WorkflowExecutor
 
         with (
             patch("codemie.workflows.workflow.get_observability_provider"),
@@ -234,7 +272,7 @@ class TestWorkflowJob:
             executor = self._executor()
             _on_plain_thread(executor._execute_workflow_stream)
 
-        assert observed == [OWNER, OWNER]
+        return executor
 
 
 class TestAgentRunOnPlainPool:
@@ -258,7 +296,9 @@ class TestAgentRunOnPlainPool:
 
 
 class TestHedgedChat:
-    def test_a_hedged_chat_reads_the_cohort_once(self):
+    @staticmethod
+    def _run(read, fast_path_tool, agent):
+        """Run one hedged chat turn whose cohort is read by `read`; return its chunks and the patched reader."""
         from codemie.core.models import AssistantChatRequest
         from codemie.core.thread import ThreadedGenerator
         from codemie.rest_api.handlers.hedged_handler import HedgedAssistantHandler
@@ -278,32 +318,24 @@ class TestHedgedChat:
         raw_request.state.uuid = "req"
         queue = ThreadedGenerator(request_uuid="req", user_id=OWNER, conversation_id="")
 
-        def fast_path_tool(*_args, **_kwargs):
-            cohort_list("fast_path")
-            raise ValueError("no fast path")
-
         def agent_stream(**_kwargs):
-            cohort_list("agent")
+            agent()
             queue.queue.put('{"generated": "ok", "generated_chunk": null, "last": false, "thought": null}')
             queue.queue.put(StopIteration)
-
-        agent = Mock()
-        agent.stream = agent_stream
-
-        def slow_read(_user_id):
-            time.sleep(0.1)
-            return CohortLimit(frozenset({"gpt-4"}))
 
         async def _drain(body):
             return [chunk async for chunk in body]
 
         with (
             patch(f"{CTX}.customer_config", is_feature_enabled=MagicMock(return_value=True)),
-            patch(f"{CTX}.cohort_list_for_user", side_effect=slow_read) as reader,
+            patch(f"{CTX}.cohort_list_for_user", side_effect=read) as reader,
             patch(
                 "codemie.rest_api.handlers.hedged_handler.HedgingToolService.instantiate", side_effect=fast_path_tool
             ),
-            patch("codemie.rest_api.handlers.assistant_handlers.AssistantService.build_agent", return_value=agent),
+            patch(
+                "codemie.rest_api.handlers.assistant_handlers.AssistantService.build_agent",
+                return_value=Mock(stream=agent_stream),
+            ),
             patch("codemie.rest_api.handlers.hedged_handler.ThreadedGenerator", return_value=queue),
             patch("codemie.rest_api.handlers.hedged_handler.extract_custom_headers", return_value={}),
             patch("codemie.rest_api.handlers.hedged_handler.set_disable_prompt_cache"),
@@ -312,6 +344,26 @@ class TestHedgedChat:
             model_access_scope(OWNER),
         ):
             response = handler._handle_stream(AssistantChatRequest(text="q", save_history=False), raw_request, now())
-            asyncio.run(_drain(response.body_iterator))
+            return asyncio.run(_drain(response.body_iterator)), reader
+
+    @staticmethod
+    def _no_fast_path(*_args, **_kwargs):
+        raise ValueError("no fast path")
+
+    def test_a_hedged_chat_reads_the_cohort_once(self):
+        def slow_read(_user_id):
+            time.sleep(0.1)
+            return CohortLimit(frozenset({"gpt-4"}))
+
+        def fast_path_tool(*_args, **_kwargs):
+            cohort_list("fast_path")
+            self._no_fast_path()
+
+        _chunks, reader = self._run(slow_read, fast_path_tool, lambda: cohort_list("agent"))
 
         reader.assert_called_once_with(OWNER)
+
+    def test_a_hedged_chat_still_runs_when_the_cohort_cannot_be_read(self):
+        chunks, _reader = self._run(RuntimeError("db down"), self._no_fast_path, lambda: None)
+
+        assert any('"generated": "ok"' in str(chunk) for chunk in chunks)

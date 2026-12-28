@@ -225,6 +225,13 @@ def serialize_response(response: Any) -> str:
     return truncate_log_content(str(response))
 
 
+def set_declared_fields(tool: object, **values: Any) -> None:
+    """Set each value on a tool that has an attribute of that name."""
+    for name, value in values.items():
+        if hasattr(tool, name):
+            setattr(tool, name, value)
+
+
 def capture_run_context(agent: Any) -> None:
     """Capture, at construction, the request or job context with_captured_origin re-enters for the run."""
     agent._origin = current_origin()

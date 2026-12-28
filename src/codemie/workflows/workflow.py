@@ -1219,7 +1219,7 @@ class WorkflowExecutor:
                 # A fresh model-access scope for the executing user: nodes and parallel branches (threads that copy
                 # this context) resolve models for them, and their cohort is read once for the run.
                 with (
-                    model_access_scope(self.user.id if self.user else None),
+                    model_access_scope(self.user),
                     propagated_span(self._otel_context, "workflow.execute", self._execute_span_attributes()),
                 ):
                     chunks_collector = []

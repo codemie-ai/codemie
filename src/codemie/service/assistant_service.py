@@ -42,7 +42,7 @@ from codemie.rest_api.models.assistant import (
     ToolKitDetails,
     get_current_time,
 )
-from codemie.core.exceptions import ModelNotWhitelistedException, NoCommonModelException, NoDefaultModelException
+from codemie.core.exceptions import ModelNotWhitelistedException, NoAllowedModelException, NoDefaultModelException
 from codemie.rest_api.models.conversation import Conversation
 from codemie.rest_api.models.index import IndexInfo
 from codemie.rest_api.security.user import User
@@ -71,6 +71,7 @@ from codemie.service.llm.model_availability_service import (
     resolve_assistant_model,
 )
 from codemie.service.headroom.scope import WorkflowHeadroomLayers, resolve_headroom_config
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.server_instructions import (
     MCPServerInstructions,
@@ -167,14 +168,22 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         return cls._resolve_build_model(assistant, user_pick, user, report=False)
 
     @staticmethod
-    def _resolve_build_model(assistant: Assistant, user_pick: str | None, user: User | None, *, report: bool) -> str:
+    def _resolve_build_model(
+        assistant: Assistant,
+        user_pick: str | None,
+        user: User | None,
+        *,
+        report: bool,
+        model_check: ModelCheck | None = None,
+    ) -> str:
         """The user's pick, else the assistant's model, under the user's override, else the project's policy.
 
-        Under a cohort limit ModelAccess decides, the cohort list intersecting the override or project list;
-        its substitution is reported whatever report says.
+        Under a cohort limit ModelAccess decides in the project of model_check, or in the assistant's own without
+        one; its substitution is reported whatever report says.
         """
         user_id = getattr(user, "id", None)
-        access = cohort_model_access(user_id, assistant.project, assistant.is_global, context="assistant_execution")
+        check = model_check or ModelCheck.for_asset(assistant.project, assistant.is_global)
+        access = cohort_model_access(user_id, check.project, context="assistant_execution")
         if access is not None:
             return access.choose([user_pick, assistant.llm_model_type], context="assistant_execution")
         user_override_model = ModelAvailabilityService.resolve_user_override_model(
@@ -197,12 +206,13 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         if (
             user
             and not assistant.is_global
+            and cohort_model_access(user.id, None, context="assistant_execution") is None
             and ModelAvailabilityService.user_override_allows_model(requested, user.id, assistant.project) is False
         ):
             return None
         try:
             resolved = cls._resolve_build_model(assistant, requested, user, report=False)
-        except (ModelNotWhitelistedException, NoCommonModelException, NoDefaultModelException):
+        except (ModelNotWhitelistedException, NoAllowedModelException, NoDefaultModelException):
             return None
         if not resolved or not is_known_model(requested):
             return None
@@ -212,8 +222,8 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
 
     @classmethod
     def resolve_default_model(cls, assistant: Assistant, user: User | None = None) -> str | None:
-        """The model ``assistant`` runs on when nothing picks one: its own, resolved through the user's override and
-        the project's policy (the resolver's substitution is the rule here, not an error)."""
+        """The model ``assistant`` runs on when nothing picks one: its own, or its replacement when the user's
+        override, the project's list or their cohort doesn't allow it (not an error here)."""
         return cls._resolve_build_model(assistant, None, user, report=False)
 
     @classmethod
@@ -730,7 +740,10 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         # Calling the guard unconditionally during inference would break existing conversations
         # whose model was deprecated after the conversation was created.
         is_builtin_clone = LangGraphAssistantBuilder._safe_get_runtime_attr(assistant, "_runtime_builtin_subagent")
-        llm_model = cls._resolve_build_model(assistant, user_pick, user, report=is_builtin_clone is None)
+        model_check = build_context.model_check or ModelCheck.for_asset(assistant.project, assistant.is_global)
+        llm_model = cls._resolve_build_model(
+            assistant, user_pick, user, report=is_builtin_clone is None, model_check=model_check
+        )
         llm_model = llm_service.resolve_disabled_model(llm_model, assistant.project, is_global=assistant.is_global)
         # The LiteLLM budget scope is decided for the model the agent actually runs on: a conversation override can
         # move it to another budget category than the saved model, and models built below fix their billing headers.
@@ -757,6 +770,8 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         # about files that could not be made available reach the model through the system prompt below.
         workspace_notices = prepare_skill_workspace(assistant, request, user)
 
+        agent_model_check = ModelCheck(model_check.project, router=llm_model)
+
         # Get tools for the agent. Don't gate per-user OAuth connections per-tool during assembly;
         # the aggregate gate below prompts for all unconnected providers together (MCP-style).
         agent_tools = ToolkitService.collect_agent_tools(
@@ -771,6 +786,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
             smart_tool_selection_enabled=smart_tool_selection_enabled,
             request_headers=request_headers,
             shared_file_text=build_context.shared_file_text if build_context else None,
+            model_check=agent_model_check,
         )
         tools = agent_tools.tools
 
@@ -805,6 +821,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
             "stream_steps": request.stream,
             "callbacks": tool_callbacks or [],
             "assistant": assistant,
+            "model_check": agent_model_check,
         }
 
         # Configure LangGraph-specific parameters if needed
@@ -1095,7 +1112,9 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
         workspace_notices = prepare_skill_workspace(assistant, request, user)
 
         # One root context per node build: its holder serves this node's tools and its sub-assistants alike.
-        build_context = SubagentBuildContext.root(BuildChannel.WORKFLOW)
+        model_check = ModelCheck.for_asset(project_name, is_global)
+        build_context = SubagentBuildContext.root(BuildChannel.WORKFLOW, model_check=model_check)
+        agent_model_check = ModelCheck(model_check.project, router=llm_model)
 
         # Get tools for workflow execution
         try:
@@ -1113,6 +1132,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
                 request_headers=request_headers,
                 owner_user_id=owner_user_id,
                 shared_file_text=build_context.shared_file_text,
+                model_check=agent_model_check,
             )
         except ToolException as exc:
             raise ValueError(exc)
@@ -1167,6 +1187,7 @@ Instead, leverage the schema's data to generate deeper insights and improve tool
             "callbacks": tool_callbacks or [],
             "assistant": assistant,
             "trace_context": trace_context,  # For workflow trace unification
+            "model_check": agent_model_check,
         }
 
         # Configure LangGraph-specific parameters if needed (reusing helper from build_agent)

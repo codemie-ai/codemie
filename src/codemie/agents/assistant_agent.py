@@ -42,6 +42,7 @@ from codemie.agents.agent_runtime_utils import (
     serialize_messages,
     serialize_response,
     serialize_tool_calls,
+    set_declared_fields,
     transform_history,
     truncate_log_value,
     capture_run_context,
@@ -103,6 +104,7 @@ from codemie.service.background_tasks_service import BackgroundTasksService
 from codemie.service.conversation.history_compaction_service import ConversationHistoryCompactionService
 from codemie.service.constants import AI_AGENT_CONVERSATION_REPLAY_V2_ENABLED_KEY
 from codemie.service.dynamic_config_service import DynamicConfigService
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.service.mcp.models import MCPToolInvocationResponse
 from codemie.service.spend.traffic_class import TrafficOrigin
@@ -176,6 +178,9 @@ class AIToolsAgent(WorkspaceAwareAgent):
     #: level so an agent assembled without `__init__` still answers None rather than raising.
     _origin: TrafficOrigin | None = None
 
+    #: The project this agent's model is checked in; None: the assistant's own. Class level like `_origin`.
+    model_check: ModelCheck | None = None
+
     @staticmethod
     def _is_conversation_replay_v2_enabled() -> bool:
         return DynamicConfigService.get_bool_value_safe(
@@ -207,6 +212,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
         throw_truncated_error: bool = False,
         assistant: Optional[Assistant] = None,
         trace_context=None,  # For workflow trace unification
+        model_check: ModelCheck | None = None,
     ):
         self.agent_name = agent_name
         self.description = description
@@ -229,6 +235,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
         self.output_schema = self._preprocess_output_schema(output_schema) if output_schema else None
         self.assistant = assistant
         self.trace_context = trace_context  # Store for trace unification
+        self.model_check = model_check
         capture_run_context(self)  # origin and model-access scope, re-entered by with_captured_origin
         self._resolved_llm_model: Optional[str] = None
         self.tool_error_callback = (
@@ -329,44 +336,58 @@ class AIToolsAgent(WorkspaceAwareAgent):
         Memoized so every caller (LLM init, metadata tagging, run config) sees
         the same resolved model within this agent instance.
         """
-        if self._resolved_llm_model is not None:
-            return self._resolved_llm_model
+        if self._resolved_llm_model is None:
+            self._resolved_llm_model = self._limited_llm_model() or self._unlimited_llm_model()
+        return self._resolved_llm_model
 
-        if not self.assistant or not self.assistant.project:
-            self._resolved_llm_model = self.llm_model
-            return self._resolved_llm_model
+    def _effective_model_check(self) -> ModelCheck:
+        if self.model_check is not None:
+            return self.model_check
+        if not self.assistant:
+            return ModelCheck()
+        return ModelCheck.for_asset(self.assistant.project, self.assistant.is_global)
 
-        from codemie.service.llm.model_availability_service import (
-            ModelAvailabilityService,
-            ProjectModelPolicy,
-            cohort_model_access,
-        )
+    def _limited_llm_model(self) -> str | None:
+        """The model a cohort-limited user runs on; None without a limit, or with no project to resolve it in."""
+        if self.model_check is None and not (self.assistant and self.assistant.project):
+            return None
 
-        user_id = getattr(self.user, "id", None)
+        from codemie.service.llm.model_availability_service import cohort_model_access
+
         access = cohort_model_access(
-            user_id, self.assistant.project, self.assistant.is_global, context="assistant_agent"
+            getattr(self.user, "id", None), self._effective_model_check().project, context="assistant_agent"
         )
-        if access is not None:
-            # A tool-calling agent never runs on a model that cannot call tools, and is refused, naming the
-            # allowed models, when none can. A ReAct model gets the ReAct agent, which needs no function calling.
-            needs_function_calling = self.tools and self.llm_model not in llm_service.get_react_llms()
-            require = access.supports_tools if needs_function_calling else None
-            resolved_model = access.choose([self.llm_model], context="assistant_agent", require=require)
-        else:
-            resolved_model = ModelAvailabilityService.resolve_user_override_model(
-                requested_model=self.llm_model,
-                user_id=user_id,
-                project_name=self.assistant.project,
-                is_global=self.assistant.is_global,
-            )
+        if access is None:
+            return None
+        # A tool-calling agent never runs on a model that cannot call tools, and is refused, naming the
+        # allowed models, when none can. A ReAct model gets the ReAct agent, which needs no function calling.
+        needs_function_calling = self.tools and self.llm_model not in llm_service.get_react_llms()
+        return access.choose(
+            [self.llm_model],
+            context="assistant_agent",
+            require=access.supports_tools if needs_function_calling else None,
+            unmet="cannot call tools, which this assistant needs",
+        )
+
+    def _unlimited_llm_model(self) -> str:
+        """The model without a cohort limit: the user's override, else the project's policy."""
+        if not self.assistant or not self.assistant.project:
+            return self.llm_model
+
+        from codemie.service.llm.model_availability_service import ModelAvailabilityService, ProjectModelPolicy
+
+        resolved_model = ModelAvailabilityService.resolve_user_override_model(
+            requested_model=self.llm_model,
+            user_id=getattr(self.user, "id", None),
+            project_name=self.assistant.project,
+            is_global=self.assistant.is_global,
+        )
         if not resolved_model:
             policy = ProjectModelPolicy.for_project(self.assistant.project, self.assistant.is_global)
             resolved_model = policy.choose([self.llm_model], context="assistant_agent") or self.llm_model
-        resolved_model = llm_service.resolve_disabled_model(
+        return llm_service.resolve_disabled_model(
             resolved_model, self.assistant.project, is_global=self.assistant.is_global
         )
-        self._resolved_llm_model = resolved_model
-        return self._resolved_llm_model
 
     def _load_assistant_project(self):
         """Load the assistant's project Application record.
@@ -394,6 +415,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
             request_id=self.request_uuid,
             fallback_to_default=True,
             effort=self.effort,
+            model_check=self._effective_model_check(),
         )
 
     def _create_fallback_agent(self, llm):
@@ -450,8 +472,9 @@ class AIToolsAgent(WorkspaceAwareAgent):
             if hasattr(tool, OUTPUT_FORMAT):
                 tool.metadata[OUTPUT_FORMAT] = tool.output_format
 
-            if hasattr(tool, 'throw_truncated_error'):
-                tool.throw_truncated_error = self.throw_truncated_error
+            set_declared_fields(
+                tool, throw_truncated_error=self.throw_truncated_error, model_check=self._effective_model_check()
+            )
 
             apply_assistant_tokens_limit(tool, self.assistant.tools_tokens_size_limit if self.assistant else None)
 
@@ -514,6 +537,7 @@ class AIToolsAgent(WorkspaceAwareAgent):
                 messages=history,
                 llm_model=self._resolve_llm_model(),
                 request_id=self.request_uuid,
+                model_check=self._effective_model_check(),
             )
         inputs = {"input": input_task, "chat_history": history}
         logger.debug(

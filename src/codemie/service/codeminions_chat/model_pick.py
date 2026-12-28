@@ -15,8 +15,8 @@
 """The model of a CodeMinion chat (EPMCDME-19144): what the next turn would use, and when two names are one model.
 
 The chat's own pick is its ``Conversation.llm_model``, written only after a send that named it was delivered. Every
-message carries the model (the pick, else the assistant's default through the user's
-override and the project's policy). The default is never written as the chat's pick.
+message carries the model (the pick, else the assistant's default as the user may run it in the assistant's project).
+The default is never written as the chat's pick.
 """
 
 from __future__ import annotations
@@ -38,7 +38,8 @@ def effective_model(
     user: Any,
 ) -> ModelReport:
     """The model the next turn of the chat would use: the stored pick, else the assistant's default through the user's
-    override and the project's policy. A default the project's policy refuses is the assistant's own name."""
+    override or the project's policy, or for a cohort-limited user through whichever of override, project list or
+    cohort decides. When the default is refused, it is the assistant's own model name."""
     from codemie.service.assistant_service import AssistantService  # noqa: PLC0415  # heavy, lazy
 
     try:

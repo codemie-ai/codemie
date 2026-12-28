@@ -264,3 +264,23 @@ def test_cohort_limited_user_generates_only_with_allowed_image_models(image_mode
         )
 
     assert result == expected
+
+
+def test_an_unreadable_cohort_leaves_image_generation_out(image_models):
+    from codemie.service.llm.model_access_context import model_access_scope
+
+    context = "codemie.service.llm.model_access_context"
+    image_models.catalog.return_value = list(image_models.models.values())
+    with (
+        patch(f"{context}.customer_config") as flags,
+        patch(f"{context}.cohort_list_for_user", side_effect=RuntimeError("db down")),
+        patch(f"{context}.BaseMonitoringService.send_count_metric"),
+        patch.object(llm_service, "get_llm_routers", return_value=[]),
+        model_access_scope("user-1"),
+    ):
+        flags.is_feature_enabled.return_value = True
+        result = settings.ToolkitSettingService._resolve_image_generation_model(
+            image_models.assistant, image_models.request
+        )
+
+    assert result is None

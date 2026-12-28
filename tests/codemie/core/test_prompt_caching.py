@@ -122,7 +122,8 @@ class TestGetLlmByCredentialsPromptCaching:
         litellm_model = _litellm_model()
         with (
             patch(
-                "codemie.core.dependecies.enforce_allowed_model", side_effect=lambda model, _project, _require: model
+                "codemie.core.dependecies.enforce_allowed_model",
+                side_effect=lambda model, _project, _require, _model_check: model,
             ),
             patch("codemie.core.dependecies.llm_service.get_model_details", return_value=_model_details()),
             patch("codemie.enterprise.litellm.get_litellm_chat_model", return_value=litellm_model),

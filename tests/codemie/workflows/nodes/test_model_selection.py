@@ -18,6 +18,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from langchain_core.messages import HumanMessage
 
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import LLMService
 from codemie.workflows.constants import MESSAGES_VARIABLE
 from codemie.workflows.nodes.result_finalizer_node import ResultFinalizerNode
@@ -91,7 +92,11 @@ def test_workflow_node_passes_resolved_model_to_llm(
                     node.execute({MESSAGES_VARIABLE: []}, {})
         else:
             node.execute({MESSAGES_VARIABLE: [HumanMessage(content="Conversation")]}, {})
-        get_llm.assert_called_once_with(request_id="execution", llm_model=expected or legacy_model)
+        get_llm.assert_called_once_with(
+            request_id="execution",
+            llm_model=expected or legacy_model,
+            model_check=ModelCheck(None if is_global else "project"),
+        )
 
 
 def test_summarize_blocked_model_falls_back_and_completes():
@@ -111,7 +116,9 @@ def test_summarize_blocked_model_falls_back_and_completes():
     ):
         get_llm.return_value.invoke.return_value.content = "Summary"
         assert node.execute({MESSAGES_VARIABLE: [HumanMessage(content="Conversation")]}, {}) == "Summary"
-        get_llm.assert_called_once_with(request_id="execution", llm_model="project-default")
+        get_llm.assert_called_once_with(
+            request_id="execution", llm_model="project-default", model_check=ModelCheck("project")
+        )
 
 
 class TestSupervisorNodeModelResolution:

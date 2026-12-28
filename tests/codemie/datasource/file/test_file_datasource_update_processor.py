@@ -19,6 +19,7 @@ from codemie.datasource.file.file_datasource_update_processor import FileDatasou
 from codemie.datasource.file.file_datasource_processor import FILE_PATH_DATA_NT
 from codemie.rest_api.models.index import GuardrailBlockedException, IndexDeletedException, IndexInfo
 from codemie.rest_api.security.user import User
+from codemie.service.llm.model_access_context import current_scope
 from codemie.service.spend.origin_context import current_origin
 from codemie.service.spend.traffic_class import TrafficOrigin
 
@@ -500,6 +501,19 @@ class TestProcessExceptionHandlers:
                 proc.process()
 
         set_ctx.assert_called_once_with(None, None, proc.user)
+
+    def test_the_run_acts_for_the_datasource_user(self, make_processor, mock_index):
+        seen = []
+
+        def record_user():
+            seen.append(current_scope().user)
+            raise IndexDeletedException("stop here")
+
+        proc = make_processor()
+        with _run_process_with_exception(proc, mock_index, record_user):
+            proc.process()
+
+        assert seen == [proc.user]
 
     def test_generic_exception_reraises_and_sets_error(self, make_processor, mock_index):
         proc = make_processor()

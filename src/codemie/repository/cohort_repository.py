@@ -14,12 +14,16 @@
 
 """Repository for cohorts, their members and their model assignments.
 
-Every method takes an AsyncSession and commits its own write.
+Every method takes an AsyncSession and commits its own write; `lock` holds the row until the caller's next commit
+or rollback.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import delete, func, select, update
+from collections.abc import Collection
+from itertools import batched
+
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +34,9 @@ from codemie.rest_api.models.cohort import (
     CohortStatus,
     _now,
 )
+
+
+_MEMBER_WRITE_BATCH = 1000
 
 
 def _assignment_key(kind: str, key_a: str, key_b: str | None):
@@ -56,6 +63,47 @@ class CohortRepository:
 
     async def get(self, session: AsyncSession, cohort_id: str) -> Cohort | None:
         return await session.get(Cohort, cohort_id)
+
+    async def lock(self, session: AsyncSession, cohort_id: str) -> Cohort | None:
+        """The cohort as stored now, locked against other edits and deletes until the transaction ends."""
+        statement = (
+            select(Cohort).where(Cohort.id == cohort_id).with_for_update().execution_options(populate_existing=True)
+        )
+        return (await session.execute(statement)).scalars().first()
+
+    async def member_emails(self, session: AsyncSession, cohort_id: str) -> set[str]:
+        statement = select(CohortMember.email).where(CohortMember.cohort_id == cohort_id)
+        return set((await session.execute(statement)).scalars().all())
+
+    async def save_edit(  # noqa: PLR0913  # everything one edit writes, in one transaction
+        self,
+        session: AsyncSession,
+        cohort_id: str,
+        *,
+        name: str,
+        added: Collection[str],
+        removed: Collection[str],
+        member_count: int,
+    ) -> None:
+        """Write a locked cohort's new name, count and member changes and commit them together.
+
+        Raises IntegrityError when the name exists (case-insensitive); the caller rolls back.
+        """
+        await session.execute(
+            update(Cohort)
+            .where(Cohort.id == cohort_id)
+            .values(name=name, member_count=member_count, updated_at=_now())
+            .execution_options(synchronize_session=False)
+        )
+        for emails in batched(removed, _MEMBER_WRITE_BATCH):
+            await session.execute(
+                delete(CohortMember)
+                .where(CohortMember.cohort_id == cohort_id, CohortMember.email.in_(emails))
+                .execution_options(synchronize_session=False)
+            )
+        for emails in batched(added, _MEMBER_WRITE_BATCH):
+            await session.execute(insert(CohortMember), [{"cohort_id": cohort_id, "email": email} for email in emails])
+        await session.commit()
 
     async def list(self, session: AsyncSession) -> list[Cohort]:
         result = await session.execute(select(Cohort).order_by(func.lower(Cohort.name)))

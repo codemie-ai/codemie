@@ -54,6 +54,7 @@ if TYPE_CHECKING:
 
 MIXED = "Mixed"
 COHORT_NOT_FOUND = "Cohort not found"
+NAME_TAKEN = "A cohort with this name already exists"
 
 
 @dataclass
@@ -363,14 +364,14 @@ async def _predefined_name_taken(session: AsyncSession, name: str) -> bool:
     return False
 
 
-async def _validate_name(session: AsyncSession, name: str) -> str:
+async def _validate_name(session: AsyncSession, name: str, *, own_id: str | None = None) -> str:
+    """The trimmed name when it is free; own_id is the cohort being renamed, whose name does not count as taken."""
     name = (name or "").strip()
     if not name or len(name) > MAX_NAME_LENGTH:
         raise CohortValidationError(f"Name must be 1-{MAX_NAME_LENGTH} characters")
-    if any(c.name.lower() == name.lower() for c in await cohort_repository.list(session)) or (
-        await _predefined_name_taken(session, name)
-    ):
-        raise DuplicateCohortNameError("A cohort with this name already exists")
+    others = [c for c in await cohort_repository.list(session) if c.id != own_id]
+    if any(c.name.lower() == name.lower() for c in others) or (await _predefined_name_taken(session, name)):
+        raise DuplicateCohortNameError(NAME_TAKEN)
     return name
 
 
@@ -380,6 +381,35 @@ async def _unknown_emails(session: AsyncSession, emails: list[str]) -> list[str]
     for i in range(0, len(emails), _LOOKUP_CHUNK):
         known |= await user_enrichment_repository.existing_emails(session, emails[i : i + _LOOKUP_CHUNK])
     return [e for e in emails if e not in known]
+
+
+async def _checked_emails(
+    session: AsyncSession, selection: CohortSelection, limit: int, *, exceptions_must_exist: bool
+) -> list[str]:
+    """The selection's emails, after checking its size and that the named users exist. Raises CohortValidationError."""
+    chosen = sorted(_normalise(selection.chosen_ids))
+    excluded = sorted(_normalise(selection.exceptions))
+    filter_values = sum(len(v) for v in (selection.filters or {}).values())
+    if len(chosen) + len(excluded) + filter_values > limit:
+        raise CohortValidationError(f"The selection rule has too many entries; the maximum is {limit}")
+    named = [("users", chosen)]
+    if exceptions_must_exist:
+        named.append(("exception users", excluded))
+    for label, ids in named:
+        unknown = await _unknown_emails(session, ids)
+        if unknown:
+            raise CohortValidationError(f"Unknown {label}: {', '.join(unknown[:5])}")
+    try:
+        return await _resolve_emails(session, selection)
+    except ValueError as e:
+        raise CohortValidationError(str(e)) from e
+
+
+def _check_member_count(count: int, limit: int) -> None:
+    if not count:
+        raise CohortValidationError("The selection resolves to no users")
+    if count > limit:
+        raise CohortValidationError(f"The selection has {count} users; the maximum is {limit}")
 
 
 async def expire_cohort(session: AsyncSession, cohort_id: str, reason: str) -> bool:
@@ -410,27 +440,12 @@ async def create_cohort(
     """
     limit = max_selection or config.COHORT_MAX_SELECTION
     name = await _validate_name(session, name)
-    chosen = sorted(_normalise(selection.chosen_ids))
-    excluded = sorted(_normalise(selection.exceptions))
-    filter_values = sum(len(v) for v in (selection.filters or {}).values())
-    if len(chosen) + len(excluded) + filter_values > limit:
-        raise CohortValidationError(f"The selection rule has too many entries; the maximum is {limit}")
-    for label, ids in (("users", chosen), ("exception users", excluded)):
-        unknown = await _unknown_emails(session, ids)
-        if unknown:
-            raise CohortValidationError(f"Unknown {label}: {', '.join(unknown[:5])}")
-    try:
-        emails = await _resolve_emails(session, selection)
-    except ValueError as e:
-        raise CohortValidationError(str(e)) from e
-    if not emails:
-        raise CohortValidationError("The selection resolves to no users")
-    if len(emails) > limit:
-        raise CohortValidationError(f"The selection has {len(emails)} users; the maximum is {limit}")
+    emails = await _checked_emails(session, selection, limit, exceptions_must_exist=True)
+    _check_member_count(len(emails), limit)
     try:
         return await cohort_repository.create(session, name)
     except IntegrityError as e:
-        raise DuplicateCohortNameError("A cohort with this name already exists") from e
+        raise DuplicateCohortNameError(NAME_TAKEN) from e
 
 
 async def populate_cohort(
@@ -529,6 +544,66 @@ async def get_cohort(session: AsyncSession, cohort_id: str) -> CohortListItem:
     )
     await _fill_mixed_values(session, [item])
     return item
+
+
+# --- editing ----------------------------------------------------------------
+
+
+async def _locked_ready_cohort(session: AsyncSession, cohort_id: str) -> Cohort:
+    cohort = await cohort_repository.lock(session, cohort_id)
+    if cohort is None:
+        raise NotFoundException(COHORT_NOT_FOUND)
+    status, _ = effective_status(cohort, timeout_minutes=config.COHORT_CREATION_TIMEOUT_MINUTES)
+    if status != CohortStatus.READY.value:
+        raise CohortValidationError(f"Cohort is {status}; only a Ready cohort can be edited")
+    return cohort
+
+
+async def _apply_edit(
+    session: AsyncSession, cohort_id: str, selection: CohortSelection, name: str | None
+) -> CohortStatusResult:
+    cohort = await _locked_ready_cohort(session, cohort_id)
+    new_name = cohort.name
+    if name is not None and name.strip() != cohort.name:
+        new_name = await _validate_name(session, name, own_id=cohort_id)
+
+    limit = config.COHORT_MAX_SELECTION
+    selected = await _checked_emails(session, selection, limit, exceptions_must_exist=False)
+    current = await cohort_repository.member_emails(session, cohort_id)
+    members = (current - _normalise(selection.exceptions)) | set(selected)
+    # A cohort already over a lowered limit may keep its size or shrink.
+    _check_member_count(len(members), limit if len(members) > len(current) else len(current))
+    await cohort_repository.save_edit(
+        session,
+        cohort_id,
+        name=new_name,
+        added=members - current,
+        removed=current - members,
+        member_count=len(members),
+    )
+    return CohortStatusResult(cohort_id, new_name, CohortStatus.READY.value, None, len(members))
+
+
+async def edit_cohort(
+    session: AsyncSession, cohort_id: str, selection: CohortSelection, *, name: str | None = None
+) -> CohortStatusResult:
+    """Apply a selection on top of a Ready custom cohort's members and rename it when name is given.
+
+    Members become ((current + users matching the filters) - exceptions) + chosen ids. Everything is saved in one
+    transaction and the cohort stays Ready, so its limit never lapses. Edits of one cohort run one after another.
+    Raises NotFoundException or CohortValidationError (DuplicateCohortNameError for a taken name).
+    """
+    resolved = await resolve(session, cohort_id)
+    if resolved.kind != KIND_CUSTOM:
+        raise CohortValidationError("Predefined cohorts cannot be edited")
+    try:
+        return await _apply_edit(session, resolved.key_a, selection, name)
+    except IntegrityError as e:
+        await session.rollback()
+        raise DuplicateCohortNameError(NAME_TAKEN) from e
+    except Exception:
+        await session.rollback()
+        raise
 
 
 # --- members ----------------------------------------------------------------
@@ -738,6 +813,8 @@ async def delete_cohort(session: AsyncSession, cohort_id: str) -> None:
     if resolved.kind != KIND_CUSTOM:
         raise CohortValidationError("Predefined cohorts cannot be deleted")
     try:
+        # The lock an edit takes first: without it the two could wait for each other.
+        await cohort_repository.lock(session, resolved.key_a)
         await session.execute(delete(CohortMember).where(CohortMember.cohort_id == resolved.key_a))
         await session.execute(
             delete(CohortModelAssignment).where(

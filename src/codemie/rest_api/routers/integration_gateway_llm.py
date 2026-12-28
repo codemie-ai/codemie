@@ -200,6 +200,7 @@ def make_llm_router(
             refuse_redirects=True,
             on_error_response=_refusal_recorder(caller.refusal_sink) if caller.refusal_sink is not None else None,
             no_retry_on_budget=True,
+            model_check_project=caller.principal.project,
         )
 
     add_proxy_routes(router, gateway_caller)

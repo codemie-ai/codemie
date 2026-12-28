@@ -25,8 +25,10 @@ from codemie.configs.llm_config import ModelCategory
 from codemie.configs.logger import logger
 from codemie.core.dependecies import get_llm_by_credentials
 from codemie.core.utils import calculate_tokens
+from codemie.service.catalog_helpers import catalog_base_name
 from codemie.service.constants import AI_AGENT_CONVERSATION_REPLAY_V2_ENABLED_KEY
 from codemie.service.dynamic_config_service import DynamicConfigService
+from codemie.service.llm.model_check import ModelCheck
 from codemie.service.llm_service.llm_service import llm_service
 from codemie.templates.agents.conversation_history_compaction import conversation_history_compaction_prompt
 
@@ -47,6 +49,7 @@ class ConversationHistoryCompactionService:
         messages: list[BaseMessage],
         llm_model: str,
         request_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseMessage]:
         if not cls._is_enabled() or not messages:
             return messages
@@ -64,6 +67,7 @@ class ConversationHistoryCompactionService:
             groups=groups,
             llm_model=llm_model,
             request_id=request_id,
+            model_check=model_check,
             original_tokens=history_tokens,
         )
         compacted_messages = sanitize_rich_history_for_llm(compacted_messages)
@@ -84,6 +88,7 @@ class ConversationHistoryCompactionService:
         cls,
         llm_model: str,
         request_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> Any | None:
         if not cls._is_enabled():
             return None
@@ -98,6 +103,7 @@ class ConversationHistoryCompactionService:
                     messages=[message for message in messages if isinstance(message, BaseMessage)],
                     llm_model=llm_model,
                     request_id=request_id,
+                    model_check=model_check,
                 )
             )
             compacted_messages = sanitize_rich_history_for_llm(compacted_messages)
@@ -114,6 +120,7 @@ class ConversationHistoryCompactionService:
         messages: list[BaseMessage],
         llm_model: str,
         request_id: str | None = None,
+        model_check: ModelCheck | None = None,
     ) -> list[BaseMessage]:
         if not messages:
             return messages
@@ -131,6 +138,7 @@ class ConversationHistoryCompactionService:
             groups=groups,
             llm_model=llm_model,
             request_id=request_id,
+            model_check=model_check,
             original_tokens=history_tokens,
         )
         compacted_messages = sanitize_rich_history_for_llm(compacted_messages)
@@ -152,6 +160,7 @@ class ConversationHistoryCompactionService:
         groups: list[list[BaseMessage]],
         llm_model: str,
         request_id: str | None,
+        model_check: ModelCheck | None,
         original_tokens: int,
     ) -> list[BaseMessage]:
         preserve_groups = min(config.AI_AGENT_HISTORY_COMPACTION_PRESERVE_GROUPS, len(groups) - 1)
@@ -164,7 +173,9 @@ class ConversationHistoryCompactionService:
 
         summary_groups = list(prefix_groups)
         tail_groups = groups[-preserve_groups:]
-        summary = await cls._build_summary_for_groups_async(summary_groups, llm_model=llm_model, request_id=request_id)
+        summary = await cls._build_summary_for_groups_async(
+            summary_groups, llm_model=llm_model, request_id=request_id, model_check=model_check
+        )
         if not summary:
             return [message for group in groups for message in group]
 
@@ -179,6 +190,7 @@ class ConversationHistoryCompactionService:
                 summary_groups,
                 llm_model=llm_model,
                 request_id=request_id,
+                model_check=model_check,
             )
             if not summary:
                 break
@@ -199,6 +211,7 @@ class ConversationHistoryCompactionService:
         groups: list[list[BaseMessage]],
         llm_model: str,
         request_id: str | None,
+        model_check: ModelCheck | None,
     ) -> str:
         history_text = cls._render_groups(groups)
         if not history_text.strip():
@@ -212,7 +225,7 @@ class ConversationHistoryCompactionService:
         batch_summaries = []
         for batch_text in batch_texts:
             batch_summary = await cls._summarize_text_async(
-                batch_text=batch_text, llm_model=llm_model, request_id=request_id
+                batch_text=batch_text, llm_model=llm_model, request_id=request_id, model_check=model_check
             )
             if batch_summary:
                 batch_summaries.append(batch_summary.strip())
@@ -228,6 +241,7 @@ class ConversationHistoryCompactionService:
             batch_text=combined_batch_summaries,
             llm_model=llm_model,
             request_id=request_id,
+            model_check=model_check,
         )
 
     @classmethod
@@ -236,6 +250,7 @@ class ConversationHistoryCompactionService:
         batch_text: str,
         llm_model: str,
         request_id: str | None,
+        model_check: ModelCheck | None,
     ) -> str:
         try:
             summarization_model = cls._get_summarization_model(llm_model)
@@ -243,6 +258,7 @@ class ConversationHistoryCompactionService:
                 llm_model=summarization_model,
                 streaming=False,
                 request_id=request_id,
+                model_check=cls._summary_model_check(summarization_model, llm_model, model_check),
             )
             response = await llm.ainvoke(
                 [HumanMessage(content=conversation_history_compaction_prompt.format(history_text=batch_text))]
@@ -264,6 +280,7 @@ class ConversationHistoryCompactionService:
         groups: list[list[BaseMessage]],
         llm_model: str,
         request_id: str | None,
+        model_check: ModelCheck | None,
         original_tokens: int,
     ) -> list[BaseMessage]:
         preserve_groups = min(config.AI_AGENT_HISTORY_COMPACTION_PRESERVE_GROUPS, len(groups) - 1)
@@ -276,7 +293,9 @@ class ConversationHistoryCompactionService:
 
         summary_groups = list(prefix_groups)
         tail_groups = groups[-preserve_groups:]
-        summary = cls._build_summary_for_groups(summary_groups, llm_model=llm_model, request_id=request_id)
+        summary = cls._build_summary_for_groups(
+            summary_groups, llm_model=llm_model, request_id=request_id, model_check=model_check
+        )
         if not summary:
             return [message for group in groups for message in group]
 
@@ -291,6 +310,7 @@ class ConversationHistoryCompactionService:
                 summary_groups,
                 llm_model=llm_model,
                 request_id=request_id,
+                model_check=model_check,
             )
             if not summary:
                 break
@@ -311,6 +331,7 @@ class ConversationHistoryCompactionService:
         groups: list[list[BaseMessage]],
         llm_model: str,
         request_id: str | None,
+        model_check: ModelCheck | None,
     ) -> str:
         history_text = cls._render_groups(groups)
         if not history_text.strip():
@@ -323,7 +344,9 @@ class ConversationHistoryCompactionService:
         )
         batch_summaries = []
         for batch_text in batch_texts:
-            batch_summary = cls._summarize_text(batch_text=batch_text, llm_model=llm_model, request_id=request_id)
+            batch_summary = cls._summarize_text(
+                batch_text=batch_text, llm_model=llm_model, request_id=request_id, model_check=model_check
+            )
             if batch_summary:
                 batch_summaries.append(batch_summary.strip())
 
@@ -338,6 +361,7 @@ class ConversationHistoryCompactionService:
             batch_text=combined_batch_summaries,
             llm_model=llm_model,
             request_id=request_id,
+            model_check=model_check,
         )
 
     @classmethod
@@ -346,6 +370,7 @@ class ConversationHistoryCompactionService:
         batch_text: str,
         llm_model: str,
         request_id: str | None,
+        model_check: ModelCheck | None,
     ) -> str:
         try:
             summarization_model = cls._get_summarization_model(llm_model)
@@ -353,6 +378,7 @@ class ConversationHistoryCompactionService:
                 llm_model=summarization_model,
                 streaming=False,
                 request_id=request_id,
+                model_check=cls._summary_model_check(summarization_model, llm_model, model_check),
             )
             response = llm.invoke(
                 [HumanMessage(content=conversation_history_compaction_prompt.format(history_text=batch_text))]
@@ -542,6 +568,14 @@ class ConversationHistoryCompactionService:
                 f"ActiveModel={llm_model}, Error={error}"
             )
         return llm_model
+
+    @staticmethod
+    def _summary_model_check(
+        summarization_model: str, llm_model: str, model_check: ModelCheck | None
+    ) -> ModelCheck | None:
+        """The chat's check when the summary runs on the chat's model, under either of its names; else None."""
+        is_chat_model = summarization_model in (llm_model, catalog_base_name(llm_model))
+        return model_check if is_chat_model else None
 
     @classmethod
     def _get_trigger_tokens(cls) -> int:

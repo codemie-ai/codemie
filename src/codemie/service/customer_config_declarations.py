@@ -373,7 +373,8 @@ COHORTS = SettingDeclaration(
     label="Cohorts",
     description=(
         "Cohorts pages in Administration, where admins group users and assign them allowed models, and the limit "
-        "that keeps each cohort member to the models allowed for their cohorts on every model call and in pickers."
+        "that keeps each cohort member to the models allowed for their cohorts on every model call and in pickers, "
+        "except where a project's model list or a personal override in it decides."
     ),
     fields=[
         FieldDeclaration(

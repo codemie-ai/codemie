@@ -15,16 +15,25 @@
 """Unit tests for SearchKBTool — image artifact pipeline and datasource health."""
 
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import datetime, timedelta
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
 from langchain_core.documents import Document
 from langchain_core.tools import ToolException
 
+from codemie.agents.agent_runtime_utils import capture_run_context, with_captured_origin
 from codemie.agents.tools.kb.search_kb import SearchKBResponse, SearchKBTool
+from codemie.configs.llm_config import LLMModel, ModelStatus
 from codemie.rest_api.models.index import IndexInfo, IndexInfoType
+from codemie.service.cohort.cohort_access_reader import CohortLimit
 from codemie.service.constants import FullDatasourceTypes
+from codemie.service.llm.model_access_context import model_access_scope
+from codemie.service.llm.model_check import ModelCheck
+from codemie.service.llm_service.llm_service import LLMService, llm_service
 
 
 # ---------------------------------------------------------------------------
@@ -802,3 +811,72 @@ class TestSearchClassSelection(unittest.TestCase):
         with patch.object(tool, "metadata", {"request_id": None}):
             tool.execute(query="q")
         mock_conf.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# The model of a cohort-limited user
+# ---------------------------------------------------------------------------
+
+
+class _Run:
+    """An agent run handed to a pool thread, which shares no context with the request."""
+
+    def __init__(self, tool: SearchKBTool):
+        self.tool = tool
+        capture_run_context(self)
+
+    @with_captured_origin
+    def search(self) -> None:
+        self.tool.execute("q")
+
+
+@pytest.mark.parametrize(
+    ("model_check", "expected"),
+    [
+        pytest.param(ModelCheck("team-p"), "listed-model", id="the_agents_project"),
+        pytest.param(None, "cohort-model", id="no_project"),
+    ],
+)
+def test_on_a_plain_thread_the_model_follows_what_the_agent_passed(model_check, expected):
+    built = []
+    features = MagicMock()
+    features.is_feature_enabled.return_value = True
+    catalog = [
+        LLMModel(base_name=name, deployment_name=name, enabled=True, status=ModelStatus.ENABLED)
+        for name in ("cohort-model", "listed-model")
+    ]
+    project = SimpleNamespace(id="team-p", name="team-p", allowed_models=["listed-model"], default_model="listed-model")
+    access = "codemie.service.llm"
+
+    def provider(*, llm_model_details, **_kwargs):
+        built.append(llm_model_details.base_name)
+        return MagicMock()
+
+    tool = _make_tool(index_type="llm_routing_unknown")
+    tool.llm_model = "listed-model"
+    tool.model_check = model_check
+
+    with ExitStack() as stack:
+        for context in (
+            patch(f"{access}.model_access.customer_config", features),
+            patch(f"{access}.model_availability_service.customer_config", features),
+            patch(f"{access}.model_access_context.customer_config", features),
+            patch(
+                f"{access}.model_access_context.cohort_list_for_user",
+                return_value=CohortLimit(frozenset({"cohort-model"}), ("cohort-model",)),
+            ),
+            patch(f"{access}.model_access.has_project_access", return_value=True),
+            patch(f"{access}.model_access.load_user_override", return_value=None),
+            patch("codemie.core.models.Application.get_by_id", return_value=project),
+            patch.object(llm_service, "get_all_llm_model_info", return_value=catalog),
+            patch.object(llm_service, "get_llm_routers", return_value=[]),
+            patch.object(LLMService, "default_llm_model", new_callable=PropertyMock, return_value="cohort-model"),
+            patch("codemie.enterprise.litellm.get_litellm_chat_model", side_effect=provider),
+        ):
+            stack.enter_context(context)
+        with model_access_scope("user-1"):
+            run = _Run(tool)
+        with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(ToolException, match="not supported"):
+            pool.submit(run.search).result()
+
+    assert built == [expected]

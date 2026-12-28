@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "task": "For a cohort-limited user, let the personal model override in a project, or else the project's own model list, decide alone which models may be used there (cohort only when neither exists), across selectors, chat, assistants, workflows, the final model check and the LLM proxy.",
+  "generated": "2026-12-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "The rule sits in ModelAccess, but the cohort limit is also read as a gate in about ten places: model and router pickers, the get_llm_by_credentials backstop, assistant and workflow node resolution, OCR in the toolkit service, and the LLM proxy." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is ModelAccess, whose _project_allows already implements override-else-project-list. It does not cover the backstop: none of its roughly 45 callers passes a project, so it would swap a project-allowed model back to a cohort model, including each Switchyard router tier. Passing the project must not start restricting users without a cohort limit. On the proxy, the cohort gate is also the only project-list enforcement, and /v1/models is narrowed after budget attribution replaces the project." },
+    { "dimension": "file_change_estimate", "reason": "Estimated 11-15 modified source files across service, core, agents, workflow nodes, enterprise proxy and API routers, plus about 7 test files asserting the old intersection. That brings modified files past 16, but few or no new files and no structural change are expected, so XL rather than XXL." },
+    { "dimension": "requirements_clarity", "reason": "The priority order and scope are explicit. Still open: a deny-all project list, an override whose models all left the catalog, a failed cohort read (503) where a project list decides, and whether cohort defaults stay in the fallback chain." },
+    { "dimension": "affected_layers", "reason": "API routers, service/core and the LLM proxy are touched. Persistence is read-only with no migration, and no frontend change was found to be needed." },
+    { "dimension": "calibration", "reason": "Total matches the bundled L example EPMCDME-10401 (22), with a different profile: that one is driven by layers and a config migration, this one by breadth and access-control risk. The bundled M example EPMCDME-10203 (15) is clearly smaller. No project examples exist." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utilities (ModelAccess, get_llm_by_credentials) and affects multiple workflows and agents; applied once",
+    "Technical Risk bumped from L to XL: changes authorization of model access, including enforcement on the LLM proxy"
+  ],
+  "split_recommendation": null
+}

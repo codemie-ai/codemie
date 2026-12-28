@@ -130,7 +130,7 @@ def finish_authentication(
         channel=channel,
         route=request.scope.get("route"),
     )
-    set_scope_user(user.id)
+    set_scope_user(user)
 
     return user
 

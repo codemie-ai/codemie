@@ -181,7 +181,7 @@ class LangGraphAssistantBuilder:
         - enabled_builtin_subagents (no builtin recursion)
         - system_prompt (builtin-specific prompt from config)
         - llm_model_type: the clone runs on ``resolved_model``, the model the parent was resolved to.
-          The parent's policy already chose it, so the clone's own resolution returns it unchanged.
+          It is already allowed where the parent runs, so the clone's own resolution returns it unchanged.
         """
         from codemie.service.tools.assistant_factory import AssistantFactory
 
@@ -249,7 +249,8 @@ class LangGraphAssistantBuilder:
         )
 
         # Children get the caller's request as is: request.llm_model is the user's pick, never the
-        # parent's resolved model, so each sub-assistant resolves its own model under its own project.
+        # parent's resolved model, so each sub-assistant resolves its own model: under its own project, or
+        # for a cohort-limited user in a workflow under the workflow's project.
         custom_assistants = prepare_assistants(assistant_ids, user, request, assistant)
         jobs = custom_build_jobs(custom_assistants, user, request, request_uuid, thread_generator, build_context)
 

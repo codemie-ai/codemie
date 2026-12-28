@@ -32,6 +32,7 @@ from codemie.rest_api.security.user import User
 from codemie.service.assistant_service import AssistantService
 from codemie.service.subagents.builtin_subagents import BuiltinSubagent
 from codemie.service.tools.agent_tools_result import AgentToolsResult
+from tests.codemie.service.llm.test_model_availability_service import _cohort_scope, _listed_project
 
 SERVICE = "codemie.service.assistant_service"
 
@@ -278,8 +279,8 @@ def test_llm_context_uses_the_resolved_model():
     assert set_ctx.call_args.args[3] == "D"
 
 
-def test_pick_outside_the_cohort_runs_on_an_allowed_model():
-    """Cohort step: whitelist [D, M], default D, cohort {M}; the pick X and the default D fall to M."""
+def test_pick_outside_the_project_list_runs_on_the_project_default_whatever_the_cohort_allows():
+    """The list [D, M], default D, decides for a user whose cohort allows only M: the pick X falls to D."""
     from unittest.mock import PropertyMock
 
     from codemie.configs.llm_config import LLMModel, ModelStatus
@@ -292,6 +293,7 @@ def test_pick_outside_the_cohort_runs_on_an_allowed_model():
         patch(
             "codemie.service.llm.model_access_context.cohort_list_for_user", return_value=CohortLimit(frozenset({"M"}))
         ),
+        patch("codemie.service.llm.model_access.has_project_access", return_value=True),
         patch("codemie.service.llm.model_access.load_user_override", return_value=None),
         patch.object(llm_service, "get_all_llm_model_info", return_value=catalog),
         patch.object(llm_service, "get_llm_routers", return_value=[]),
@@ -300,8 +302,8 @@ def test_pick_outside_the_cohort_runs_on_an_allowed_model():
     ):
         agent, seen = _run(parent, [], AssistantChatRequest(text="hi", llm_model="X"))
 
-    assert agent.llm_model == "M"
-    assert seen == ["M"]
+    assert agent.llm_model == "D"
+    assert seen == ["D"]
 
 
 class TestOverrideDeniedRequestedModel:
@@ -338,3 +340,22 @@ class TestOverrideDeniedRequestedModel:
         assistant = _assistant("a", own_model="M")
 
         assert AssistantService.resolve_default_model(assistant, _user()) == "M"
+
+
+class TestLimitedUsersPick:
+    """A cohort-limited user's pick is kept or refused by what decides for them, without the override pre-check."""
+
+    @pytest.mark.parametrize(
+        ("override", "pick", "kept"),
+        [
+            pytest.param(["gone"], "sonnet", "sonnet", id="dead-override-listed-pick"),
+            pytest.param(["gone"], "haiku", None, id="dead-override-cohort-pick"),
+            pytest.param(["haiku"], "haiku", "haiku", id="override-pick"),
+            pytest.param(["haiku"], "sonnet", None, id="pick-off-the-override"),
+        ],
+    )
+    def test_the_pick_follows_the_deciding_list(self, override, pick, kept):
+        assistant = _assistant("a", own_model="sonnet")
+
+        with _cohort_scope({"haiku"}, override=override), _listed_project(["sonnet"]):
+            assert AssistantService.resolve_requested_model(assistant, pick, _user()) == kept

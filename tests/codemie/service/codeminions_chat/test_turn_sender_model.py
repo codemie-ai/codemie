@@ -19,17 +19,24 @@ the model the next turn would use."""
 # ruff: noqa: F811
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
-from codemie.core.exceptions import ExtendedHTTPException
+from codemie.core.exceptions import (
+    CohortAccessUnavailableException,
+    ExtendedHTTPException,
+    NoAllowedModelException,
+)
 from codemie.rest_api.models.conversation import ConversationResponse
 from codemie.rest_api.routers.conversation import retrieval
 from codemie.service.codeminions.sessions.refusals import Busy, QuestionClosed
 from codemie.service.codeminions_chat import model_pick
+from codemie.service.assistant_service import AssistantService
 from codemie.service.codeminions_chat.model_pick import ModelReport
 from codemie.service.conversation import turn_senders
+from codemie.service.llm.model_access import DecidingSource
 from tests.codemie.service.codeminions_chat.test_turn_sender import (  # noqa: F401
     FakeUserSessions,
     _form_answer,
@@ -42,8 +49,12 @@ from tests.codemie.service.codeminions_chat.test_turn_sender import (  # noqa: F
     no_files_to_send,
     no_sandbox_workspace,
 )
+from tests.codemie.service.llm.test_model_availability_service import _cohort_scope, _listed_project
 
 pytestmark = pytest.mark.asyncio
+
+# Taken at import, before the autouse ``models`` fixture stubs them.
+_REAL_RESOLVERS = {n: AssistantService.__dict__[n] for n in ("resolve_requested_model", "resolve_default_model")}
 
 
 async def _send(service: FakeUserSessions, **parts) -> None:
@@ -359,3 +370,71 @@ def test_the_conversation_response_carries_the_effective_model_read_only(monkeyp
     assert (shown, plain) == (ModelReport("gpt-4o"), None)
     assert "effective_model" in ConversationResponse.model_fields
     assert "model_switchable" not in ConversationResponse.model_fields
+
+
+# --- a cohort-limited user ------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def real_resolver(models, monkeypatch):
+    for name, method in _REAL_RESOLVERS.items():
+        monkeypatch.setattr(AssistantService, name, method)
+    return models
+
+
+def _limited_send(service: FakeUserSessions, **parts):
+    sender = _sender(service)
+    sender.frames = lambda message, start: "stream"  # type: ignore[method-assign]
+    assistant = SimpleNamespace(id="a-minion", project="proj", is_global=False, llm_model_type="sonnet")
+    message = replace(_message(**parts), assistant=assistant, user=SimpleNamespace(id="user-1"))
+    return sender.send(message)
+
+
+@pytest.mark.parametrize("override", [None, ["gone"]])
+async def test_a_limited_users_listed_pick_is_delivered_as_it_is(override, real_resolver):
+    service = FakeUserSessions([_view()])
+
+    with _cohort_scope({"haiku"}, override=override), _listed_project(["sonnet"]):
+        await _limited_send(service, llm_model="sonnet")
+
+    assert _options(service) == {"model": "sonnet"}
+
+
+async def test_a_limited_users_unlisted_pick_is_refused_and_never_substituted(real_resolver):
+    service = FakeUserSessions([_view()])
+
+    with _cohort_scope({"haiku"}), _listed_project(["sonnet"]), pytest.raises(ExtendedHTTPException) as raised:
+        await _limited_send(service, llm_model="haiku")
+
+    assert raised.value.details == {"reason": "model_not_allowed", "model": "haiku"}
+    assert service.calls == []
+
+
+@pytest.mark.parametrize("source", list(DecidingSource))
+async def test_a_default_with_no_allowed_model_is_422_model_not_allowed(source, models, monkeypatch):
+    def refuse(cls, assistant, user=None):
+        raise NoAllowedModelException(source, project_name="proj")
+
+    monkeypatch.setattr(AssistantService, "resolve_default_model", classmethod(refuse))
+    service = FakeUserSessions([_view()])
+
+    with pytest.raises(ExtendedHTTPException) as raised:
+        await _send(service)
+
+    assert raised.value.code == 422
+    assert raised.value.details["reason"] == "model_not_allowed"
+    assert service.calls == []
+
+
+async def test_a_failed_cohort_read_stays_503(real_resolver):
+    service = FakeUserSessions([_view()])
+
+    with (
+        _cohort_scope({"haiku"}, read_error=RuntimeError("down")),
+        _listed_project(None),
+        pytest.raises(CohortAccessUnavailableException) as raised,
+    ):
+        await _limited_send(service)
+
+    assert raised.value.code == 503
+    assert service.calls == []
