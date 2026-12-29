@@ -14,6 +14,7 @@
 
 import json
 import logging
+import re
 from json import JSONDecodeError
 from typing import Dict, Any, Union
 
@@ -55,11 +56,54 @@ def validate_creds(
 
 
 def prepare_page_payload(payload: dict) -> dict:
-    """Convert Confluence payload from Markdown to HTML format for body.storage.value field."""
-    if value := payload.get("body", {}).get("storage", {}).get("value"):
-        payload["body"]["storage"]["value"] = markdown(value)  # convert markdown to HTML
+    """Convert Confluence payload from Markdown to HTML.
+
+    Handles the v1 shape (body.storage.value) and the v2 shape (body.value with representation "storage").
+    """
+    body = payload.get("body")
+    if not isinstance(body, dict):
+        return payload
+
+    if isinstance(body.get("storage"), dict) and (value := body["storage"].get("value")):
+        body["storage"]["value"] = markdown(value)  # convert markdown to HTML
+    elif (value := body.get("value")) and body.get("representation", "storage") == "storage":
+        body["value"] = markdown(value)
+        body.setdefault("representation", "storage")
 
     return payload
+
+
+# v1 endpoints Atlassian still serves on Cloud: CQL search and page restrictions (attachment upload is handled apart).
+_V1_KEPT_ON_CLOUD = re.compile(r"^/rest/api/content/(?:search|\d+/restriction)(?:/|$)")
+_V1_PAGE_CHILD_TO_V2 = {"child/attachment": "attachments", "child/comment": "footer-comments", "label": "labels"}
+
+
+def cloud_v2_replacement(method: str, path: str) -> str | None:
+    """The Confluence Cloud v2 call that replaces a removed v1 content/space endpoint, None when v1 is still served."""
+    path = "/" + path.split("?", 1)[0].strip("/")
+    if not path.startswith(("/rest/api/content", "/rest/api/space")) or _V1_KEPT_ON_CLOUD.match(path):
+        return None
+
+    method = method.upper()
+    if path.startswith("/rest/api/space"):
+        return 'GET /api/v2/spaces (params {"keys": "SPACEKEY"} finds one space and returns its numeric id)'
+    if path == "/rest/api/content":
+        return (
+            "POST /api/v2/pages (a comment: POST /api/v2/footer-comments)" if method == "POST" else "GET /api/v2/pages"
+        )
+
+    if match := re.fullmatch(r"/rest/api/content/(\d+)(?:/(.+))?", path):
+        page_id, child = match.groups()
+        if child is None:
+            if method in ("PUT", "DELETE"):
+                return f"{method} /api/v2/pages/{page_id}"
+            return f'GET /api/v2/pages/{page_id} (params {{"body-format": "storage"}} returns the body)'
+        if child == "child/comment" and method == "POST":
+            return f'POST /api/v2/footer-comments (with "pageId": "{page_id}")'
+        if child in _V1_PAGE_CHILD_TO_V2 and method == "GET":
+            return f"GET /api/v2/pages/{page_id}/{_V1_PAGE_CHILD_TO_V2[child]}"
+        return None  # v2 has no known equivalent: leave the 410 as it is
+    return "/api/v2/pages or /api/v2/spaces"
 
 
 def parse_payload_params(params: Union[str, Dict[str, Any], None]) -> Dict[str, Any]:

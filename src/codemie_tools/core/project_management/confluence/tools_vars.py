@@ -15,6 +15,24 @@
 from codemie_tools.base.models import ToolMetadata
 from codemie_tools.core.project_management.confluence.models import ConfluenceConfig
 
+# Keep within 1024 characters once dedented: GPT-4 models get tool descriptions cut there.
+CONFLUENCE_CLOUD_TOOL_DESCRIPTION = """
+    Confluence Cloud REST API tool. Args: method, relative_url (starts with '/', no query), params (query or body).
+    Request minimal fields. v1 content/space endpoints are removed (410), use v2:
+    - Space: GET /api/v2/spaces {"keys":"KEY"}; spaceId below is its numeric id
+    - Create: POST /api/v2/pages {"spaceId":"1","status":"current","title":"T","body":{"representation":"storage","value":"<p>x</p>"}}
+    - Read: GET /api/v2/pages/{pageId} {"body-format":"storage"}
+    - Update: read first, then PUT /api/v2/pages/{pageId} with id, status, title, body, "version":{"number":current+1}
+    - Delete: DELETE /api/v2/pages/{pageId}
+    - List: GET /api/v2/pages {"space-id":"1","title":"T","limit":10}
+    - Comment: POST /api/v2/footer-comments {"pageId":"1","body":{...}}
+    - Also: GET /api/v2/pages/{pageId}/footer-comments, /labels, /attachments
+    is_markdown=true: body.value is Markdown.
+    Still v1:
+    - Search: GET /rest/api/content/search {"cql":"...","limit":10}
+    - Attach: POST /rest/api/content/{pageId}/child/attachment {"files":["name or path"]}
+    """
+
 GENERIC_CONFLUENCE_TOOL = ToolMetadata(
     name="generic_confluence_tool",
     description="""

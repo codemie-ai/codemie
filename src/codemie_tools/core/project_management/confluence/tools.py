@@ -26,8 +26,12 @@ from codemie_tools.base.file_tool_mixin import FileToolMixin
 from codemie_tools.base.generated_files import AttachmentCandidate, GeneratedFileSource, match_attachment
 from codemie_tools.base.http_result import HttpResult
 from codemie_tools.core.project_management.confluence.models import ConfluenceConfig
-from codemie_tools.core.project_management.confluence.tools_vars import GENERIC_CONFLUENCE_TOOL
+from codemie_tools.core.project_management.confluence.tools_vars import (
+    CONFLUENCE_CLOUD_TOOL_DESCRIPTION,
+    GENERIC_CONFLUENCE_TOOL,
+)
 from codemie_tools.core.project_management.confluence.utils import (
+    cloud_v2_replacement,
     validate_creds,
     validate_url,
     prepare_page_payload,
@@ -51,7 +55,8 @@ class ConfluenceInput(BaseModel):
         ...,
         description="""
         Required parameter: The relative URI for Confluence API.
-        URI must start with a forward slash and '/rest/...'.
+        URI must start with a forward slash and follow the API paths given in the tool description
+        (e.g. '/rest/api/content/...' for Confluence Server, '/api/v2/pages' for Confluence Cloud).
         Do not include query parameters in the URL, they must be provided separately in 'params'.
         For search/read operations, you MUST always get minimum fields and set max results, until users ask explicitly for more fields.
         """.strip(),
@@ -98,11 +103,20 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
     name: str = GENERIC_CONFLUENCE_TOOL.name
     description: str = GENERIC_CONFLUENCE_TOOL.description
     args_schema: Type[BaseModel] = ConfluenceInput
-    page_search_pattern: str = r"/rest/api/content/\d+"
+    page_search_pattern: str = r"/rest/api/content/\d+|/api/v2/pages/\d+/?$"
     throw_truncated_error: bool = False
-    page_action_prefix: str = "/rest/api/content"
+    page_action_prefixes: tuple[str, ...] = ("/rest/api/content", "/api/v2/pages", "/api/v2/footer-comments")
     # Injected by the toolkit service, bound to the current conversation and user; None where there is no conversation.
     generated_files: GeneratedFileSource | None = None
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        if self._is_cloud:
+            self.description = CONFLUENCE_CLOUD_TOOL_DESCRIPTION
+
+    @property
+    def _is_cloud(self) -> bool:
+        return self.config.auth_type == "oauth" or bool(self.config.cloud)
 
     def is_safe(self, args: dict) -> bool:
         return self._http_method_is_safe(args)
@@ -175,7 +189,7 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
             response = confluence.request(method=method, path=relative_url, params=payload_params, advanced_mode=True)
             response_text = self.process_search_response(relative_url, response)
         else:
-            if relative_url.startswith(self.page_action_prefix) and is_markdown:
+            if relative_url.startswith(self.page_action_prefixes) and is_markdown:
                 payload_params = prepare_page_payload(payload_params)
             response = confluence.request(
                 method=method,
@@ -184,9 +198,24 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
                 advanced_mode=True,
             )
             response_text = response.text
+        self._raise_on_removed_cloud_endpoint(method, relative_url, response.status_code)
         http_result = HttpResult(method, relative_url, response.status_code, response.reason, response_text, "compact")
         logger.debug(str(http_result))
         return http_result
+
+    def _raise_on_removed_cloud_endpoint(self, method: str, relative_url: str, status_code: int) -> None:
+        """Atlassian removed the v1 page endpoints on Cloud (410 Gone); name the v2 call so the model can retry."""
+        if status_code != 410 or not self._is_cloud:
+            return
+        if replacement := cloud_v2_replacement(method, relative_url):
+            from langchain_core.tools import ToolException
+
+            raise ToolException(
+                f"{method} {relative_url} -> 410 Gone: Atlassian removed this v1 endpoint on Confluence Cloud. "
+                f"Use the v2 API instead: {replacement}. "
+                'v2 pages take "spaceId" (numeric, not the space key) and "body": '
+                '{"representation": "storage", "value": "..."}; updates also need "version": {"number": <current + 1>}.'
+            )
 
     def _limit_output_content(self, output: Any) -> Any:
         """A page read is cut at ``PAGE_READ_TOKENS_LIMIT`` while no limit is configured; any other call keeps the
@@ -309,13 +338,7 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
                 content = candidate.load()
                 if not content:
                     raise ToolException(f"File '{name}' is empty and was not attached.")
-                response = confluence.attach_content(
-                    content=content,
-                    name=name,
-                    content_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
-                    page_id=page_id,
-                    comment=None,
-                )
+                response = self._upload_attachment(confluence, page_id, name, content)
                 if not response:
                     raise ToolException(
                         f"Failed to attach file '{name}' to page {page_id}: no response from Confluence API."
@@ -336,6 +359,21 @@ class GenericConfluenceTool(CodeMieTool, FileToolMixin):
             )
 
         return "\n".join(r[1] for r in results)
+
+    def _upload_attachment(self, confluence: Confluence, page_id: str, name: str, content: bytes) -> dict | None:
+        content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        if not self._is_cloud:
+            return confluence.attach_content(
+                content=content, name=name, content_type=content_type, page_id=page_id, comment=None
+            )
+        # attach_content first reads child/attachment, removed on Cloud (410); this PUT creates or versions in one call.
+        response = confluence.put(
+            path=f"rest/api/content/{page_id}/child/attachment",
+            data={"comment": f"Uploaded {name}.", "minorEdit": "true"},
+            headers={"X-Atlassian-Token": "no-check", "Accept": "application/json"},
+            files={"file": (name, content, content_type)},
+        )
+        return (response.get("results") or [response])[0] if response else None
 
     @staticmethod
     def _attach_outcome(done: list[tuple[str, str]], remaining: list[AttachmentCandidate]) -> str:
