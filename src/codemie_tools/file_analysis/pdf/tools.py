@@ -144,6 +144,9 @@ class PDFTool(CodeMieTool, FileToolMixin):
 
         logger.info(f"Processing {len(files)} PDF files with query type: {query}")
 
+        # An empty page list means all pages, as PDFToolInput normalizes it; direct callers skip that validator.
+        pages = pages or None
+
         if query == QueryType.TEXT and not pages:
             cached = [self.config.preconverted_content.get(f.name) for f in files]
             if all(v is not None for v in cached):

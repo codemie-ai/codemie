@@ -131,6 +131,18 @@ def test_pdf_tool_execute_text_with_ocr(mock_process, sample_pdf_path):
     mock_process.assert_called_once_with([file_obj], [1])
 
 
+def test_empty_pages_list_extracts_all_pages_for_direct_callers(sample_pdf_path):
+    with open(sample_pdf_path, "rb") as f:
+        pdf_bytes = f.read()
+    file_obj = FileObject(name="sample.pdf", content=pdf_bytes, mime_type="application/pdf", owner="test")
+    tool = PDFTool(config=FileAnalysisConfig(input_files=[file_obj]))
+
+    result = tool.execute(pages=[], query=QueryType.TEXT)
+
+    assert result == tool.execute(pages=None, query=QueryType.TEXT)
+    assert PdfProcessor.extract_text_as_markdown(pdf_bytes, None).strip() in result
+
+
 # --- preconverted_content cache tests ---
 
 
@@ -161,7 +173,7 @@ class TestPDFToolPreconvertedCache:
         ) as mock_proc:
             result = tool.execute(pages=[], query=QueryType.TEXT_WITH_METADATA)
         assert result == "structured"
-        mock_proc.assert_called_once_with(files=[file_obj], pages=[], page_chunks=True)
+        mock_proc.assert_called_once_with(files=[file_obj], pages=None, page_chunks=True)
 
     def test_text_query_with_pages_bypasses_cache(self, sample_pdf_path):
         with open(sample_pdf_path, "rb") as f:
